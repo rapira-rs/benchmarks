@@ -2,12 +2,12 @@
 # Prints the counters of one stage snapshot, or a begin/end window pair:
 #
 #   cpu <busy> <total>
-#   ena <counter_name> <value>
+#   nic <counter_name> <value>
 #   conns <established> <time_wait>
 #
 # cpu comes from the first line of /proc/stat: busy is user+nice+system+irq+softirq+steal,
 # total is busy+idle+iowait, in clock ticks.
-# ena is one line per ethtool -S counter of the default-route device whose name contains allowance_exceeded.
+# nic is one line per aggregate ethtool -S counter of the default-route device whose name matches dropped or alloc_fail.
 # conns counts the TCP sockets on the local port PORT, and only when PORT is given.
 #
 #   snapshot.sh [PORT]
@@ -20,7 +20,7 @@ take_snapshot() {
 
   dev=$(ip -o route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev" && dev == "") dev = $(i + 1) } END { print dev }')
   if [ -n "$dev" ]; then
-    ethtool -S "$dev" | awk -F: '$1 ~ /allowance_exceeded/ { gsub(/[ \t]/, "", $1); gsub(/[ \t]/, "", $2); print "ena", $1, $2 }'
+    ethtool -S "$dev" | awk -F: '$1 ~ /(dropped|alloc_fail)/ && $1 !~ /\[/ { gsub(/[ \t]/, "", $1); gsub(/[ \t]/, "", $2); print "nic", $1, $2 }'
   fi
 
   if [ -n "$port" ]; then

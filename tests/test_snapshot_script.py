@@ -12,45 +12,47 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = ROOT / "box" / "snapshot.sh"
 
-ROUTE = "default via 10.0.0.1 dev ens5 proto dhcp src 10.0.0.9 metric 100"
+ROUTE = "default via 10.164.0.1 dev ens3 proto dhcp src 10.164.0.9 metric 100"
 
-# ethtool -S output of an ENA device, trimmed. Only the counters whose name
-# contains allowance_exceeded become ena lines.
+# ethtool -S output of a GCE gVNIC (gve) device, trimmed. Only aggregate counters whose name
+# matches dropped or alloc_fail become nic lines; per-queue [N] counters are excluded.
 ETHTOOL_STATS = textwrap.dedent("""\
     NIC statistics:
-         tx_timeout: 0
-         bw_in_allowance_exceeded: 0
-         bw_out_allowance_exceeded: 12
-         pps_allowance_exceeded: 946
-         conntrack_allowance_exceeded: 0
-         linklocal_allowance_exceeded: 0
-         conntrack_allowance_available: 128270
-         queue_0_tx_cnt: 5170
+         rx_packets: 123456
+         tx_packets: 123456
+         rx_dropped: 0
+         tx_dropped: 12
+         rx_desc_err_dropped_pkt: 3
+         rx_skb_alloc_fail: 0
+         rx_buf_alloc_fail: 1
+         rx_dropped_pkt[0]: 0
+         rx_skb_alloc_fail[0]: 0
+         tx_wake[0]: 5170
     """)
 
-ENA_LINES = [
-    "ena bw_in_allowance_exceeded 0",
-    "ena bw_out_allowance_exceeded 12",
-    "ena pps_allowance_exceeded 946",
-    "ena conntrack_allowance_exceeded 0",
-    "ena linklocal_allowance_exceeded 0",
+NIC_LINES = [
+    "nic rx_dropped 0",
+    "nic tx_dropped 12",
+    "nic rx_desc_err_dropped_pkt 3",
+    "nic rx_skb_alloc_fail 0",
+    "nic rx_buf_alloc_fail 1",
 ]
 
-# The fake ip prints FAKE_ROUTE. The fake ethtool prints the stats only for "-S ens5".
+# The fake ip prints FAKE_ROUTE. The fake ethtool prints the stats only for "-S ens3".
 FAKE_IP = textwrap.dedent("""\
     #!/usr/bin/env bash
     if [ -n "$FAKE_ROUTE" ]; then echo "$FAKE_ROUTE"; fi
     """)
 FAKE_ETHTOOL = textwrap.dedent("""\
     #!/usr/bin/env bash
-    if [ "$1" != -S ] || [ "$2" != ens5 ]; then echo "fake ethtool: unexpected $*" >&2; exit 1; fi
+    if [ "$1" != -S ] || [ "$2" != ens3 ]; then echo "fake ethtool: unexpected $*" >&2; exit 1; fi
     cat "$FAKE_STATS"
     """)
 
 SHAPE_CASES = [
-    {"name": "server snapshot with a port", "route": ROUTE, "port": True, "ena": ENA_LINES, "conns": True},
-    {"name": "loader snapshot without a port", "route": ROUTE, "port": False, "ena": ENA_LINES, "conns": False},
-    {"name": "no default route gives no ena lines", "route": "", "port": False, "ena": [], "conns": False},
+    {"name": "server snapshot with a port", "route": ROUTE, "port": True, "nic": NIC_LINES, "conns": True},
+    {"name": "loader snapshot without a port", "route": ROUTE, "port": False, "nic": NIC_LINES, "conns": False},
+    {"name": "no default route gives no nic lines", "route": "", "port": False, "nic": [], "conns": False},
 ]
 
 # The counts are for the server side of one TCP connection on a fresh port.
@@ -95,10 +97,10 @@ class SnapshotScriptTest(unittest.TestCase):
                 busy, total = int(cpu[1]), int(cpu[2])
                 self.assertLessEqual(busy, total)
                 self.assertGreater(total, 0)
-                self.assertEqual([line for line in lines if line.startswith("ena ")], case["ena"])
+                self.assertEqual([line for line in lines if line.startswith("nic ")], case["nic"])
                 conns = [line for line in lines if line.startswith("conns ")]
                 self.assertEqual(len(conns), 1 if case["conns"] else 0)
-                self.assertEqual(len(lines), 1 + len(case["ena"]) + len(conns))
+                self.assertEqual(len(lines), 1 + len(case["nic"]) + len(conns))
 
     def test_conns_counts(self):
         for case in CONNS_CASES:
@@ -117,7 +119,6 @@ class SnapshotScriptTest(unittest.TestCase):
                         accepted.close()
                         client.close()
                 self.assertEqual(lines[-1], case["conns"])
-
 
     def test_window_mode_prints_begin_and_end_sections(self):
         cases = [
@@ -143,7 +144,7 @@ class SnapshotScriptTest(unittest.TestCase):
                 after = lines[end_idx + 1:]
                 for section in (before, after):
                     self.assertTrue(section[0].startswith("cpu "))
-                    self.assertEqual([line for line in section if line.startswith("ena ")], ENA_LINES)
+                    self.assertEqual([line for line in section if line.startswith("nic ")], NIC_LINES)
                     self.assertEqual(any(line.startswith("conns ") for line in section), case["has_conns"])
 
 

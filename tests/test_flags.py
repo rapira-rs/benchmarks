@@ -6,8 +6,8 @@ from rig.flags import (
     Snapshot,
     cell_flags,
     cpu_pct,
-    ena_delta,
     keepalive_flag,
+    nic_delta,
     parse_snapshot,
     skew_flag,
     split_window_snapshot,
@@ -17,31 +17,31 @@ from rig.flags import (
 
 PARSE_CASES = [
     {
-        "name": "server snapshot with two ena counters and conns",
-        "text": "cpu 1000 4000\nena bw_in_allowance_exceeded 0\nena pps_allowance_exceeded 12\nconns 256 40\n",
+        "name": "server snapshot with two nic counters and conns",
+        "text": "cpu 1000 4000\nnic rx_dropped 0\nnic tx_dropped 12\nconns 256 40\n",
         "cpu": (1000, 4000),
-        "ena": {"bw_in_allowance_exceeded": 0, "pps_allowance_exceeded": 12},
+        "nic": {"rx_dropped": 0, "tx_dropped": 12},
         "conns": (256, 40),
     },
     {
         "name": "loader snapshot without conns",
-        "text": "cpu 500 2000\nena bw_out_allowance_exceeded 3\n",
+        "text": "cpu 500 2000\nnic rx_skb_alloc_fail 3\n",
         "cpu": (500, 2000),
-        "ena": {"bw_out_allowance_exceeded": 3},
+        "nic": {"rx_skb_alloc_fail": 3},
         "conns": None,
     },
     {
-        "name": "box without ena counters",
+        "name": "box without nic counters",
         "text": "cpu 7 9\nconns 0 0\n",
         "cpu": (7, 9),
-        "ena": {},
+        "nic": {},
         "conns": (0, 0),
     },
     {
         "name": "blank lines are ignored",
         "text": "\ncpu 7 9\n\nconns 1 2\n",
         "cpu": (7, 9),
-        "ena": {},
+        "nic": {},
         "conns": (1, 2),
     },
 ]
@@ -59,29 +59,29 @@ CPU_CASES = [
     {"name": "drops fractional percent", "before": (0, 0), "after": (849, 1000), "pct": 84},
 ]
 
-ENA_CASES = [
+NIC_CASES = [
     {
         "name": "only the changed counter",
-        "before": {"bw_in_allowance_exceeded": 0, "pps_allowance_exceeded": 12},
-        "after": {"bw_in_allowance_exceeded": 0, "pps_allowance_exceeded": 958},
-        "delta": {"pps_allowance_exceeded": 946},
+        "before": {"rx_dropped": 0, "tx_dropped": 12},
+        "after": {"rx_dropped": 0, "tx_dropped": 958},
+        "delta": {"tx_dropped": 946},
     },
     {
         "name": "no change",
-        "before": {"bw_in_allowance_exceeded": 4},
-        "after": {"bw_in_allowance_exceeded": 4},
+        "before": {"rx_dropped": 4},
+        "after": {"rx_dropped": 4},
         "delta": {},
     },
     {
         "name": "counter absent before counts from zero",
         "before": {},
-        "after": {"conntrack_allowance_exceeded": 7},
-        "delta": {"conntrack_allowance_exceeded": 7},
+        "after": {"rx_desc_err_dropped_pkt": 7},
+        "delta": {"rx_desc_err_dropped_pkt": 7},
     },
     {
         "name": "counter reset (negative delta) is ignored",
-        "before": {"pps_allowance_exceeded": 10},
-        "after": {"pps_allowance_exceeded": 2},
+        "before": {"tx_dropped": 10},
+        "after": {"tx_dropped": 2},
         "delta": {},
     },
 ]
@@ -274,19 +274,19 @@ SKEW_CASES = [
 
 VOID_CASES = [
     {
-        "name": "no loader was shaped",
-        "loader_ena": {"loader-1": {}, "loader-2": {}},
+        "name": "no loader dropped packets",
+        "loader_nic": {"loader-1": {}, "loader-2": {}},
         "reason": None,
     },
     {
-        "name": "shaped loader names its counter and delta",
-        "loader_ena": {"loader-1": {}, "loader-2": {"bw_out_allowance_exceeded": 12}},
-        "reason": "loader loader-2 throttled: bw_out_allowance_exceeded=12",
+        "name": "dropping loader names its counter and delta",
+        "loader_nic": {"loader-1": {}, "loader-2": {"tx_dropped": 12}},
+        "reason": "loader loader-2 dropped packets: tx_dropped=12",
     },
     {
-        "name": "two shaped loaders report the first in loader order",
-        "loader_ena": {"loader-1": {"pps_allowance_exceeded": 9}, "loader-3": {"pps_allowance_exceeded": 5}},
-        "reason": "loader loader-1 throttled: pps_allowance_exceeded=9",
+        "name": "two dropping loaders report the first in loader order",
+        "loader_nic": {"loader-1": {"rx_dropped": 9}, "loader-3": {"tx_dropped": 5}},
+        "reason": "loader loader-1 dropped packets: rx_dropped=9",
     },
 ]
 
@@ -327,7 +327,7 @@ class TestFlags(unittest.TestCase):
         for case in PARSE_CASES:
             with self.subTest(name=case["name"]):
                 snap = parse_snapshot(case["text"])
-                self.assertEqual(snap, Snapshot(cpu=case["cpu"], ena=case["ena"], conns=case["conns"]))
+                self.assertEqual(snap, Snapshot(cpu=case["cpu"], nic=case["nic"], conns=case["conns"]))
 
     def test_parse_snapshot_invalid(self):
         for case in PARSE_ERROR_CASES:
@@ -366,26 +366,26 @@ class TestFlags(unittest.TestCase):
     def test_cpu_pct(self):
         for case in CPU_CASES:
             with self.subTest(name=case["name"]):
-                before = Snapshot(cpu=case["before"], ena={}, conns=None)
-                after = Snapshot(cpu=case["after"], ena={}, conns=None)
+                before = Snapshot(cpu=case["before"], nic={}, conns=None)
+                after = Snapshot(cpu=case["after"], nic={}, conns=None)
                 self.assertEqual(cpu_pct(before, after), case["pct"])
 
     def test_cpu_pct_zero_window_raises(self):
-        snap = Snapshot(cpu=(10, 20), ena={}, conns=None)
+        snap = Snapshot(cpu=(10, 20), nic={}, conns=None)
         with self.assertRaisesRegex(ValueError, "cpu"):
             cpu_pct(snap, snap)
 
     def test_keepalive_missing_conns_raises(self):
-        snap = Snapshot(cpu=(0, 0), ena={}, conns=None)
+        snap = Snapshot(cpu=(0, 0), nic={}, conns=None)
         with self.assertRaisesRegex(ValueError, "conns"):
             keepalive_flag(snap, snap, 100)
 
-    def test_ena_delta(self):
-        for case in ENA_CASES:
+    def test_nic_delta(self):
+        for case in NIC_CASES:
             with self.subTest(name=case["name"]):
-                before = Snapshot(cpu=(0, 0), ena=case["before"], conns=None)
-                after = Snapshot(cpu=(0, 0), ena=case["after"], conns=None)
-                self.assertEqual(ena_delta(before, after), case["delta"])
+                before = Snapshot(cpu=(0, 0), nic=case["before"], conns=None)
+                after = Snapshot(cpu=(0, 0), nic=case["after"], conns=None)
+                self.assertEqual(nic_delta(before, after), case["delta"])
 
     def test_stage_flags(self):
         for case in STAGE_FLAG_CASES:
@@ -401,13 +401,13 @@ class TestFlags(unittest.TestCase):
     def test_stage_void(self):
         for case in VOID_CASES:
             with self.subTest(name=case["name"]):
-                self.assertEqual(stage_void(case["loader_ena"]), case["reason"])
+                self.assertEqual(stage_void(case["loader_nic"]), case["reason"])
 
     def test_keepalive_flag(self):
         for case in KEEPALIVE_CASES:
             with self.subTest(name=case["name"]):
-                before = Snapshot(cpu=(0, 0), ena={}, conns=case["before"])
-                after = Snapshot(cpu=(0, 0), ena={}, conns=case["after"])
+                before = Snapshot(cpu=(0, 0), nic={}, conns=case["before"])
+                after = Snapshot(cpu=(0, 0), nic={}, conns=case["after"])
                 self.assertEqual(keepalive_flag(before, after, case["connections"]), case["flags"])
 
     def test_cell_flags(self):

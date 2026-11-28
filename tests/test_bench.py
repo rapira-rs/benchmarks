@@ -335,6 +335,28 @@ CELL_CASES = [
         "flags": {},
         "loads": 8,
     },
+    {
+        "name": "server nic drops set the nic_drops flag without voiding",
+        "overrides": {("server", SNAPSHOT): "# begin\ncpu 50 100\nnic rx_dropped 1\nconns 1000 0\n# end\ncpu 100 200\nnic rx_dropped 5\nconns 1000 0\n"},
+        "status": "ok",
+        "reason": None,
+        "held": True,
+        "achieved_rps": 250000.0,
+        "rss_kb": 204800,
+        "flags": {"nic_drops": {"rx_dropped": 4}},
+        "loads": 8,
+    },
+    {
+        "name": "loader nic drops void the cell",
+        "overrides": {("loader-2", SNAPSHOT): "# begin\ncpu 60 100\nnic tx_dropped 0\n# end\ncpu 120 200\nnic tx_dropped 5\n"},
+        "status": "void",
+        "reason": "loader loader-2 dropped packets: tx_dropped=5",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
+        "loads": 8,
+    },
 ]
 
 EVEN_MS = (3.6, 3.6, 3.6, 3.6)

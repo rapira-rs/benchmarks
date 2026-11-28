@@ -12,8 +12,8 @@ from rig import ssh
 from rig.flags import (
     cell_flags,
     cpu_pct,
-    ena_delta,
     keepalive_flag,
+    nic_delta,
     parse_snapshot,
     skew_flag,
     split_window_snapshot,
@@ -243,10 +243,10 @@ def run_stage(
             raise CellVoid(f"status errors: {status_err}")
         if total_requests == 0 or status_err / total_requests > CAP_STATUS_ERROR_RATIO:
             raise CellVoid(f"status error rate: {status_err}/{total_requests}")
-    loader_ena = {loader.name: ena_delta(before[loader.name], after[loader.name]) for loader in rig.loaders}
-    throttled = stage_void(loader_ena)
-    if throttled:
-        raise CellVoid(throttled)
+    loader_nic = {loader.name: nic_delta(before[loader.name], after[loader.name]) for loader in rig.loaders}
+    dropped = stage_void(loader_nic)
+    if dropped:
+        raise CellVoid(dropped)
 
     try:
         mem_parts = boxes.run(server, box_cmd("target.sh", "mem", cell["key"]), timeout=SNAPSHOT_TIMEOUT_S).split()
@@ -267,9 +267,9 @@ def run_stage(
     # A slow wrk2 thread moves only the latency, and only the rate cells report the latency.
     if target.proto == "http1" and planned.stage == "rate":
         flags.update(skew_flag(calibration_ms))
-    server_ena = ena_delta(before[server.name], after[server.name])
-    if server_ena:
-        flags["ena_throttled"] = server_ena
+    server_nic = nic_delta(before[server.name], after[server.name])
+    if server_nic:
+        flags["nic_drops"] = server_nic
     flags.update(keepalive)
     cell.update({
         "rate": rate,
@@ -293,7 +293,7 @@ def run_stage(
                 "requests_per_sec": record.requests_per_sec,
                 "calibration_ms": calibration_ms[name],
                 "busy_cpu": loader_busy[name],
-                "ena": loader_ena[name],
+                "nic": loader_nic[name],
             }
             for name, record in records.items()
         ],
