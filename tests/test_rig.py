@@ -323,6 +323,7 @@ class NukeScriptTest(unittest.TestCase):
                     "  *'resource-policies list'*) printf 'local-dev\\n' ;;\n"
                     "esac\n"
                 ),
+                "rc": 0,
                 "min_calls": 10,
                 "must_contain": [
                     "compute instances delete local-dev-server --zone=europe-west4-a --quiet",
@@ -332,6 +333,23 @@ class NukeScriptTest(unittest.TestCase):
                     "compute firewall-rules delete local-dev-deny-ingress --quiet",
                     "compute resource-policies delete local-dev --region=europe-west4 --quiet",
                 ],
+                "must_not_contain": [],
+            },
+            {
+                "name": "failed instance deletion retains deny firewall rules",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                    "case \"$*\" in\n"
+                    "  *'instances list'*) printf 'local-dev-server\\teurope-west4-a\\n' ;;\n"
+                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-deny-ingress\\n' ;;\n"
+                    "  *'instances delete'*) echo 'permission denied' >&2; exit 1 ;;\n"
+                    "esac\n"
+                ),
+                "rc": 1,
+                "min_calls": 5,
+                "must_contain": ["compute instances delete local-dev-server --zone=europe-west4-a --quiet"],
+                "must_not_contain": ["compute firewall-rules delete"],
             },
         ]
         for case in cases:
@@ -352,7 +370,7 @@ class NukeScriptTest(unittest.TestCase):
                     RIG_NAME="local-dev",
                 )
                 proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
-                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.returncode, case.get("rc", 0), proc.stderr)
                 calls = log.read_text().splitlines()
                 self.assertGreaterEqual(len(calls), case["min_calls"])
                 for line in calls:
@@ -361,6 +379,8 @@ class NukeScriptTest(unittest.TestCase):
                     self.assertNotIn("rapira-bench", line)
                 for expected in case["must_contain"]:
                     self.assertTrue(any(expected in line for line in calls), f"missing {expected!r} in {calls}")
+                for forbidden in case.get("must_not_contain", []):
+                    self.assertFalse(any(forbidden in line for line in calls), f"unexpected {forbidden!r} in {calls}")
 
 
 class ProvisionTest(unittest.TestCase):

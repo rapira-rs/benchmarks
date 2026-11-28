@@ -80,11 +80,13 @@ jobs:
           # Every run measures the baseline build of the suite as its base build.
           base7=$(python3 -m rig base --suite ci)
           # The server installs the base build from the binaries release of this repository.
-          base_asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
-          if [ -z "$base_asset" ]; then
-            echo "::error::the binaries release has no linux x86_64 asset for the base $base7"
+          base_matches=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
+          base_count=$(grep -c . <<<"$base_matches" || true)
+          if [ "$base_count" -ne 1 ]; then
+            echo "::error::expected one linux x86_64 asset for the base $base7 on the binaries release, found $base_count"
             exit 1
           fi
+          base_asset=$base_matches
           base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
           echo "base $base7, asset $base_asset"
           echo "base7=$base7" >> "$GITHUB_OUTPUT"
@@ -162,8 +164,8 @@ jobs:
             exit 0
           fi
           # A capacity error retries once in the next zone. Other errors stop the job.
-          # The GCE error code is "ZONE_RESOURCE_POOL_EXHAUSTED".
-          if ! grep -q 'ZONE_RESOURCE_POOL_EXHAUSTED' up.log; then
+          # hashicorp/google prints GCE's "does not have enough resources available" message for ZONE_RESOURCE_POOL_EXHAUSTED.
+          if ! grep -qE 'ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available' up.log; then
             exit 1
           fi
           make down
@@ -312,7 +314,9 @@ jobs:
           set -euo pipefail
           # Keep the newest 10 versions and the baseline build. A version is a tarball and its SHA256SUMS file.
           base7=$(python3 -m rig base --suite ci)
-          old=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[] | select(.name | test("-php[0-9]+\\.[0-9]+-linux-x86_64\\.tar\\.gz$"))] | sort_by(.created_at) | reverse | .[10:] | .[].name')
+          all=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[] | select(.name | test("-php[0-9]+\\.[0-9]+-linux-x86_64\\.tar\\.gz$"))] | sort_by(.created_at) | reverse | .[].name')
+          old=$(tail -n +11 <<<"$all")
+          remaining=$all
           for tarball in $old; do
             # Every later run installs the baseline build from this release.
             case "$tarball" in
@@ -321,5 +325,9 @@ jobs:
             version=${tarball#rapira-v}
             version=${version%-php*-linux-x86_64.tar.gz}
             gh release delete-asset binaries "$tarball" -y -R "$GITHUB_REPOSITORY"
-            gh release delete-asset binaries "rapira-v${version}-SHA256SUMS.txt" -y -R "$GITHUB_REPOSITORY"
+            remaining=$(grep -vxF -- "$tarball" <<<"$remaining" || true)
+            # Delete the shared checksum file only when no PHP variant of this version remains.
+            if ! grep -qF -- "rapira-v${version}-php" <<<"$remaining"; then
+              gh release delete-asset binaries "rapira-v${version}-SHA256SUMS.txt" -y -R "$GITHUB_REPOSITORY"
+            fi
           done

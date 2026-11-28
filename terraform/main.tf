@@ -143,9 +143,14 @@ resource "google_compute_instance" "server" {
 
   metadata = local.common_metadata
 
-  # Dependents are destroyed first, so this edge makes destroy delete the
-  # instances before it removes the local key file.
-  depends_on = [local_sensitive_file.key]
+  # Dependents are destroyed first, so these edges keep the key file and
+  # firewall rules (including deny-ingress) active until the server is deleted.
+  depends_on = [
+    local_sensitive_file.key,
+    google_compute_firewall.ssh,
+    google_compute_firewall.internal,
+    google_compute_firewall.deny_ingress,
+  ]
 
   lifecycle {
     # Fedora publishes new images regularly; a re-apply must not replace a
@@ -199,7 +204,12 @@ resource "google_compute_instance" "loader" {
 
   metadata = local.common_metadata
 
-  depends_on = [local_sensitive_file.key]
+  depends_on = [
+    local_sensitive_file.key,
+    google_compute_firewall.ssh,
+    google_compute_firewall.internal,
+    google_compute_firewall.deny_ingress,
+  ]
 
   lifecycle {
     ignore_changes = [boot_disk[0].initialize_params[0].image]

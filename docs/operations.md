@@ -28,7 +28,7 @@ make bench
 make down
 ```
 
-Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library in `/opt/bench/php-8.6-zts`, while `BASE` loads `libphp` from its cached tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` for clean Rapira A/B comparisons.
+Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library in `/opt/bench/php-8.6-zts`, while `BASE` loads `libphp` from its cached tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` with matching PHP builds and worker models for clean Rapira A/B comparisons.
 
 `make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks available regional `CPUS` quota in `REGION`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 

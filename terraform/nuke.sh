@@ -22,6 +22,7 @@ echo "  placement policies: ${policies:-none}"
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 rc=0
+inst_rc=0
 
 if [ -n "$instances" ]; then
   while read -r name zone; do
@@ -34,21 +35,26 @@ if [ -n "$instances" ]; then
       cat "$err" >&2
       echo "ERROR: could not delete instance $name ($zone); rerun make nuke" >&2
       rc=1
+      inst_rc=1
     fi
   done <<<"$instances"
 fi
 
-for fw in $firewalls; do
-  if gcloudx compute firewall-rules delete "$fw" --quiet 2>"$err"; then
-    echo "deleted firewall rule $fw"
-  elif grep -q 'not found' "$err"; then
-    echo "firewall rule $fw already deleted"
-  else
-    cat "$err" >&2
-    echo "ERROR: could not delete firewall rule $fw; rerun make nuke" >&2
-    rc=1
-  fi
-done
+if [ "$inst_rc" = 0 ]; then
+  for fw in $firewalls; do
+    if gcloudx compute firewall-rules delete "$fw" --quiet 2>"$err"; then
+      echo "deleted firewall rule $fw"
+    elif grep -q 'not found' "$err"; then
+      echo "firewall rule $fw already deleted"
+    else
+      cat "$err" >&2
+      echo "ERROR: could not delete firewall rule $fw; rerun make nuke" >&2
+      rc=1
+    fi
+  done
+else
+  echo "skipping firewall deletion because an instance remains; rerun make nuke" >&2
+fi
 
 for p in $policies; do
   ok=0
