@@ -247,6 +247,7 @@ const plotMarks = {
 // One chart of one measure of one target over the runs.
 function drawChart(parent, series, name, measure) {
   const points = series.targets[name][measure.key];
+  const touchOnly = matchMedia("(hover: none)").matches;
   const colors = points.map((point, i) => TONE_COLORS[tone(point, name, measure.key, series.rounds[i])]);
   const box = el("div");
   const title = el("h2", name + " · " + measure.name);
@@ -285,6 +286,8 @@ function drawChart(parent, series, name, measure) {
       animation: false,
       responsive: true,
       maintainAspectRatio: false,
+      // Touch screens have no pointer hover; omit mouseout so synthetic mouse events after a tap do not hide the tooltip.
+      events: touchOnly ? ["click", "touchstart", "touchmove"] : ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
       interaction: { mode: "index", intersect: false },
       onHover: (event, elements, chart) => {
         const i = chart.scales.x.getValueForPixel(event.x);
@@ -292,7 +295,7 @@ function drawChart(parent, series, name, measure) {
       },
       // A touch screen has no hover. There, a tap in the plot shows the tooltip, and only a tap on a point opens the run.
       onClick: (event, elements, chart) => {
-        const i = matchMedia("(hover: none)").matches
+        const i = touchOnly
           ? chart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index
           : chart.scales.x.getValueForPixel(event.x);
         if (i !== undefined) {

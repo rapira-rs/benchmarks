@@ -137,6 +137,10 @@ for (const c of cases) {
         await page.mouse.move(x, y);
       }
       await page.evaluate(() => new Promise(requestAnimationFrame));
+      if (c.touch) {
+        // Touch tooltips must survive Blink's delayed synthetic mouseout (~45 ms after tap).
+        await page.waitForTimeout(100);
+      }
       assert.deepEqual(await page.evaluate(() => window.opened), c.links);
       const tooltip = canvas.locator("..").locator(".tooltip");
       assert.equal(await tooltip.isVisible(), c.tooltip !== null);
