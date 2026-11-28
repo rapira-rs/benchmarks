@@ -119,5 +119,33 @@ class SnapshotScriptTest(unittest.TestCase):
                 self.assertEqual(lines[-1], case["conns"])
 
 
+    def test_window_mode_prints_begin_and_end_sections(self):
+        cases = [
+            {"name": "server window with port", "port": 18080, "has_conns": True},
+            {"name": "loader window without port", "port": None, "has_conns": False},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]):
+                now = time.time()
+                begin = f"{now + 0.1:.3f}"
+                end = f"{now + 0.25:.3f}"
+                args = ["bash", str(SNAPSHOT), "window", begin, end]
+                if case["port"] is not None:
+                    args.append(str(case["port"]))
+                proc = subprocess.run(args, env=dict(self.env, FAKE_ROUTE=ROUTE), capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertGreaterEqual(time.time(), float(end))
+                lines = proc.stdout.splitlines()
+                self.assertEqual(lines[0], "# begin")
+                self.assertIn("# end", lines)
+                end_idx = lines.index("# end")
+                before = lines[1:end_idx]
+                after = lines[end_idx + 1:]
+                for section in (before, after):
+                    self.assertTrue(section[0].startswith("cpu "))
+                    self.assertEqual([line for line in section if line.startswith("ena ")], ENA_LINES)
+                    self.assertEqual(any(line.startswith("conns ") for line in section), case["has_conns"])
+
+
 if __name__ == "__main__":
     unittest.main()

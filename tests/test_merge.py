@@ -13,7 +13,7 @@ from rig.merge import (
 # The RESULT line of the contract.
 CONTRACT_LINE = (
     'RESULT {"tool": "wrk2", "late_ms": 0, "requests": 39989, "bytes": 5038614,'
-    ' "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},'
+    ' "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},'
     ' "latency_us": {"mean": 689.5, "p50": 689, "p90": 1111, "p95": 1175, "p99": 1264, "p999": 1351, "max": 2822},'
     ' "requests_per_sec": 1999.363}'
 )
@@ -51,7 +51,7 @@ H2LOAD_TEXT = (
     "req/s           :     999.96     1000.01      999.99        0.01    67.00%\n"
 )
 
-NO_ERRORS = {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0}
+NO_ERRORS = {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0}
 
 
 def record(loader: str, requests: int, bytes_: int, latency: dict, late_ms: int = 0, **errors: int) -> LoaderRecord:
@@ -108,9 +108,9 @@ CALIBRATION_CASES = [
 PARSE_ERROR_CASES = [
     {"name": "invalid JSON", "text": "RESULT {\"tool\": \"wrk2\",\n", "message": "Expecting property name"},
     {"name": "non-object JSON", "text": "RESULT [1, 2, 3]\n", "message": "loader-1"},
-    {"name": "null errors object", "text": CONTRACT_LINE.replace('"errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0}', '"errors": null'), "message": "loader-1"},
+    {"name": "null errors object", "text": CONTRACT_LINE.replace('"errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0}', '"errors": null'), "message": "loader-1"},
     {"name": "no requests key", "text": CONTRACT_LINE.replace('"requests": 39989, ', ""), "message": "'requests'"},
-    {"name": "no dropped counter", "text": CONTRACT_LINE.replace(', "dropped": 0', ""), "message": "'dropped'"},
+    {"name": "no timeout counter", "text": CONTRACT_LINE.replace(', "timeout": 0', ""), "message": "'timeout'"},
     {"name": "no p999 percentile", "text": CONTRACT_LINE.replace('"p999": 1351, ', ""), "message": "'p999'"},
 ]
 
@@ -142,7 +142,7 @@ MERGE_CASES = [
         "records": {"loader-1": LOADER_1, "loader-2": LOADER_2, "loader-3": LOADER_3, "loader-4": LOADER_4},
         "window_s": 20,
         "expected": Merged(
-            errors={"connect": 1, "read": 2, "write": 0, "status": 7, "timeout": 0, "dropped": 0},
+            errors={"connect": 1, "read": 2, "write": 0, "status": 7, "timeout": 0},
             achieved_rps=8000.0,
             successful_rps=159993 / 20,
             latency_us={"p50": 700.0, "p90": 1120.0, "p99": 1301.0, "p999": 1500.0, "max": 4100.0},

@@ -52,7 +52,7 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
         print(f"==> pgo {target.name}")
         tag = f"pgo-{target.name}"
         url = f"http://{rig.server.private_ip}:{PORT}{target.url}"
-        boxes.run(rig.server, box_cmd("pgo.sh", "start", tag, target.server, server_vcpus, *target.start))
+        boxes.run(rig.server, box_cmd("pgo.sh", "start", tag, server_vcpus, *target.start))
         try:
             probes = boxes.run_many([(loader, probe_cmd(target, url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
             for loader, out in zip(rig.loaders, probes):
@@ -72,7 +72,7 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
             if merged.successful_rps <= 0:
                 raise RuntimeError(f"pgo {target.name}: no successful requests recorded")
         finally:
-            boxes.run(rig.server, box_cmd("target.sh", "stop", tag, target.server))
+            boxes.run(rig.server, box_cmd("target.sh", "stop", tag))
     protos = ",".join(sorted({target.proto for target in suite.targets}))
     boxes.run(rig.server, box_cmd("pgo.sh", "merge", protos, *(target.name for target in suite.targets)))
     for name in FILES:

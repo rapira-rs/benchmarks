@@ -16,29 +16,23 @@ ROOT = Path(__file__).resolve().parent.parent
 
 VALID_TARGET = """
 [grpc-rapira]
-server = "rapira"
 app = "grpc"
 mode = "dispatcher"
 proto = "grpc"
 start = ["grpc", "@RIG@/apps/grpc/php/dispatcher.php"]
 url = "/bench.v1.EchoService/Echo"
 expect = "apps/grpc/expect.grpc"
-method = "POST"
 body = "apps/grpc/echo.grpc"
-
-[grpc-rapira.headers]
-x-note = "a:b"
 """
 
-BASE = 'server = "rapira"\napp = "hello"\nmode = "worker"\nproto = "http1"\nstart = []\nurl = "/"\nexpect = "e"\n'
+BASE = 'app = "hello"\nmode = "worker"\nproto = "http1"\nstart = []\nurl = "/"\nexpect = "e"\n'
 
-# Each error case is a valid rapira target with one field changed, added, or removed.
+# Each error case is a valid target with one field changed, added, or removed.
 TARGET_ERROR_CASES = [
-    {"name": "unknown server", "toml": "[t]\n" + BASE.replace('server = "rapira"', 'server = "frankenphp"'), "message": "unknown server frankenphp"},
     {"name": "unknown app", "toml": "[t]\n" + BASE.replace('app = "hello"', 'app = "symfony"'), "message": "unknown app symfony"},
     {"name": "unknown mode", "toml": "[t]\n" + BASE.replace('mode = "worker"', 'mode = "cgi"'), "message": "unknown mode cgi"},
     {"name": "unknown proto", "toml": "[t]\n" + BASE.replace('proto = "http1"', 'proto = "http2"'), "message": "unknown proto http2"},
-    {"name": "unexpected field", "toml": "[t]\n" + BASE + 'header = "x: 1"\n', "message": "header"},
+    {"name": "unexpected field", "toml": "[t]\n" + BASE + 'server = "rapira"\n', "message": "server"},
     {"name": "missing url", "toml": "[t]\n" + BASE.replace('url = "/"\n', ""), "message": "url"},
 ]
 
@@ -46,7 +40,6 @@ TARGET_ERROR_CASES = [
 def target(name: str, app: str = "hello", proto: str = "http1") -> Target:
     return Target(
         name=name,
-        server="rapira",
         app=app,
         mode="worker",
         proto=proto,
@@ -260,22 +253,19 @@ class LoadTargetsTest(unittest.TestCase):
         path.write_text(text)
         return path
 
-    def test_request_shape_becomes_tuples(self):
+    def test_start_becomes_tuple(self):
         got = load_targets(self.write(VALID_TARGET))
         self.assertEqual(
             got,
             {
                 "grpc-rapira": Target(
                     name="grpc-rapira",
-                    server="rapira",
                     app="grpc",
                     mode="dispatcher",
                     proto="grpc",
                     start=("grpc", "@RIG@/apps/grpc/php/dispatcher.php"),
                     url="/bench.v1.EchoService/Echo",
                     expect="apps/grpc/expect.grpc",
-                    method="POST",
-                    headers=(("x-note", "a:b"),),
                     body="apps/grpc/echo.grpc",
                 )
             },

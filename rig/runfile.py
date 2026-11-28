@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 
-from rig import VERSION
 from rig.summary import summarize
 
 SCHEMA = "rapira-bench-run/4"
@@ -64,7 +63,6 @@ class RunFile:
             "status": "incomplete",
             "reasons": [],
             "summary": {},
-            "reporter": VERSION,
         }
 
     def add_cell(self, cell: dict) -> None:

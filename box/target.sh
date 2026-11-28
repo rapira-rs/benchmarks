@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# target.sh start TAG SERVER PROCS BINARY_DIR MODE ENTRY [CONFIG_TPL]
-# target.sh stop|probe|mem|log TAG SERVER
-# Starts, stops, and inspects one Rapira target. SERVER must be rapira.
+# target.sh start TAG PROCS BINARY_DIR MODE ENTRY [CONFIG_TPL]
+# target.sh stop|probe|mem|log TAG
+# Starts, stops, and inspects one Rapira target.
 # MODE is worker, classic, dispatcher, or grpc. CONFIG_TPL defaults to the HTTP template.
 set -euo pipefail
 # shellcheck source=box/lib.sh
@@ -9,8 +9,6 @@ set -euo pipefail
 
 cmd=${1:?start|stop|probe|mem|log}
 tag=${2:?tag}
-server=${3:?server}
-[ "$server" = rapira ] || die "unknown server $server"
 
 start() {
   local procs=${1:?processes} bindir=${2:?binary dir} mode=$3 entry tpl=${5:-servers/rapira/http.toml.tpl}
@@ -41,7 +39,7 @@ start() {
 
 case "$cmd" in
 start)
-  shift 3
+  shift 2
   start "$@"
   ;;
 stop)

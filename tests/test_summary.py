@@ -15,7 +15,7 @@ def rate_cell(round_no, build, p99, rss_kb, flags=None, target=HELLO, *, pss_kb=
         "key": f"r{round_no}-{build}-rate-{target}", "target": {"name": target}, "round": round_no,
         "build": build, "stage": "rate", "status": "ok", "flags": flags or {},
         "achieved_rps": 60000.0, "successful_rps": 60000.0,
-        "errors": errors or {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+        "errors": errors or {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
         "latency_us": {"p50": p99 / 2, "p99": p99}, "rss_kb": rss_kb,
         "pss_kb": rss_kb // 2 if pss_kb is None and rss_kb is not None else pss_kb,
     }
@@ -27,7 +27,7 @@ def cap_cell(round_no, build, achieved, flags=None, target=HELLO, *, successful=
         "key": f"r{round_no}-{build}-cap-{target}", "target": {"name": target}, "round": round_no,
         "build": build, "stage": "cap", "status": "ok", "flags": flags or {},
         "achieved_rps": achieved, "successful_rps": achieved if successful is None else successful,
-        "errors": errors or {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+        "errors": errors or {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
         "latency_us": {"p50": 900000, "p99": 1800000}, "rss_kb": 102400, "pss_kb": 51200,
     }
 
@@ -272,7 +272,7 @@ SUMMARY_CASES = [
         "name": "transport errors exclude the pair",
         "cells": [
             cap_cell(1, "base", 100000.0),
-            cap_cell(1, "new", 120000.0, errors={"connect": 0, "read": 5, "write": 0, "status": 0, "timeout": 0, "dropped": 0}),
+            cap_cell(1, "new", 120000.0, errors={"connect": 0, "read": 5, "write": 0, "status": 0, "timeout": 0}),
         ],
         "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
     },
@@ -281,7 +281,7 @@ SUMMARY_CASES = [
         "name": "rate status errors exclude the pair",
         "cells": [
             rate_cell(1, "base", 1000, 102400),
-            rate_cell(1, "new", 900, 102400, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0, "dropped": 0}),
+            rate_cell(1, "new", 900, 102400, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}),
         ],
         "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
     },

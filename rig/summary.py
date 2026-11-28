@@ -6,7 +6,7 @@ MEASURES = ("capacity", "p99", "rss", "pss")
 
 # The stage kind of the cells that give each measure.
 MEASURE_STAGE = {"capacity": "cap", "p99": "rate", "rss": "rate", "pss": "rate"}
-TRANSPORT_ERROR_KEYS = ("connect", "read", "write", "timeout", "dropped")
+TRANSPORT_ERROR_KEYS = ("connect", "read", "write", "timeout")
 # Capacity cells allow up to 0.1% status errors (for example one cancelled h2load stream at window end).
 CAP_STATUS_ERROR_RATIO = 0.001
 

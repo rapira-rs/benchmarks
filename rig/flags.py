@@ -46,6 +46,20 @@ def parse_snapshot(text: str) -> Snapshot:
     return Snapshot(cpu=cpu, ena=ena, conns=conns)
 
 
+def split_window_snapshot(text: str) -> tuple[str, str]:
+    """Split a `box/snapshot.sh window` output into its `# begin` and `# end` snapshot blocks."""
+    lines = text.splitlines()
+    try:
+        begin = lines.index("# begin")
+    except ValueError:
+        raise ValueError("window snapshot has no '# begin' marker") from None
+    try:
+        end = lines.index("# end", begin + 1)
+    except ValueError:
+        raise ValueError("window snapshot has no '# end' marker") from None
+    return "\n".join(lines[begin + 1:end]), "\n".join(lines[end + 1:])
+
+
 def cpu_pct(before: Snapshot, after: Snapshot) -> int:
     """Busy percent over the window. Integer division drops the fraction."""
     busy = after.cpu[0] - before.cpu[0]

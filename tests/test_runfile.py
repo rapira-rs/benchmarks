@@ -112,7 +112,7 @@ STATUS_CASES = [
 # The top-level keys in the order of the Interface Contract.
 TOP_KEYS = [
     "schema", "id", "suite", "smoke", "started", "finished", "rig", "rapira", "base", "servers", "apps",
-    "loaders", "plan", "cells", "status", "reasons", "summary", "reporter",
+    "loaders", "plan", "cells", "status", "reasons", "summary",
 ]
 
 
@@ -130,7 +130,7 @@ def run_cell(build, stage, *, achieved, p99, rss_kb, pss_kb=None, flags=None):
         "rate": 60000 if stage == "rate" else 300000,
         "achieved_rps": achieved,
         "successful_rps": achieved,
-        "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+        "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
         "latency_us": {"p50": p99 // 2, "p90": p99, "p99": p99, "p999": p99, "max": p99},
         "rss_kb": rss_kb,
         "pss_kb": rss_kb // 2 if pss_kb is None else pss_kb,

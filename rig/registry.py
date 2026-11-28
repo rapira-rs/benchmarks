@@ -4,7 +4,6 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-SERVERS = ("rapira",)
 APPS = ("hello", "grpc")
 MODES = ("worker", "classic", "dispatcher")
 PROTOS = ("http1", "grpc")
@@ -20,15 +19,12 @@ class SuiteError(ValueError):
 @dataclass(frozen=True)
 class Target:
     name: str
-    server: str
     app: str
     mode: str
     proto: str
     start: tuple[str, ...]
     url: str
     expect: str
-    method: str = "GET"
-    headers: tuple[tuple[str, str], ...] = ()
     body: str | None = None
 
 
@@ -71,12 +67,11 @@ class PlannedCell:
 def _target(name: str, table: dict) -> Target:
     fields = dict(table)
     fields["start"] = tuple(fields.get("start", ()))
-    fields["headers"] = tuple(fields.get("headers", {}).items())
     try:
         target = Target(name=name, **fields)
     except TypeError as exc:
         raise SuiteError(f"target {name}: {exc}") from None
-    for field, allowed in (("server", SERVERS), ("app", APPS), ("mode", MODES), ("proto", PROTOS)):
+    for field, allowed in (("app", APPS), ("mode", MODES), ("proto", PROTOS)):
         value = getattr(target, field)
         if value not in allowed:
             raise SuiteError(f"target {name}: unknown {field} {value}")
@@ -177,6 +172,6 @@ def plan_cells(suite: Suite) -> list[PlannedCell]:
     return cells
 
 
-def suite_needs(suite: Suite) -> list[str]:
-    """Server kinds, then apps, of the suite targets. Provisioning installs only these."""
-    return sorted({target.server for target in suite.targets}) + sorted({target.app for target in suite.targets})
+def suite_has_grpc(suite: Suite) -> bool:
+    """True when the suite includes a gRPC target that requires the PHP protobuf runtime."""
+    return any(target.app == "grpc" for target in suite.targets)

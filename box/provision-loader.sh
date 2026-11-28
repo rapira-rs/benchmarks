@@ -6,10 +6,10 @@
 #   /usr/local/bin/wrk2, /usr/bin/h2load
 #   /opt/bench/loader.json   the instance id, the wrk2 commit and version line, and the h2load version line
 set -euo pipefail
+# shellcheck source=box/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 WRK2_COMMIT=${WRK2_COMMIT:-44a94c17d8e6a0bac8559b53da76848e430cb7a7}
-
-BENCH=/opt/bench
 BCSAVE=deps/luajit/src/jit/bcsave.lua
 
 build_wrk2() {
@@ -48,21 +48,6 @@ fedora hard nofile 1048576
 CONF
 }
 
-# The loaders start each stage at a shared wall-clock time, so every box needs a synchronized clock.
-check_clock() {
-  sudo systemctl enable --now chronyd
-  if ! chronyc waitsync 60 0.01 0 1 >/dev/null; then
-    echo "ERROR: chrony is not synchronized after 60 s"
-    chronyc tracking
-    exit 1
-  fi
-  if ! chronyc tracking | grep -q '^Leap status *: Normal$'; then
-    echo "ERROR: the chrony leap status is not Normal"
-    chronyc tracking
-    exit 1
-  fi
-}
-
 # instance_id prints the EC2 instance id from the IMDSv2 endpoint.
 instance_id() {
   local token
@@ -76,14 +61,7 @@ write_record() {
   # wrk2 --version prints the version line and exits 1.
   wrk2_line=$(wrk2 --version 2>/dev/null | sed -n 1p || true)
   h2load_line=$(h2load --version | sed -n 1p)
-  python3 - "$BENCH/loader.json" "$id" "$WRK2_COMMIT" "$wrk2_line" "$h2load_line" <<'PY'
-import json, sys
-
-path, instance_id, commit, wrk2, h2load = sys.argv[1:6]
-with open(path, "w") as f:
-    json.dump({"instance_id": instance_id, "wrk2_commit": commit, "wrk2_version": wrk2, "h2load_version": h2load}, f, indent=1)
-    f.write("\n")
-PY
+  python3 "$HELPER" write-loader "$BENCH/loader.json" "$id" "$WRK2_COMMIT" "$wrk2_line" "$h2load_line"
 }
 
 echo "==> packages"

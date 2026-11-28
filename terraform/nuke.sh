@@ -2,7 +2,8 @@
 set -euo pipefail
 
 REGION=${REGION:-eu-central-1}
-TAGF=Name=tag:Project,Values=rapira-bench
+RIG_NAME=${RIG_NAME:-rapira-bench}
+TAGF=Name=tag:Project,Values=$RIG_NAME
 
 awsx() {
   command aws --region "$REGION" "$@"
@@ -15,7 +16,7 @@ sgs=$(awsx ec2 describe-security-groups --filters "$TAGF" --query 'SecurityGroup
 pgs=$(awsx ec2 describe-placement-groups --filters "$TAGF" --query 'PlacementGroups[].GroupName' --output text)
 keys=$(awsx ec2 describe-key-pairs --filters "$TAGF" --query 'KeyPairs[].KeyName' --output text)
 
-echo "nuke will delete (tag Project=rapira-bench only):"
+echo "nuke will delete (tag Project=$RIG_NAME only):"
 echo "  instances: ${ids:-none}"
 echo "  security groups: ${sgs:-none}"
 echo "  placement groups: ${pgs:-none}"

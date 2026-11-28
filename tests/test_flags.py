@@ -10,6 +10,7 @@ from rig.flags import (
     keepalive_flag,
     parse_snapshot,
     skew_flag,
+    split_window_snapshot,
     stage_flags,
     stage_void,
 )
@@ -332,6 +333,35 @@ class TestFlags(unittest.TestCase):
         for case in PARSE_ERROR_CASES:
             with self.subTest(name=case["name"]), self.assertRaisesRegex(ValueError, case["message"]):
                 parse_snapshot(case["text"])
+
+    def test_split_window_snapshot(self):
+        cases = [
+            {
+                "name": "valid begin and end sections",
+                "text": "# begin\ncpu 10 20\nconns 5 0\n# end\ncpu 30 60\nconns 5 1\n",
+                "expected": ("cpu 10 20\nconns 5 0", "cpu 30 60\nconns 5 1"),
+                "error": None,
+            },
+            {
+                "name": "missing begin marker",
+                "text": "cpu 10 20\n# end\ncpu 30 60\n",
+                "expected": None,
+                "error": "begin",
+            },
+            {
+                "name": "missing end marker",
+                "text": "# begin\ncpu 10 20\n",
+                "expected": None,
+                "error": "end",
+            },
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]):
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        split_window_snapshot(case["text"])
+                else:
+                    self.assertEqual(split_window_snapshot(case["text"]), case["expected"])
 
     def test_cpu_pct(self):
         for case in CPU_CASES:

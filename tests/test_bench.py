@@ -47,13 +47,13 @@ SERVER_VCPUS = 8
 THREADS = 4
 
 WORKER = Target(
-    name="hello-rapira-worker", server="rapira", app="hello", mode="worker", proto="http1",
+    name="hello-rapira-worker", app="hello", mode="worker", proto="http1",
     start=("worker", "@RIG@/apps/hello/worker.php"), url="/?name=you", expect="apps/hello/expect.txt",
 )
 GRPC = Target(
-    name="grpc-rapira", server="rapira", app="grpc", mode="dispatcher", proto="grpc",
+    name="grpc-rapira", app="grpc", mode="dispatcher", proto="grpc",
     start=("grpc", "@RIG@/apps/grpc/php/dispatcher.php"), url="/bench.v1.EchoService/Echo",
-    expect="apps/grpc/expect.grpc", method="POST", body="apps/grpc/echo.grpc",
+    expect="apps/grpc/expect.grpc", body="apps/grpc/echo.grpc",
 )
 URL = "http://10.0.0.1:8080/?name=you"
 GRPC_URL = "http://10.0.0.1:8080/bench.v1.EchoService/Echo"
@@ -66,7 +66,7 @@ LOG = BOX + "target.sh log"
 MEM = BOX + "target.sh mem"
 PROBE = BOX + "probe.sh"
 LOAD = BOX + "load.sh"
-WAIT = "python3 -c "
+SNAPSHOT = BOX + "snapshot.sh window"
 FACTS = "echo kernel="
 
 # Two loaders. In the rate stage each wrk2 process asks 125000 req/s for 70 s: HELD_WRK2 requests from both is
@@ -113,13 +113,16 @@ def load_reply(requests=None, late_ms=0, status=0, calibration_ms=(), **extra_er
     return reply
 
 
-def counter(busy_step, total_step, extra=""):
-    """Growing /proc/stat counters: every window between two calls has the same busy percent."""
+def window_counter(busy_step, total_step, extra=""):
+    """One window snapshot returning begin and end sections with the given busy percent."""
     state = {"n": 0}
 
     def reply(cmd):
         state["n"] += 1
-        return f"cpu {busy_step * state['n']} {total_step * state['n']}\n{extra}"
+        b = state["n"]
+        state["n"] += 1
+        e = state["n"]
+        return f"# begin\ncpu {busy_step * b} {total_step * b}\n{extra}# end\ncpu {busy_step * e} {total_step * e}\n{extra}"
 
     return reply
 
@@ -132,16 +135,15 @@ def replies(overrides):
         ("server", PIDS): "101 102\n4096\n",
         ("server", STOP): "",
         ("server", LOG): "",
-        ("*", WAIT): "",
         ("server", MEM): "204800 61440\n",
         # The server is 50% busy in every window.
-        ("server", "bash bench-rig/box/snapshot.sh"): counter(50, 100, "conns 1000 0\n"),
+        ("server", SNAPSHOT): window_counter(50, 100, "conns 1000 0\n"),
         ("*", PROBE): "",
         ("*", LOAD): load_reply(),
     }
     # Every loader is 60% busy in every window: under LOADER_BUSY.
     for host in LOADERS:
-        table[(host.name, "bash bench-rig/box/snapshot.sh")] = counter(60, 100)
+        table[(host.name, SNAPSHOT)] = window_counter(60, 100)
     table.update(overrides)
     return table
 
@@ -191,14 +193,14 @@ class FakeBoxes:
 
 def label(cmd):
     for prefix, name in ((LOAD, "load"), (START, "start"), (PIDS, "pids"), (STOP, "stop"), (LOG, "log"), (MEM, "mem"),
-                         (PROBE, "probe"), (WAIT, "snapshot"), (FACTS, "facts")):
+                         (PROBE, "probe"), (SNAPSHOT, "snapshot"), (FACTS, "facts")):
         if cmd.startswith(prefix):
             return name
     return cmd
 
 
-# One stage batch: the load of 2 loaders, then the begin and end snapshots of the 3 boxes, then the RSS read.
-STAGE = ["load"] * 2 + ["snapshot"] * 6 + ["mem"]
+# One stage batch: the load of 2 loaders, then the window snapshot of the 3 boxes, then the RSS/PSS read.
+STAGE = ["load"] * 2 + ["snapshot"] * 3 + ["mem"]
 # The calls of one cell from the start of the target to the log read.
 CELL = ["start", "pids"] + ["probe"] * 2 + STAGE + ["probe", "pids", "stop", "log"]
 
@@ -230,8 +232,8 @@ CELL_CASES = [
         "name": "does not hold the rate and is generator bound",
         "overrides": {
             ("*", LOAD): load_reply(SHORT_WRK2),
-            ("loader-1", "bash bench-rig/box/snapshot.sh"): counter(90, 100),
-            ("loader-2", "bash bench-rig/box/snapshot.sh"): counter(90, 100),
+            ("loader-1", SNAPSHOT): window_counter(90, 100),
+            ("loader-2", SNAPSHOT): window_counter(90, 100),
         },
         "status": "ok",
         "reason": None,
@@ -269,7 +271,7 @@ CELL_CASES = [
     {
         # Malformed snapshot output voids only the cell instead of crashing the suite.
         "name": "malformed snapshot voids the cell",
-        "overrides": {("server", "bash bench-rig/box/snapshot.sh"): "not-a-snapshot\n"},
+        "overrides": {("server", SNAPSHOT): "not-a-snapshot\n"},
         "status": "void",
         "reason": "snapshot",
         "held": None,
@@ -396,7 +398,7 @@ INTERRUPT_CASES = [
 EVIDENCE_CASES = [
     {
         "name": "a failed first snapshot keeps every response",
-        "overrides": {("server", "bash bench-rig/box/snapshot.sh"): SshError("server: snapshot timeout")},
+        "overrides": {("server", SNAPSHOT): SshError("server: snapshot timeout")},
         "loader_text": "RESULT ",
         "snapshot_text": "server: snapshot timeout",
     },
@@ -404,7 +406,7 @@ EVIDENCE_CASES = [
         "name": "a malformed first loader keeps the second loader",
         "overrides": {("loader-1", LOAD): "RESULT {broken}\n"},
         "loader_text": "RESULT {broken}",
-        "snapshot_text": "# begin server",
+        "snapshot_text": "# server",
     },
 ]
 
@@ -500,7 +502,7 @@ class RunSuiteTest(unittest.TestCase):
                 self.assertIn("RESULT ", (raw / "load-loader-2.txt").read_text())
                 snapshots = (raw / "snapshots.txt").read_text()
                 self.assertIn(case["snapshot_text"], snapshots)
-                self.assertIn("# end loader-2", snapshots)
+                self.assertIn("# loader-2", snapshots)
 
     def test_start_failure_keeps_the_underlying_diagnostic(self):
         failure = "server: exit 1\nunknown field pool_limit\nERROR: target: pid 123 exited before it listened on :8080"
@@ -562,7 +564,7 @@ class RunSuiteTest(unittest.TestCase):
                     load = next(shlex.split(cmd) for cmd in cmds if label(cmd) == "load")
                     got.append((
                         cell["key"], cell["build"], cell["stage"], cell["processes"], cell["rate"],
-                        shlex.split(cmds[0])[5:7], [load[4], load[7], load[8]],
+                        shlex.split(cmds[0])[4:6], [load[4], load[7], load[8]],
                     ))
                 self.assertEqual(got, case["cells"])
                 self.assertEqual(run["plan"], [cell[0] for cell in case["cells"]])
@@ -666,11 +668,11 @@ class RunSuiteTest(unittest.TestCase):
             path, ttl = bench(boxes, Path(tmp), [WORKER])
             expected = ["facts"] * 3 + CELL * 4
             self.assertEqual([label(cmd) for _, cmd in boxes.calls], expected)
-            self.assertEqual(boxes.calls[3], ("server", "bash bench-rig/box/target.sh start r1-base-rate-hello-rapira-worker rapira 8 /opt/bench/rapira/base-0f0f0f0 worker @RIG@/apps/hello/worker.php"))
+            self.assertEqual(boxes.calls[3], ("server", "bash bench-rig/box/target.sh start r1-base-rate-hello-rapira-worker 8 /opt/bench/rapira/base-0f0f0f0 worker @RIG@/apps/hello/worker.php"))
             # probe.sh resolves a relative expect file under the staged rig.
-            self.assertEqual(shlex.split(boxes.calls[5][1]), ["bash", "bench-rig/box/probe.sh", URL, "apps/hello/expect.txt", "http1", "GET", "-"])
+            self.assertEqual(shlex.split(boxes.calls[5][1]), ["bash", "bench-rig/box/probe.sh", URL, "apps/hello/expect.txt", "http1"])
             # 125000 req/s per loader, 4 threads, 1000 / 2 = 500 connections, 10 s warm-up, 60 s window.
-            self.assertEqual(shlex.split(boxes.calls[7][1])[4:], ["125000", "4", "500", "10", "60", URL, "GET", "-"])
+            self.assertEqual(shlex.split(boxes.calls[7][1])[4:], ["125000", "4", "500", "10", "60", URL])
             raw = path.parent / "raw" / "r1-base-rate-hello-rapira-worker"
             self.assertEqual(sorted(p.name for p in raw.iterdir()), ["config.toml", "load-loader-1.txt", "load-loader-2.txt", "server.log", "snapshots.txt"])
             self.assertEqual(boxes.copies, [
@@ -698,19 +700,19 @@ class RunSuiteTest(unittest.TestCase):
                 ])
                 self.assertEqual([(c["key"], c["status"]) for c in run["cells"]], [("r1-base-rate-hello-rapira-worker", "incomplete")])
                 self.assertEqual({key: run["cells"][0][key] for key in NO_NUMBERS}, NO_NUMBERS)
-                self.assertIn(("server", "bash bench-rig/box/target.sh stop r1-base-rate-hello-rapira-worker rapira"), boxes.calls)
+                self.assertIn(("server", "bash bench-rig/box/target.sh stop r1-base-rate-hello-rapira-worker"), boxes.calls)
 
 
 PLAN = {"conns_per_loader": {"http1": 500, "grpc": 50}, "loader_threads": THREADS}
 
 LOAD_CMD_CASES = [
     {
-        "name": "wrk2 gets the threads, the connections of one loader, and the request shape",
+        "name": "wrk2 gets the threads and the connections of one loader",
         "target": WORKER,
         "rate": 125000,
         "plan": PLAN,
         "stage": RATE_STAGE,
-        "expected": ["bash", "bench-rig/box/load.sh", "wrk2", "100.000", "125000", "4", "500", "10", "60", URL, "GET", "-"],
+        "expected": ["bash", "bench-rig/box/load.sh", "wrk2", "100.000", "125000", "4", "500", "10", "60", URL],
     },
     {
         # CAP_STAGE has a 5 s warm-up and a 15 s window.
@@ -719,7 +721,7 @@ LOAD_CMD_CASES = [
         "rate": 150000,
         "plan": PLAN,
         "stage": CAP_STAGE,
-        "expected": ["bash", "bench-rig/box/load.sh", "wrk2", "100.000", "150000", "4", "500", "5", "15", URL, "GET", "-"],
+        "expected": ["bash", "bench-rig/box/load.sh", "wrk2", "100.000", "150000", "4", "500", "5", "15", URL],
     },
     {
         "name": "h2load gets the streams and the body path under the staged rig",
@@ -768,13 +770,13 @@ TTL_CASES = [
 
 SAMPLE_JOBS_CASES = [
     {
-        "name": "server samples pass the port, every loader sample passes no port",
+        "name": "server sample passes the port, every loader sample passes no port",
         "epoch": 110.0,
         "duration_s": 60,
         "expected": {
-            "server": [("110.000", ["bash", "bench-rig/box/snapshot.sh", "8080"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh", "8080"])],
-            "loader-1": [("110.000", ["bash", "bench-rig/box/snapshot.sh"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh"])],
-            "loader-2": [("110.000", ["bash", "bench-rig/box/snapshot.sh"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh"])],
+            "server": ["bash", "bench-rig/box/snapshot.sh", "window", "110.000", "170.500", "8080"],
+            "loader-1": ["bash", "bench-rig/box/snapshot.sh", "window", "110.000", "170.500"],
+            "loader-2": ["bash", "bench-rig/box/snapshot.sh", "window", "110.000", "170.500"],
         },
     },
 ]
@@ -853,13 +855,7 @@ class SampleJobsTest(unittest.TestCase):
         for case in SAMPLE_JOBS_CASES:
             with self.subTest(name=case["name"]):
                 jobs = sample_jobs(RIG, case["epoch"], case["duration_s"])
-                for name, expected in case["expected"].items():
-                    host_cmds = [shlex.split(cmd) for _, host, cmd in jobs if host.name == name]
-                    self.assertEqual(len(host_cmds), len(expected))
-                    for tokens, (want_at, want_tail) in zip(host_cmds, expected, strict=True):
-                        sep = tokens.index("&&")
-                        self.assertEqual(tokens[sep - 1], want_at)
-                        self.assertEqual(tokens[sep + 1:], want_tail)
+                self.assertEqual({host.name: shlex.split(cmd) for host, cmd in jobs}, case["expected"])
 
 
 class PlanRunTest(unittest.TestCase):

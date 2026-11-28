@@ -3,7 +3,10 @@ import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -11,9 +14,10 @@ from unittest import mock
 from rig import rig as rigmod
 from rig import ssh
 from rig.__main__ import main
-from rig.registry import Stage, Suite, Target, suite_needs
 from rig.rig import Rig
 from rig.ssh import Host, SshError
+
+ROOT = Path(__file__).resolve().parents[1]
 
 SERVER = Host("server", "3.0.0.1", "10.0.0.1")
 LOADER_1 = Host("loader-1", "3.0.0.2", "10.0.0.2")
@@ -132,84 +136,96 @@ RUN_CASES = [
     {"name": "timeout", "returncode": 0, "stdout": b"", "stderr": b"", "timeout": True, "result": None, "error": "loader-1: timeout after 5 s: nproc"},
 ]
 
-NEEDS_CASES = [
-    {
-        "name": "servers first then apps, each sorted without repeats",
-        "targets": [("hello", "rapira"), ("hello", "rapira"), ("grpc", "rapira")],
-        "expected": ["rapira", "grpc", "hello"],
-    },
-    {
-        "name": "one rapira target",
-        "targets": [("hello", "rapira")],
-        "expected": ["rapira", "hello"],
-    },
-]
-
 PROVISION_CASES = [
     {
-        "name": "nightly with a quoted needs list",
-        "env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "NEEDS": "rapira hello grpc"},
+        "name": "nightly with grpc enabled",
+        "env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "1"},
         "results": ["ok", "ok", "ok"],
-        "server_cmd": "NIGHTLY=abc1234 REF='' BASE=abc1234 NEEDS='rapira hello grpc' bash bench-rig/box/provision-server.sh",
+        "server_cmd": "NIGHTLY=abc1234 REF='' BASE=abc1234 WITH_GRPC=1 bash bench-rig/box/provision-server.sh",
         "error": None,
     },
     {
         "name": "a failed loader fails the provisioning",
-        "env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "NEEDS": "rapira hello"},
+        "env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "0"},
         "results": ["ok", "ok", SshError("loader-2: exit 1: bash bench-rig/box/provision-loader.sh")],
-        "server_cmd": "NIGHTLY='' REF=pr/97 BASE=def5678 NEEDS='rapira hello' bash bench-rig/box/provision-server.sh",
+        "server_cmd": "NIGHTLY='' REF=pr/97 BASE=def5678 WITH_GRPC=0 bash bench-rig/box/provision-server.sh",
         "error": "loader-2: exit 1",
     },
 ]
 
 PROVISION_CLI_CASES = [
     {
-        "name": "a captured nightly directory goes to provisioning",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
+        "name": "a captured nightly directory goes to provisioning with grpc enabled",
+        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "NEEDS": "rapira hello", "FRAME_POINTERS": "0"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0"},
         "nightly_dir": Path("captured"),
         "stderr": "",
     },
     {
         "name": "a captured nightly needs its commit prefix",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--ref", "main", "--base", "def5678", "--nightly-dir", "captured"],
+        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--ref", "main", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 1,
         "server_env": None,
         "stderr": "NIGHTLY_DIR requires NIGHTLY",
     },
     {
-        # An A/A run: the base build is the nightly itself.
-        "name": "the nightly and the base go to the server env",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--nightly", "abc1234", "--base", "abc1234"],
+        # An HTTP-only suite sets WITH_GRPC=0.
+        "name": "http-only suite disables grpc provisioning",
+        "argv": ["provision", "--ttl", "60", "--suite", "http-only", "--nightly", "abc1234", "--base", "abc1234"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "NEEDS": "rapira hello", "FRAME_POINTERS": "0"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0"},
         "stderr": "",
     },
     {
         # A REF build on the box and a base tarball from the binaries release: BASE is valid next to REF.
         "name": "a ref build gets a base from the binaries release",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
+        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
         "status": 0,
-        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "NEEDS": "rapira hello", "FRAME_POINTERS": "1"},
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1"},
         "stderr": "",
     },
     {
         # make provision passes --base "" when BASE is not set.
         "name": "an empty base is refused",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--nightly", "abc1234", "--base", ""],
+        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--nightly", "abc1234", "--base", ""],
         "status": 1,
         "server_env": None,
         "stderr": "ERROR: set BASE=<sha7>",
     },
 ]
 
+CHECK_CLI_CASES = [
+    {"name": "ci suite with two loaders passes", "argv": ["check", "--suite", "ci", "--loaders", "2"], "status": 0, "stderr": ""},
+    {"name": "ci suite with three loaders fails", "argv": ["check", "--suite", "ci", "--loaders", "3"], "status": 1, "stderr": "not a multiple of 3 loaders"},
+]
 
-def target(app, server):
-    return Target(
-        name=f"{app}-{server}-worker", server=server, app=app, mode="worker", proto="http1",
-        start=(), url="/", expect="apps/hello/expect.txt",
-    )
+HTTP_ONLY_SUITE = """name = "http-only"
+rounds = 1
+smoke = false
+targets = ["hello-rapira-worker"]
+
+[connections]
+http1 = 1000
+
+[grpc]
+streams = 100
+
+[stages.rate]
+warmup_s = 11
+duration_s = 15
+
+[stages.rate.rates]
+hello-rapira-worker = 200000
+
+[stages.cap]
+warmup_s = 5
+duration_s = 15
+processes = 2
+
+[stages.cap.rates]
+hello-rapira-worker = 750000
+"""
 
 
 class FromTerraformTest(unittest.TestCase):
@@ -307,20 +323,71 @@ class SshTest(unittest.TestCase):
             (root / "run.log").write_text("d")
             self.assertEqual(ssh.tree_files(root), [".gitignore", "kept.txt", "new.txt"])
 
+    def test_tree_tar_with_rig_paths_excludes_non_runtime_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            for rel in ("box/lib.sh", "loader/wrk2-report.lua", "servers/php.ini", "apps/hello/worker.php",
+                        "tests/test_rig.py", "board/app.js", "docs/operations.md", "stray.txt"):
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(rel)
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            data = ssh.tree_tar(root, ssh.RIG_PATHS)
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                names = sorted(tar.getnames())
+            self.assertEqual(names, ["apps/hello/worker.php", "box/lib.sh", "loader/wrk2-report.lua", "servers/php.ini"])
 
-class NeedsTest(unittest.TestCase):
-    def test_suite_needs(self):
-        for case in NEEDS_CASES:
+    def test_stage_tree_uploads_hosts_in_parallel(self):
+        active = 0
+        peak = 0
+        lock = threading.Lock()
+
+        def fake_unpack(host, data, dest):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+
+        with mock.patch("rig.ssh.tree_tar", return_value=b"tar") as tree_tar, \
+                mock.patch("rig.ssh._unpack", side_effect=fake_unpack):
+            ssh.stage_tree([SERVER, LOADER_1, LOADER_2])
+        tree_tar.assert_called_once_with(Path("."), ssh.RIG_PATHS)
+        self.assertGreaterEqual(peak, 2)
+
+
+class CheckCommandTest(unittest.TestCase):
+    def test_check_command(self):
+        for case in CHECK_CLI_CASES:
             with self.subTest(name=case["name"]):
-                suite = Suite(
-                    name="t", rounds=1, smoke=False, connections={}, grpc_streams=1,
-                    targets=tuple(target(app, server) for app, server in case["targets"]),
-                    stages={
-                        "rate": Stage(warmup_s=11, duration_s=15, processes=None, rates={}),
-                        "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={}),
-                    },
-                )
-                self.assertEqual(suite_needs(suite), case["expected"])
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    status = main(case["argv"])
+                self.assertEqual(status, case["status"])
+                self.assertIn(case["stderr"], err.getvalue())
+
+
+class NukeScriptTest(unittest.TestCase):
+    def test_nuke_scopes_queries_to_rig_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            log = root / "aws.log"
+            fake_aws = bin_dir / "aws"
+            fake_aws.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {log}\n")
+            fake_aws.chmod(0o755)
+            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REGION="eu-central-1", RIG_NAME="local-dev")
+            proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            calls = log.read_text().splitlines()
+            self.assertGreaterEqual(len(calls), 6)
+            for line in calls:
+                self.assertIn("Name=tag:Project,Values=local-dev", line)
+                self.assertNotIn("rapira-bench", line)
 
 
 class ProvisionTest(unittest.TestCase):
@@ -388,25 +455,32 @@ class ProvisionTest(unittest.TestCase):
 
 class ProvisionCommandTest(unittest.TestCase):
     def test_provision_command(self):
-        for case in PROVISION_CLI_CASES:
-            with self.subTest(name=case["name"]):
-                err = io.StringIO()
-                with mock.patch("rig.__main__.from_terraform", return_value=mock.sentinel.rig), \
-                        mock.patch("rig.__main__.provision") as provision, \
-                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                    try:
-                        status = main(case["argv"])
-                    except SystemExit as exc:
-                        status = exc.code
-                self.assertEqual(case["status"], status)
-                self.assertIn(case["stderr"], err.getvalue())
-                if case["server_env"] is None:
-                    provision.assert_not_called()
-                else:
-                    provision.assert_called_once_with(
-                        mock.sentinel.rig,
-                        ttl_min=60,
-                        server_env=case["server_env"],
-                        nightly_dir=case.get("nightly_dir"),
-                        base_dir=case.get("base_dir"),
-                    )
+        with tempfile.TemporaryDirectory() as tmp:
+            suites_dir = Path(tmp)
+            (suites_dir / "targets.toml").write_text((ROOT / "suites/targets.toml").read_text())
+            (suites_dir / "ci.toml").write_text((ROOT / "suites/ci.toml").read_text())
+            (suites_dir / "http-only.toml").write_text(HTTP_ONLY_SUITE)
+            for case in PROVISION_CLI_CASES:
+                with self.subTest(name=case["name"]):
+                    err = io.StringIO()
+                    with mock.patch("rig.__main__.SUITES_DIR", suites_dir), \
+                            mock.patch("rig.__main__.TARGETS_FILE", suites_dir / "targets.toml"), \
+                            mock.patch("rig.__main__.from_terraform", return_value=mock.sentinel.rig), \
+                            mock.patch("rig.__main__.provision") as provision, \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                        try:
+                            status = main(case["argv"])
+                        except SystemExit as exc:
+                            status = exc.code
+                    self.assertEqual(case["status"], status)
+                    self.assertIn(case["stderr"], err.getvalue())
+                    if case["server_env"] is None:
+                        provision.assert_not_called()
+                    else:
+                        provision.assert_called_once_with(
+                            mock.sentinel.rig,
+                            ttl_min=60,
+                            server_env=case["server_env"],
+                            nightly_dir=case.get("nightly_dir"),
+                            base_dir=case.get("base_dir"),
+                        )

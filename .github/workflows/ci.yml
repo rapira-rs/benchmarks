@@ -30,7 +30,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Check Python lint
-        run: ruff check rig loader apps tests
+        run: ruff check box rig loader apps tests
 
       - name: Check shell scripts
         run: |

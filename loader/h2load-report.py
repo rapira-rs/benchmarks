@@ -6,7 +6,7 @@
 h2load writes one line per request that ended in the measured window: the start time in
 microseconds since the epoch, the HTTP status or -1 for a failed stream, and the response time in
 microseconds, separated by tabs. The RESULT line has the shape of loader/wrk2-report.lua. h2load
-reports no bytes and no connect, read, write, timeout, or dropped counts, so these are 0. A line
+reports no bytes and no connect, read, write, or timeout counts, so these are 0. A line
 whose status is not 200 counts as a status error.
 """
 
@@ -55,7 +55,7 @@ def report(lines, duration_s):
     return {
         "requests": total,
         "bytes": 0,
-        "errors": {"connect": 0, "read": 0, "write": 0, "status": status_errors, "timeout": 0, "dropped": 0},
+        "errors": {"connect": 0, "read": 0, "write": 0, "status": status_errors, "timeout": 0},
         "latency_us": latency,
         "requests_per_sec": round(total / duration_s, 3),
     }

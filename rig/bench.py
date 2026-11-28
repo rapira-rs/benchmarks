@@ -16,6 +16,7 @@ from rig.flags import (
     keepalive_flag,
     parse_snapshot,
     skew_flag,
+    split_window_snapshot,
     stage_flags,
     stage_void,
 )
@@ -38,8 +39,6 @@ SNAPSHOT_TIMEOUT_S = 30
 # The start, the probes, the stop, and the drain of one cell, for the TTL estimate.
 CELL_OVERHEAD_S = 20
 TTL_MARGIN_S = 300
-# Sleep until the wall clock time in argv[1].
-WAIT_PY = "import sys, time; time.sleep(max(0.0, float(sys.argv[1]) - time.time()))"
 FACTS_CMD = (
     "echo kernel=$(uname -r); "
     "echo instance_id=$(cat /sys/devices/virtual/dmi/id/board_asset_tag); "
@@ -97,18 +96,14 @@ def utc_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def request_args(target: Target) -> list[str]:
-    """METHOD, BODY_FILE, and HEADER arguments of probe.sh and load.sh. A relative file is under the staged rig."""
-    body = target.body or "-"
-    return [target.method, body, *(f"{name}: {value}" for name, value in target.headers)]
-
-
 def box_cmd(script: str, *args: object) -> str:
     return " ".join([f"{BOX}/{script}", *(shlex.quote(str(arg)) for arg in args)])
 
 
 def probe_cmd(target: Target, url: str) -> str:
-    return box_cmd("probe.sh", url, target.expect, target.proto, *request_args(target))
+    if target.body:
+        return box_cmd("probe.sh", url, target.expect, target.proto, target.body)
+    return box_cmd("probe.sh", url, target.expect, target.proto)
 
 
 def load_cmd(target: Target, url: str, epoch: float, rate: int, plan: dict, suite: Suite, stage: Stage) -> str:
@@ -123,7 +118,6 @@ def load_cmd(target: Target, url: str, epoch: float, rate: int, plan: dict, suit
         )
     return box_cmd(
         "load.sh", "wrk2", f"{epoch:.3f}", rate, plan["loader_threads"], conns, stage.warmup_s, stage.duration_s, url,
-        *request_args(target),
     )
 
 
@@ -189,24 +183,17 @@ def suite_record(suite: Suite, path: Path) -> dict:
 
 
 def target_record(target: Target) -> dict:
-    return {**asdict(target), "start": list(target.start), "headers": dict(target.headers)}
+    return {**asdict(target), "start": list(target.start)}
 
 
-def at_time(at: float, cmd: str) -> str:
-    """cmd after a wait until the wall clock time at."""
-    return f"python3 -c {shlex.quote(WAIT_PY)} {at:.3f} && {cmd}"
-
-
-def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[str, Host, str]]:
-    """Snapshot jobs of every box at the start of the measured window and 0.5 s after its end.
-
-    The server snapshots count the connections on PORT.
-    """
-    jobs = []
-    for mark, at in (("begin", epoch), ("end", epoch + duration_s + 0.5)):
-        jobs.append((mark, rig.server, at_time(at, box_cmd("snapshot.sh", PORT))))
-        jobs += [(mark, loader, at_time(at, box_cmd("snapshot.sh"))) for loader in rig.loaders]
-    return jobs
+def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[Host, str]]:
+    """Window snapshot job of every box: takes begin at epoch and end 0.5 s after the window in one SSH call."""
+    begin = f"{epoch:.3f}"
+    end = f"{epoch + duration_s + 0.5:.3f}"
+    return [
+        (rig.server, box_cmd("snapshot.sh", "window", begin, end, PORT)),
+        *((loader, box_cmd("snapshot.sh", "window", begin, end)) for loader in rig.loaders),
+    ]
 
 
 def run_stage(
@@ -221,21 +208,25 @@ def run_stage(
     loads = load_jobs(rig, target, plan, suite, stage, epoch)
     samples = sample_jobs(rig, epoch + stage.warmup_s, stage.duration_s)
     timeout = LEAD_S + stage.warmup_s + stage.duration_s + LOAD_SLACK_S
-    results = boxes.run_many(loads + [(host, cmd) for _, host, cmd in samples], timeout=timeout)
+    results = boxes.run_many(loads + samples, timeout=timeout)
 
     for loader, out in zip(rig.loaders, results):
         (cell_dir / f"load-{loader.name}.txt").write_text(str(out))
     taken = {}
     with (cell_dir / "snapshots.txt").open("w") as log:
-        for (mark, host, _), out in zip(samples, results[len(loads):]):
-            log.write(f"# {mark} {host.name}\n{out}\n")
-            taken[mark, host.name] = out
+        for (host, _), out in zip(samples, results[len(loads):]):
+            log.write(f"# {host.name}\n{out}\n")
+            taken[host.name] = out
     for out in taken.values():
         if isinstance(out, SshError):
             raise out
     try:
-        before = {host.name: parse_snapshot(taken["begin", host.name]) for host in rig.hosts}
-        after = {host.name: parse_snapshot(taken["end", host.name]) for host in rig.hosts}
+        before = {}
+        after = {}
+        for host in rig.hosts:
+            begin_text, end_text = split_window_snapshot(taken[host.name])
+            before[host.name] = parse_snapshot(begin_text)
+            after[host.name] = parse_snapshot(end_text)
     except (ValueError, IndexError) as exc:
         raise CellVoid(f"snapshot: {exc}") from exc
 
@@ -268,7 +259,7 @@ def run_stage(
         raise CellVoid(throttled)
 
     try:
-        mem_parts = boxes.run(server, box_cmd("target.sh", "mem", cell["key"], target.server), timeout=SNAPSHOT_TIMEOUT_S).split()
+        mem_parts = boxes.run(server, box_cmd("target.sh", "mem", cell["key"]), timeout=SNAPSHOT_TIMEOUT_S).split()
         rss_kb = int(mem_parts[0])
         pss_kb = int(mem_parts[1]) if len(mem_parts) > 1 else None
     except (ValueError, IndexError) as exc:
@@ -320,9 +311,9 @@ def run_stage(
     cell["flags"].update(flags)
 
 
-def worker_probe(boxes: Boxes, rig: Rig, cell: dict, target: Target) -> tuple[list[int], int]:
+def worker_probe(boxes: Boxes, rig: Rig, cell: dict) -> tuple[list[int], int]:
     """The sorted worker pids and the log bytes of the target."""
-    lines = boxes.run(rig.server, box_cmd("target.sh", "probe", cell["key"], target.server)).splitlines()
+    lines = boxes.run(rig.server, box_cmd("target.sh", "probe", cell["key"])).splitlines()
     try:
         return [int(pid) for pid in lines[0].split()], int(lines[1])
     except (ValueError, IndexError) as exc:
@@ -331,7 +322,7 @@ def worker_probe(boxes: Boxes, rig: Rig, cell: dict, target: Target) -> tuple[li
 
 def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path, processes: int, binary_dir: str) -> None:
     """Start the target from the rapira binary in binary_dir and copy its rendered configs."""
-    cmd = box_cmd("target.sh", "start", cell["key"], target.server, processes, binary_dir, *target.start)
+    cmd = box_cmd("target.sh", "start", cell["key"], processes, binary_dir, *target.start)
     try:
         out = boxes.run(rig.server, cmd)
     except SshError as exc:
@@ -351,7 +342,7 @@ def measure(
     """Run the cell sequence of METHOD.md from the start of the target to the probe after the stage."""
     target = planned.target
     start_target(boxes, rig, target, cell, cell_dir, cell["processes"], binary_dir)
-    pids_before, log_before = worker_probe(boxes, rig, cell, target)
+    pids_before, log_before = worker_probe(boxes, rig, cell)
     url = f"http://{rig.server.private_ip}:{PORT}{target.url}"
     results = boxes.run_many([(loader, probe_cmd(target, url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
     for loader, out in zip(rig.loaders, results):
@@ -362,7 +353,7 @@ def measure(
         boxes.run(rig.loaders[0], probe_cmd(target, url), timeout=SNAPSHOT_TIMEOUT_S)
     except SshError as exc:
         raise CellVoid("post-stage probe failed") from exc
-    pids_after, log_after = worker_probe(boxes, rig, cell, target)
+    pids_after, log_after = worker_probe(boxes, rig, cell)
     cell["flags"].update(cell_flags(pids_before, pids_after, log_before, log_after))
 
 
@@ -380,11 +371,11 @@ def void(cell: dict, reason: str) -> None:
         cell["flags"] = {}
 
 
-def stop_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path) -> None:
+def stop_target(boxes: Boxes, rig: Rig, cell: dict, cell_dir: Path) -> None:
     """Stop the target, keep its WARN and ERROR lines, and void the cell when there are any."""
     try:
-        boxes.run(rig.server, box_cmd("target.sh", "stop", cell["key"], target.server))
-        lines = boxes.run(rig.server, box_cmd("target.sh", "log", cell["key"], target.server))
+        boxes.run(rig.server, box_cmd("target.sh", "stop", cell["key"]))
+        lines = boxes.run(rig.server, box_cmd("target.sh", "log", cell["key"]))
     except SshError as exc:
         void(cell, f"stop failed: {str(exc).splitlines()[-1]}")
         return
@@ -405,7 +396,7 @@ def run_cell(
     except SshError as exc:
         void(cell, f"ssh: {str(exc).splitlines()[0]}")
     finally:
-        stop_target(boxes, rig, planned.target, cell, cell_dir)
+        stop_target(boxes, rig, cell, cell_dir)
 
 
 def new_cell(planned: PlannedCell, processes: int) -> dict:

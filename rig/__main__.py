@@ -11,7 +11,7 @@ from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import run_pgo
 from rig.publish import publish
-from rig.registry import Suite, load_suite, load_targets, suite_needs
+from rig.registry import Suite, load_suite, load_targets, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, arm_ttl, ensure_ttl, from_terraform, provision, remaining_ttl_s
 
@@ -92,10 +92,8 @@ def cmd_base(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_needs(args: argparse.Namespace) -> int:
-    # The loader count does not change the needs. The value 1 passes every loader check.
-    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
-    print(" ".join(suite_needs(suite)))
+def cmd_check(args: argparse.Namespace) -> int:
+    load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), args.loaders)
     return 0
 
 
@@ -106,11 +104,12 @@ def cmd_provision(args: argparse.Namespace) -> int:
         raise ValueError("set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>")
     if not args.base:
         raise ValueError("set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>")
+    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
     env = {
         "NIGHTLY": args.nightly,
         "REF": args.ref,
         "BASE": args.base,
-        "NEEDS": args.needs,
+        "WITH_GRPC": "1" if suite_has_grpc(suite) else "0",
         "FRAME_POINTERS": args.frame_pointers,
     }
     provision(
@@ -177,13 +176,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--suite", required=True)
     p.set_defaults(func=cmd_base)
 
-    p = sub.add_parser("needs", help="print the server kinds and apps of a suite")
+    p = sub.add_parser("check", help="validate a suite file and loader count")
     p.add_argument("--suite", required=True)
-    p.set_defaults(func=cmd_needs)
+    p.add_argument("--loaders", type=int, default=1)
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("provision", help="provision the server and the loaders")
     p.add_argument("--ttl", type=int, required=True)
-    p.add_argument("--needs", required=True)
+    p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
     p.add_argument("--ref", default="")

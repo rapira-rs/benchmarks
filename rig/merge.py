@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 LATE_LIMIT_MS = 1000
-ERROR_KEYS = ("connect", "read", "write", "status", "timeout", "dropped")
+ERROR_KEYS = ("connect", "read", "write", "status", "timeout")
 PERCENTILE_KEYS = ("p50", "p90", "p95", "p99", "p999", "max")
 # The percentiles of the cell record. The loader record keeps all of PERCENTILE_KEYS and the mean as evidence.
 MERGED_KEYS = ("p50", "p90", "p99", "p999", "max")

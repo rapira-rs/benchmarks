@@ -1,4 +1,4 @@
-"""Run the server install and fetch functions with local release and Git fixtures."""
+"""Run the server install, fetch, and helper functions with local release and Git fixtures."""
 
 import hashlib
 import io
@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+
+from box import helper
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "box/provision-server.sh"
@@ -23,6 +25,39 @@ INSTALL_CASES = [
     {"name": "captured bytes survive a rebuild of the same commit", "captured": True, "remote_sha": SHA, "corrupt": False, "binary": b"captured binary", "success": True, "requests": 0},
     {"name": "captured archive must match its checksum", "captured": True, "remote_sha": SHA, "corrupt": True, "binary": None, "success": False, "requests": 0},
     {"name": "manual nightly still downloads the current release", "captured": False, "remote_sha": SHA, "corrupt": False, "binary": b"rebuilt binary", "success": True, "requests": 4},
+]
+
+BASE_CASES = [
+    {"name": "captured base installs with zero network requests", "captured": True, "capture_sha": SHA, "success": True, "requests": 0, "binary": b"captured base"},
+    {"name": "captured base with mismatched sha fails", "captured": True, "capture_sha": MOVED_SHA, "success": False, "requests": 0, "binary": None},
+    {"name": "uncaptured base downloads from binaries release", "captured": False, "capture_sha": SHA, "success": True, "requests": 4, "binary": b"remote base"},
+]
+
+FIND_ASSET_CASES = [
+    {
+        "name": "single matching tarball and checksum file",
+        "assets": [ASSET, SUMS, "rapira-v0.1.0-nightly.abc1234-php8.4-linux-x86_64.tar.gz"],
+        "expected": (VERSION, ASSET, SUMS),
+        "error": None,
+    },
+    {
+        "name": "missing tarball fails",
+        "assets": [SUMS],
+        "expected": None,
+        "error": "found 0",
+    },
+    {
+        "name": "duplicate tarballs fail",
+        "assets": [ASSET, "rapira-v0.2.0-nightly.abc1234-php8.5-linux-x86_64.tar.gz", SUMS],
+        "expected": None,
+        "error": "found 2",
+    },
+    {
+        "name": "missing checksum file fails",
+        "assets": [ASSET],
+        "expected": None,
+        "error": f"{SUMS} is missing",
+    },
 ]
 
 RELEASE_COMMANDS = r'''
@@ -47,16 +82,13 @@ find_asset() {
   printf 'find_asset\n' >> "$HOME/requests"
   printf '%s %s %s\n' "$VERSION" "$ASSET" "$SUMS"
 }
-ldd() { return 0; }
-record_version() { printf '%s=%s\n' "$1" "$2" >> "$HOME/versions"; }
-write_meta() { printf '%s\n' "$@" > "$HOME/meta.args"; }
-BENCH=$HOME/installed
+ldd() {
+  if [ "${FAKE_LDD_MISSING:-0}" = 1 ]; then
+    echo "	libmissing.so.1 => not found"
+  fi
+  return 0
+}
 '''
-
-# The release fixture has PHP 8.5.0 in share/php/PHP_VERSION.txt. A version line is "PHP <version> (<tarball>)".
-BASE_CASES = [
-    {"name": "the base tarball records its PHP version", "versions": [f"php_base=PHP 8.5.0 ({ASSET})"]},
-]
 
 
 def release(directory, binary, *, asset=ASSET, sums=SUMS):
@@ -70,49 +102,140 @@ def release(directory, binary, *, asset=ASSET, sums=SUMS):
     (directory / sums).write_text(f"{digest}  {asset}\n")
 
 
-def functions():
-    # Source the function definitions without the package and system setup.
-    return SCRIPT.read_text().split('\nif [ -z "$NIGHTLY" ]', 1)[0]
+def run_provision_fn(body, env):
+    script = f'. "{SCRIPT}"\n' + RELEASE_COMMANDS + body
+    return subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
 
 
 class ProvisionServerTest(unittest.TestCase):
-    def test_nightly_install(self):
+    def test_nightly_install_writes_real_meta_and_versions(self):
         for case in INSTALL_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
                 captured = home / "captured"
                 release(captured, b"captured binary")
                 release(home / "remote", b"rebuilt binary")
                 (captured / "nightly.json").write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
                 if case["corrupt"]:
                     (captured / ASSET).write_bytes(b"wrong archive")
-                env = dict(os.environ, HOME=tmp, NIGHTLY="abc1234", NIGHTLY_DIR=str(captured) if case["captured"] else "", REMOTE_SHA=case["remote_sha"], VERSION=VERSION, ASSET=ASSET, SUMS=SUMS)
-                proc = subprocess.run(["bash", "-c", functions() + RELEASE_COMMANDS + "install_nightly\n"], env=env, text=True, capture_output=True, check=False)
+                env = dict(
+                    os.environ,
+                    HOME=tmp,
+                    BENCH=str(bench),
+                    NIGHTLY="abc1234",
+                    NIGHTLY_DIR=str(captured) if case["captured"] else "",
+                    REMOTE_SHA=case["remote_sha"],
+                    VERSION=VERSION,
+                    ASSET=ASSET,
+                    SUMS=SUMS,
+                )
+                proc = run_provision_fn("install_nightly\n", env)
                 self.assertEqual(proc.returncode == 0, case["success"], proc.stdout + proc.stderr)
                 requests = (home / "requests").read_text().splitlines() if (home / "requests").exists() else []
                 self.assertEqual(len(requests), case["requests"])
-                installed = home / "installed/rapira/abc1234/bin/rapira"
+                installed = bench / "rapira/abc1234/bin/rapira"
                 if case["success"]:
                     self.assertEqual(installed.read_bytes(), case["binary"])
-                    meta = (home / "meta.args").read_text().splitlines()
-                    self.assertEqual(meta[2:7], ["nightly", SHA, VERSION, "nightly", ASSET])
+                    meta = json.loads((bench / "meta.json").read_text())
+                    self.assertEqual(meta["new"]["sha"], SHA)
+                    self.assertEqual(meta["new"]["version"], VERSION)
+                    self.assertEqual(meta["new"]["asset"], ASSET)
+                    self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
+                    self.assertIsNone(meta["new"]["rustflags"])
+                    versions = json.loads((bench / "versions.json").read_text())
+                    self.assertEqual(versions, {"php": f"PHP 8.5.0 ({ASSET})"})
                 else:
                     self.assertFalse(installed.exists())
 
-    def test_base_install(self):
+    def test_base_install_captured_and_remote(self):
         for case in BASE_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
-                release(home / "remote", b"base binary")
-                env = dict(os.environ, HOME=tmp, BASE="abc1234", REMOTE_SHA=SHA, VERSION=VERSION, ASSET=ASSET, SUMS=SUMS)
-                proc = subprocess.run(["bash", "-c", functions() + RELEASE_COMMANDS + "install_base\n"], env=env, text=True, capture_output=True, check=False)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                versions = (home / "versions").read_text().splitlines() if (home / "versions").exists() else []
-                self.assertEqual(versions, case["versions"])
+                bench = home / "installed"
+                bench.mkdir()
+                captured = home / "captured"
+                release(captured, b"captured base")
+                release(home / "remote", b"remote base")
+                (captured / "base.json").write_text(json.dumps({"sha": case["capture_sha"], "version": VERSION, "asset": ASSET, "sums": SUMS}))
+                env = dict(
+                    os.environ,
+                    HOME=tmp,
+                    BENCH=str(bench),
+                    BASE="abc1234",
+                    BASE_DIR=str(captured) if case["captured"] else "",
+                    REMOTE_SHA=SHA,
+                    VERSION=VERSION,
+                    ASSET=ASSET,
+                    SUMS=SUMS,
+                )
+                proc = run_provision_fn("install_base\n", env)
+                self.assertEqual(proc.returncode == 0, case["success"], proc.stdout + proc.stderr)
+                requests = (home / "requests").read_text().splitlines() if (home / "requests").exists() else []
+                self.assertEqual(len(requests), case["requests"])
+                installed = bench / "rapira/base-abc1234/bin/rapira"
+                if case["success"]:
+                    self.assertEqual(installed.read_bytes(), case["binary"])
+                    versions = json.loads((bench / "versions.json").read_text())
+                    self.assertEqual(versions, {"php_base": f"PHP 8.5.0 ({ASSET})"})
+                    meta = json.loads((bench / "meta.json").read_text())
+                    self.assertEqual(meta["base"]["dir"], str(bench / "rapira/base-abc1234"))
+                    self.assertEqual(meta["base"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
+                else:
+                    self.assertFalse(installed.exists())
+
+    def test_install_asset_fails_on_missing_shared_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bench = home / "installed"
+            bench.mkdir()
+            captured = home / "captured"
+            release(captured, b"binary")
+            (captured / "base.json").write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+            env = dict(os.environ, HOME=tmp, BENCH=str(bench), BASE="abc1234", BASE_DIR=str(captured), FAKE_LDD_MISSING="1")
+            proc = run_provision_fn("install_base\n", env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("missing libraries", proc.stdout + proc.stderr)
+
+    def test_find_asset(self):
+        for case in FIND_ASSET_CASES:
+            with self.subTest(name=case["name"]):
+                payload = {"assets": [{"name": name} for name in case["assets"]]}
+
+                def fetch(_url, *, _payload=payload):
+                    return _payload
+
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", fetch_json=fetch)
+                else:
+                    self.assertEqual(helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", fetch_json=fetch), case["expected"])
+
+    def test_write_meta_preserves_existing_role_and_server_rustflags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            meta_path = root / "meta.json"
+            base_dir = root / "base"
+            new_dir = root / "new"
+            (base_dir / "bin").mkdir(parents=True)
+            (new_dir / "bin").mkdir(parents=True)
+            (base_dir / "bin/rapira").write_bytes(b"base-bin")
+            (new_dir / "bin/rapira").write_bytes(b"new-bin")
+            helper.write_meta(meta_path, "base", str(base_dir), "cache", SHA, VERSION, "cache", ASSET, "--ignored")
+            helper.write_meta(meta_path, "new", str(new_dir), "pr/1", MOVED_SHA, "0.2.0", "server", "", "--cfg tokio_unstable")
+            meta = json.loads(meta_path.read_text())
+            self.assertIsNone(meta["base"]["rustflags"])
+            self.assertEqual(meta["base"]["asset"], ASSET)
+            self.assertEqual(meta["new"]["rustflags"], "--cfg tokio_unstable")
+            self.assertIsNone(meta["new"]["asset"])
+            self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(b"new-bin").hexdigest())
 
     def test_build_server_updates_a_moved_nightly_tag(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
+            bench = home / "installed"
+            bench.mkdir()
             origin = home / "origin"
             core = home / "core"
 
@@ -138,7 +261,7 @@ record_version() { return 0; }
 write_meta() { return 0; }
 build_server
 '''
-            proc = subprocess.run(["bash", "-c", functions() + commands], env=dict(os.environ, HOME=tmp, REF="nightly", NIGHTLY=""), capture_output=True, text=True, check=False)
+            proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench), REF="nightly", NIGHTLY=""))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual((home / "built-sha").read_text().strip(), expected)
             self.assertEqual(git("-C", str(core), "rev-parse", "nightly"), expected)

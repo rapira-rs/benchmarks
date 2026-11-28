@@ -36,13 +36,13 @@ PGO_REPLIES = {
 # The rate stage of the test suite: worker 250000 req/s and gRPC 100000 req/s over 2 loaders, 10 s warm-up, 60 s window.
 # Each target runs one process per server vCPU, gets probed by both loaders, and is stopped before the next target.
 TRAINED = [
-    ("start", ["pgo-hello-rapira-worker", "rapira", str(SERVER_VCPUS), "worker", "@RIG@/apps/hello/worker.php"]),
+    ("start", ["pgo-hello-rapira-worker", str(SERVER_VCPUS), "worker", "@RIG@/apps/hello/worker.php"]),
     ("probe", ["http://10.0.0.1:8080/?name=you"]),
     ("probe", ["http://10.0.0.1:8080/?name=you"]),
     ("load", ["125000", "10", "60"]),
     ("load", ["125000", "10", "60"]),
     ("stop", ["pgo-hello-rapira-worker"]),
-    ("start", ["pgo-grpc-rapira", "rapira", str(SERVER_VCPUS), "grpc", "@RIG@/apps/grpc/php/dispatcher.php"]),
+    ("start", ["pgo-grpc-rapira", str(SERVER_VCPUS), "grpc", "@RIG@/apps/grpc/php/dispatcher.php"]),
     ("probe", ["http://10.0.0.1:8080/bench.v1.EchoService/Echo"]),
     ("probe", ["http://10.0.0.1:8080/bench.v1.EchoService/Echo"]),
     ("load", ["50000", "10", "60"]),

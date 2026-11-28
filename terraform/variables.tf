@@ -3,6 +3,12 @@ variable "region" {
   default = "eu-central-1"
 }
 
+variable "rig_name" {
+  description = "Name prefix and Project tag of the rig resources. Set a distinct value for a local rig so it does not collide with CI."
+  type        = string
+  default     = "rapira-bench"
+}
+
 variable "az" {
   description = "Every instance shares this AZ. Cross-AZ traffic is billed; same-AZ private IPv4 is free."
   type        = string

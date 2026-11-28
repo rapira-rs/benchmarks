@@ -312,7 +312,7 @@ class BoxLifecycleTests(unittest.TestCase):
         )
 
     def start_arguments(self, case):
-        return ["start", TAG, "rapira", PROCS, BENCH / "rapira" / case["bindir"], *case["args"]]
+        return ["start", TAG, PROCS, BENCH / "rapira" / case["bindir"], *case["args"]]
 
     def assert_success(self, result):
         self.assertEqual(0, result.returncode, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
@@ -355,18 +355,18 @@ class BoxLifecycleTests(unittest.TestCase):
                     self.assert_success(probe)
                 masters = [int(path.read_text()) for path in (BENCH / "run").glob(f"{TAG}.*.pid")]
                 self.assertIn(pid, masters)
-                inspected = self.target("probe", TAG, "rapira")
+                inspected = self.target("probe", TAG)
                 self.assert_success(inspected)
                 workers = [int(value) for value in inspected.stdout.splitlines()[0].split()]
                 self.assertEqual(case["workers"], len(workers))
                 log_bytes = sum(path.stat().st_size for path in (BENCH / "log").glob(f"{TAG}.*.log"))
                 self.assertEqual(log_bytes, int(inspected.stdout.splitlines()[1]))
-                memory = self.target("mem", TAG, "rapira")
+                memory = self.target("mem", TAG)
                 self.assert_success(memory)
                 rss, pss = (int(value) for value in memory.stdout.split())
                 self.assertGreater(rss, 0)
                 self.assertGreater(pss, 0)
-                self.assert_success(self.target("stop", TAG, "rapira"))
+                self.assert_success(self.target("stop", TAG))
                 self.assert_stopped(masters + workers)
 
     def test_failed_start_leaves_nothing(self):
@@ -480,17 +480,6 @@ PROBE_CASES = [
         "method": None,
         "body": None,
         "headers": {},
-    },
-    {
-        "name": "request shape of a POST with a body and a header",
-        "reply": b"Hello from worker, you!\n",
-        "args": ["POST", "apps/grpc/echo.grpc", "content-type: application/grpc"],
-        "status": 0,
-        "stderr": "",
-        "method": "POST",
-        # apps/grpc/fixtures.py writes this request frame.
-        "body": (REPO / "apps/grpc/echo.grpc").read_bytes(),
-        "headers": {"content-type": "application/grpc"},
     },
 ]
 
@@ -624,7 +613,6 @@ class ProbeTests(unittest.TestCase):
                     try:
                         result = self.probe(
                             f"http://127.0.0.1:{port}/bench.v1.EchoService/Echo",
-                            "POST",
                             "apps/grpc/echo.grpc",
                             expect="apps/grpc/expect.grpc",
                             proto="grpc",

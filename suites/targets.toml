@@ -5,7 +5,6 @@
 # The expect and body paths are relative to the repository root.
 
 [hello-rapira-classic]
-server = "rapira"
 app = "hello"
 mode = "classic"
 proto = "http1"
@@ -14,7 +13,6 @@ url = "/?name=you"
 expect = "apps/hello/expect.txt"
 
 [hello-rapira-worker]
-server = "rapira"
 app = "hello"
 mode = "worker"
 proto = "http1"
@@ -23,7 +21,6 @@ url = "/?name=you"
 expect = "apps/hello/expect.txt"
 
 [hello-rapira-dispatcher]
-server = "rapira"
 app = "hello"
 mode = "dispatcher"
 proto = "http1"
@@ -33,7 +30,6 @@ expect = "apps/hello/expect.txt"
 
 # The static middleware serves apps/hello as its root. The request misses the root and reaches PHP.
 [hello-rapira-dispatcher-static]
-server = "rapira"
 app = "hello"
 mode = "dispatcher"
 proto = "http1"
@@ -43,12 +39,10 @@ expect = "apps/hello/expect.txt"
 
 # The gRPC target calls bench.v1.EchoService/Echo over h2c under h2load.
 [grpc-rapira]
-server = "rapira"
 app = "grpc"
 mode = "dispatcher"
 proto = "grpc"
 start = ["grpc", "@RIG@/apps/grpc/php/dispatcher.php"]
 url = "/bench.v1.EchoService/Echo"
 expect = "apps/grpc/expect.grpc"
-method = "POST"
 body = "apps/grpc/echo.grpc"
