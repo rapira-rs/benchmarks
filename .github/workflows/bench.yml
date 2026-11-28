@@ -27,7 +27,7 @@ defaults:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
       id-token: write
@@ -60,9 +60,14 @@ jobs:
             exit 1
           fi
           echo "nightly $sha7, asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION'"
-          # The branch has no data/index.json before the first publish.
-          if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json; then
-            echo '{"runs": []}' > index.json
+          # Only HTTP 404 means the gh-pages branch has no data/index.json yet. Other API errors stop the job.
+          if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then
+            if grep -q 'HTTP 404' index.err; then
+              echo '{"runs": []}' > index.json
+            else
+              cat index.err >&2
+              exit 1
+            fi
           fi
           skip=$(python3 -c 'import json, sys; runs = json.load(open("index.json"))["runs"]; print(str(any(r["rapira_sha"].startswith(sys.argv[1]) and not r["smoke"] for r in runs)).lower())' "$sha7")
           if [ "$skip" = true ]; then
@@ -79,14 +84,23 @@ jobs:
             echo "::error::the binaries release has no php8.5 linux x86_64 asset for the base $base7"
             exit 1
           fi
+          base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
           echo "base $base7, asset $base_asset"
           echo "base7=$base7" >> "$GITHUB_OUTPUT"
-          # The next core nightly deletes the assets of this build, so the job keeps a copy for the binaries release.
-          # The copy is outside the checkout, so only the server receives it.
+          # Download both tarballs with GH_TOKEN on the runner so the EC2 server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
           version=${version%-php8.5-linux-x86_64.tar.gz}
           gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
           python3 - "$sha" "$version" "$asset" > "$RUNNER_TEMP/binary/nightly.json" <<'PY'
+          import json, sys
+
+          sha, version, asset = sys.argv[1:]
+          json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt"}, sys.stdout)
+          PY
+          base_version=${base_asset#rapira-v}
+          base_version=${base_version%-php8.5-linux-x86_64.tar.gz}
+          gh release download binaries -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/base" -p "$base_asset" -p "rapira-v${base_version}-SHA256SUMS.txt"
+          python3 - "$base_sha" "$base_version" "$base_asset" > "$RUNNER_TEMP/base/base.json" <<'PY'
           import json, sys
 
           sha, version, asset = sys.argv[1:]
@@ -119,7 +133,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: eu-central-1
           mask-aws-account-id: true
-          # The credentials must last for the whole 90 minute job, the destroy included.
+          # The credentials must last for the whole 120 minute job, the destroy included.
           role-duration-seconds: 7200
 
       - name: Install terraform
@@ -140,7 +154,7 @@ jobs:
           AMI: ami-0269bcce7e5ed6268
         run: |
           set -euo pipefail
-          if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" AMI="$AMI" AZ=eu-central-1a 2>&1 | tee up.log; then
+          if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" AMI="$AMI" AZ=eu-central-1a 2>&1 | tee up.log; then
             exit 0
           fi
           # A capacity error retries once in the next AZ. Other errors stop the job.
@@ -149,7 +163,7 @@ jobs:
             exit 1
           fi
           make down
-          make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" AMI="$AMI" AZ=eu-central-1b
+          make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" AMI="$AMI" AZ=eu-central-1b
 
       - name: Run the ci suite
         id: suite
@@ -191,7 +205,7 @@ jobs:
       - name: Make the PGO profile
         id: pgo
         if: steps.resolve.outputs.skip == 'false'
-        timeout-minutes: 30
+        timeout-minutes: 25
         run: python3 -m rig pgo --suite ci --out pgo
 
       # A profile fits only the build of its commit, so the artifact name carries the commit.

@@ -14,6 +14,7 @@ NIGHTLY ?=
 NIGHTLY_DIR ?=
 # sha7 of the base build on the binaries release of this repository.
 BASE ?=
+BASE_DIR ?=
 SUITE ?= ci
 ROUNDS ?=
 AMI ?=
@@ -64,7 +65,7 @@ up: preflight
 
 provision:
 	@needs=$$(python3 -m rig needs --suite $(SUITE)) && \
-	python3 -m rig provision --ttl $(TTL) --needs "$$needs" --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --frame-pointers "$(FRAME_POINTERS)"
+	python3 -m rig provision --ttl $(TTL) --needs "$$needs" --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)"
 
 status: preflight
 	@out=$$($(TF) output 2>/dev/null); \

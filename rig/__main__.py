@@ -113,7 +113,13 @@ def cmd_provision(args: argparse.Namespace) -> int:
         "NEEDS": args.needs,
         "FRAME_POINTERS": args.frame_pointers,
     }
-    provision(from_terraform(TF_DIR), ttl_min=args.ttl, server_env=env, nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None)
+    provision(
+        from_terraform(TF_DIR),
+        ttl_min=args.ttl,
+        server_env=env,
+        nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None,
+        base_dir=Path(args.base_dir) if args.base_dir else None,
+    )
     print("==> rig ready; run: make bench")
     return 0
 
@@ -182,6 +188,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
     p.add_argument("--ref", default="")
     p.add_argument("--base", required=True)
+    p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")
     p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
     p.set_defaults(func=cmd_provision)
 

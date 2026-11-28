@@ -403,4 +403,10 @@ class ProvisionCommandTest(unittest.TestCase):
                 if case["server_env"] is None:
                     provision.assert_not_called()
                 else:
-                    provision.assert_called_once_with(mock.sentinel.rig, ttl_min=60, server_env=case["server_env"], nightly_dir=case.get("nightly_dir"))
+                    provision.assert_called_once_with(
+                        mock.sentinel.rig,
+                        ttl_min=60,
+                        server_env=case["server_env"],
+                        nightly_dir=case.get("nightly_dir"),
+                        base_dir=case.get("base_dir"),
+                    )

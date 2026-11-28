@@ -59,15 +59,15 @@ BASE_CASES = [
 ]
 
 
-def release(directory, binary):
+def release(directory, binary, *, asset=ASSET, sums=SUMS):
     directory.mkdir()
-    with tarfile.open(directory / ASSET, "w:gz") as archive:
+    with tarfile.open(directory / asset, "w:gz") as archive:
         for name, content in {"rapira/bin/rapira": binary, "rapira/share/php/PHP_VERSION.txt": b"8.5.0"}.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content))
-    digest = hashlib.sha256((directory / ASSET).read_bytes()).hexdigest()
-    (directory / SUMS).write_text(f"{digest}  {ASSET}\n")
+    digest = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
+    (directory / sums).write_text(f"{digest}  {asset}\n")
 
 
 def functions():

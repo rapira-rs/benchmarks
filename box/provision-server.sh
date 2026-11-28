@@ -22,6 +22,7 @@ NIGHTLY=${NIGHTLY:-}
 NIGHTLY_DIR=${NIGHTLY_DIR:-}
 REF=${REF:-}
 BASE=${BASE:-}
+BASE_DIR=${BASE_DIR:-}
 NEEDS=${NEEDS:-}
 FRAME_POINTERS=${FRAME_POINTERS:-0}
 CORE_SLUG=${CORE_SLUG:-rapira-rs/rapira}
@@ -212,12 +213,31 @@ PY
 install_base() {
   local resolved sha version asset sums
   local dir=$BENCH/rapira/base-$BASE
-  # The binaries release keeps the nightly tarballs and the checksum files under their core names.
-  resolved=$(find_asset "$CACHE_SLUG" binaries "$BASE")
-  read -r version asset sums <<<"$resolved"
-  sha=$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$CORE_SLUG/commits/$BASE" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')
-  install_asset "$dir" "https://github.com/$CACHE_SLUG/releases/download/binaries" "$asset" "$sums"
+  if [ -n "$BASE_DIR" ]; then
+    resolved=$(python3 - "$BASE_DIR/base.json" <<'PY'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    meta = json.load(f)
+print(meta["sha"], meta["version"], meta["asset"], meta["sums"])
+PY
+)
+    read -r sha version asset sums <<<"$resolved"
+    case "$sha" in
+    "$BASE"*) ;;
+    *)
+      echo "ERROR: the captured base build is at ${sha:0:7}, not $BASE"
+      exit 1
+      ;;
+    esac
+  else
+    # The binaries release keeps the nightly tarballs and the checksum files under their core names.
+    resolved=$(find_asset "$CACHE_SLUG" binaries "$BASE")
+    read -r version asset sums <<<"$resolved"
+    sha=$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$CORE_SLUG/commits/$BASE" |
+      python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')
+  fi
+  install_asset "$dir" "https://github.com/$CACHE_SLUG/releases/download/binaries" "$asset" "$sums" "$BASE_DIR"
   # The base build loads the libphp of its tarball.
   record_version php_base "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
   write_meta base "$dir" cache "$sha" "$version" cache "$asset" ""

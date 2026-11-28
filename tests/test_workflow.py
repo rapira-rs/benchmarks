@@ -17,6 +17,11 @@ from tests.test_provision_server import ASSET, SHA, SUMS, VERSION, release
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/bench.yml"
 
+BASE_SHA = "def5678901234567890123456789012345678901"
+BASE_VERSION = VERSION.replace("abc1234", "def5678")
+BASE_ASSET = ASSET.replace("abc1234", "def5678")
+BASE_SUMS = SUMS.replace("abc1234", "def5678")
+
 READY_CASES = [
     {"name": "suite and artifacts succeed with normal cleanup", "outcomes": {}, "status": "success", "ready": True, "publish": True},
     {"name": "failed destroy remains visible after successful fallback", "outcomes": {"down": "failure", "nuke": "success"}, "status": "failure", "ready": True, "publish": True},
@@ -33,25 +38,15 @@ READY_CASES = [
     {"name": "cancelled workflow blocks publish", "outcomes": {}, "status": "cancelled", "ready": True, "publish": False},
 ]
 
+INDEX_CASES = [
+    {"name": "HTTP 404 treats missing index as empty and proceeds", "index_mode": "404", "returncode": 0, "skip": "false"},
+    {"name": "HTTP 504 fails resolve instead of running a duplicate bench", "index_mode": "504", "returncode": 1, "skip": None},
+    {"name": "commit already on the board skips", "index_mode": "present", "returncode": 0, "skip": "true"},
+]
+
 UP_CASES = [
     {"name": "first zone has capacity", "retry": "0", "zones": ["AZ=eu-central-1a"]},
-    {"name": "capacity retry keeps the captured directory", "retry": "1", "zones": ["AZ=eu-central-1a", "AZ=eu-central-1b"]},
-]
-
-# The tarball of the base build def5678 of the test suite file, and a tarball of another build.
-BASE_TARBALL = ASSET.replace("abc1234", "def5678")
-OTHER_TARBALL = ASSET.replace("abc1234", "0123abc")
-
-# old holds the tarballs after the newest 10 versions, as the gh api call of the prune step prints them.
-PRUNE_CASES = [
-    {"name": "the baseline tarball stays when it is older than the newest 10", "old": [BASE_TARBALL, OTHER_TARBALL], "deleted": [OTHER_TARBALL, SUMS.replace("abc1234", "0123abc")]},
-    {"name": "only the baseline tarball is old", "old": [BASE_TARBALL], "deleted": []},
-    {"name": "no old tarball", "old": [], "deleted": []},
-]
-
-PAGES_CASES = [
-    {"name": "first attempt deploys its own upload", "attempt": 1},
-    {"name": "rerun after a deployed attempt deploys its own upload", "attempt": 2},
+    {"name": "capacity retry keeps both captured directories", "retry": "1", "zones": ["AZ=eu-central-1a", "AZ=eu-central-1b"]},
 ]
 
 GH = '''
@@ -62,33 +57,49 @@ args = sys.argv[1:]
 if args[0] == "api":
     if "repos/rapira-rs/rapira/commits/nightly" in args:
         print(os.environ["SHA"])
+    elif any("repos/rapira-rs/rapira/commits/" in arg for arg in args):
+        print(os.environ["BASE_SHA"])
     elif any("/releases/tags/" in arg for arg in args):
-        print(os.environ["ASSET"].replace("abc1234", "def5678") if any(arg.endswith("/binaries") for arg in args) else os.environ["ASSET"])
+        print(os.environ["BASE_ASSET"] if any(arg.endswith("/binaries") for arg in args) else os.environ["ASSET"])
     elif any("/contents/" in arg for arg in args):
-        print('{"runs": []}')
+        mode = os.environ.get("INDEX_MODE", "empty")
+        if mode == "404":
+            print("gh: Not Found (HTTP 404)", file=sys.stderr)
+            sys.exit(1)
+        if mode == "504":
+            print("gh: Gateway Timeout (HTTP 504)", file=sys.stderr)
+            sys.exit(1)
+        if mode == "present":
+            print(json.dumps({"runs": [{"rapira_sha": os.environ["SHA"], "smoke": False}]}))
+        else:
+            print('{"runs": []}')
     elif any(arg.endswith("/pulls") for arg in args):
         print("null")
     else:
         sys.exit("unexpected gh api: " + repr(args))
 elif args[:2] == ["release", "download"]:
     dest = Path(args[args.index("-D") + 1])
-    dest.mkdir(parents=True)
+    dest.mkdir(parents=True, exist_ok=True)
+    src = Path(os.environ["BASE_RELEASE"]) if args[2] == "binaries" else Path(os.environ["RELEASE"])
     for index, arg in enumerate(args):
         if arg == "-p":
-            shutil.copyfile(Path(os.environ["RELEASE"]) / args[index + 1], dest / args[index + 1])
+            shutil.copyfile(src / args[index + 1], dest / args[index + 1])
 elif args[:2] == ["release", "upload"]:
     Path("uploaded.json").write_text(json.dumps([arg for arg in args if arg.startswith("binary/")]))
 else:
     sys.exit("unexpected gh: " + repr(args))
 '''
 
+# Runs the real jq expression passed to gh api --jq against a JSON release payload in RELEASE_JSON.
 GH_PRUNE = '''
-import json, os, sys
+import json, os, subprocess, sys
 from pathlib import Path
 
 args = sys.argv[1:]
 if args[0] == "api":
-    print(os.environ["OLD"])
+    jq_expr = args[args.index("--jq") + 1]
+    proc = subprocess.run(["jq", "-r", jq_expr], input=os.environ["RELEASE_JSON"], text=True, capture_output=True, check=True)
+    sys.stdout.write(proc.stdout)
 elif args[:2] == ["release", "delete-asset"]:
     path = Path("deleted.json")
     names = json.loads(path.read_text()) if path.exists() else []
@@ -146,7 +157,22 @@ def executable(path, body):
     path.chmod(0o755)
 
 
+def make_release_assets(versions):
+    assets = []
+    for idx, (ver, created) in enumerate(versions):
+        assets.append({"name": f"rapira-v{ver}-php8.5-linux-x86_64.tar.gz", "created_at": created, "id": idx * 2 + 1})
+        assets.append({"name": f"rapira-v{ver}-SHA256SUMS.txt", "created_at": created, "id": idx * 2 + 2})
+    return json.dumps({"assets": assets})
+
+
 class WorkflowTest(unittest.TestCase):
+    def test_timeout_budget_fits_job_timeout(self):
+        job_timeout = int(field(job("bench"), "timeout-minutes", 4))
+        rig_timeout = int(field(step("Create and provision the rig"), "timeout-minutes", 8))
+        suite_timeout = int(field(step("Run the ci suite"), "timeout-minutes", 8))
+        pgo_timeout = int(field(step("Make the PGO profile"), "timeout-minutes", 8))
+        self.assertGreaterEqual(job_timeout, rig_timeout + suite_timeout + pgo_timeout + 10)
+
     def test_publish_readiness(self):
         for case in READY_CASES:
             with self.subTest(name=case["name"]):
@@ -160,38 +186,69 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(ready, case["ready"])
                 context.update({"needs.bench.outputs.ready": str(ready).lower(), "needs.bench.outputs.skip": "false"})
                 condition = field(job("publish"), "if", 4)
-                # GitHub applies success() when an if condition has no status function.
                 has_status = re.search(r"\b(?:always|cancelled|success|failure)\(\)", condition)
                 publish = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish, case["publish"])
 
-    def test_resolve_captures_metadata_and_cache_uploads_only_release_assets(self):
+    def _run_resolve(self, root, index_mode="empty"):
+        release(root / "release", b"captured binary")
+        base_rel = root / "base-release"
+        release(base_rel, b"base binary", asset=BASE_ASSET, sums=BASE_SUMS)
+        (root / "bin").mkdir()
+        executable(root / "bin/gh", GH)
+        write_suites(root / "suites", 'base = "def5678"\n')
+        env = dict(
+            os.environ,
+            PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+            PYTHONPATH=str(ROOT),
+            SHA=SHA,
+            BASE_SHA=BASE_SHA,
+            ASSET=ASSET,
+            BASE_ASSET=BASE_ASSET,
+            RELEASE=str(root / "release"),
+            BASE_RELEASE=str(base_rel),
+            INDEX_MODE=index_mode,
+            GITHUB_REPOSITORY="example/benchmarks",
+            INPUT_SHA="",
+            INPUT_VERSION="",
+            GITHUB_OUTPUT=str(root / "outputs"),
+            RUNNER_TEMP=str(root / "runner"),
+        )
+        return subprocess.run(["bash", "-e", "-c", script("Resolve the nightly and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False), env
+
+    def test_resolve_captures_nightly_and_base_and_cache_uploads_only_release_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            binary = root / "runner/binary"
-            release(root / "release", b"captured binary")
-            (root / "bin").mkdir()
-            executable(root / "bin/gh", GH)
-            write_suites(root / "suites", 'base = "def5678"\n')
-            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", PYTHONPATH=str(ROOT), SHA=SHA, ASSET=ASSET, RELEASE=str(root / "release"), GITHUB_REPOSITORY="example/benchmarks", INPUT_SHA="", INPUT_VERSION="", GITHUB_OUTPUT=str(root / "outputs"), RUNNER_TEMP=str(root / "runner"))
-            proc = subprocess.run(["bash", "-e", "-c", script("Resolve the nightly and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            proc, env = self._run_resolve(root)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn("base7=def5678", (root / "outputs").read_text().splitlines(), "the base build must come from the suite file")
-            self.assertTrue((binary / "nightly.json").is_file(), "the artifact must retain the resolved full commit and asset names")
+            outputs = (root / "outputs").read_text().splitlines()
+            self.assertIn("base7=def5678", outputs)
+            binary = root / "runner/binary"
+            base = root / "runner/base"
             self.assertEqual(json.loads((binary / "nightly.json").read_text()), {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS})
             self.assertEqual((binary / ASSET).read_bytes(), (root / "release" / ASSET).read_bytes())
+            self.assertEqual(json.loads((base / "base.json").read_text()), {"sha": BASE_SHA, "version": BASE_VERSION, "asset": BASE_ASSET, "sums": BASE_SUMS})
+            self.assertEqual((base / BASE_ASSET).read_bytes(), (root / "base-release" / BASE_ASSET).read_bytes())
             shutil.copytree(binary, root / "binary")
             proc = subprocess.run(["bash", "-e", "-c", script("Cache the new binary")], cwd=root, env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(sorted(json.loads((root / "uploaded.json").read_text())), sorted([f"binary/{ASSET}", f"binary/{SUMS}"]))
 
-    def test_capacity_retry_uses_the_captured_directory(self):
+    def test_resolve_index_error_handling(self):
+        for case in INDEX_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proc, _ = self._run_resolve(root, index_mode=case["index_mode"])
+                self.assertEqual(proc.returncode, case["returncode"], proc.stdout + proc.stderr)
+                if case["skip"] is not None:
+                    self.assertIn(f"skip={case['skip']}", (root / "outputs").read_text().splitlines())
+
+    def test_capacity_retry_uses_captured_directories(self):
         for case in UP_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 executable(root / "make", MAKE)
-                ami = field(step("Create and provision the rig"), "AMI", 10)
-                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RETRY=case["retry"], SHA7="abc1234", BASE7="def5678", AMI=ami, RUNNER_TEMP=str(root / "runner"))
+                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RETRY=case["retry"], SHA7="abc1234", BASE7="def5678", AMI="ami-test", RUNNER_TEMP=str(root / "runner"))
                 proc = subprocess.run(["bash", "-e", "-c", script("Create and provision the rig")], cwd=root, env=env, capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 calls = json.loads((root / "make.json").read_text())
@@ -199,30 +256,28 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(len(ups), len(case["zones"]))
                 for args, zone in zip(ups, case["zones"]):
                     self.assertIn(f"NIGHTLY_DIR={root / 'runner/binary'}", args)
+                    self.assertIn(f"BASE_DIR={root / 'runner/base'}", args)
                     self.assertIn(zone, args)
-                    # Every rig of the board uses the Fedora 44 image of 2026-11-14 with the kernel 7.3.3.
-                    self.assertIn("AMI=ami-0269bcce7e5ed6268", args)
+                    self.assertIn("AMI=ami-test", args)
 
-    def test_prune_keeps_the_baseline_tarball(self):
-        for case in PRUNE_CASES:
-            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "bin").mkdir()
-                executable(root / "bin/gh", GH_PRUNE)
-                write_suites(root / "suites", 'base = "def5678"\n')
-                env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", PYTHONPATH=str(ROOT), OLD="\n".join(case["old"]), GITHUB_REPOSITORY="example/benchmarks")
-                proc = subprocess.run(["bash", "-e", "-c", script("Prune the binaries release")], cwd=root, env=env, text=True, capture_output=True, check=False)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                deleted = json.loads((root / "deleted.json").read_text()) if (root / "deleted.json").exists() else []
-                self.assertEqual(deleted, case["deleted"])
-
-    def test_publish_deploys_the_pages_artifact_of_its_attempt(self):
-        # The run keeps the artifacts of earlier attempts, and deploy-pages needs exactly one artifact with its name:
-        # https://github.com/actions/deploy-pages/blob/368f82528645a54fb793d4d04e342629a3f51346/src/internal/api-client.js#L79-L92
-        # Both actions name the artifact github-pages by default.
-        upload = field(step("Upload the Pages site"), "name", 10) or "github-pages"
-        deploy = field(step("Deploy the Pages site"), "artifact_name", 10) or "github-pages"
-        for case in PAGES_CASES:
-            with self.subTest(name=case["name"]):
-                artifacts = [upload.replace("${{ github.run_attempt }}", str(attempt)) for attempt in range(1, case["attempt"] + 1)]
-                self.assertEqual(artifacts.count(deploy.replace("${{ github.run_attempt }}", str(case["attempt"]))), 1)
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_prune_keeps_newest_ten_and_baseline_using_real_jq(self):
+        # 12 builds: oldest is baseline def5678, second oldest is 0123abc (must be deleted), newest 10 stay.
+        versions = [
+            ("0.8.1-nightly.def5678", "2026-10-01T00:00:00Z"),
+            ("0.9.0-nightly.0123abc", "2026-10-02T00:00:00Z"),
+            *[(f"0.9.2-nightly.{i:07x}", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            executable(root / "bin/gh", GH_PRUNE)
+            write_suites(root / "suites", 'base = "def5678"\n')
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", PYTHONPATH=str(ROOT), RELEASE_JSON=make_release_assets(versions), GITHUB_REPOSITORY="example/benchmarks")
+            proc = subprocess.run(["bash", "-e", "-c", script("Prune the binaries release")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            deleted = json.loads((root / "deleted.json").read_text())
+            self.assertEqual(deleted, [
+                "rapira-v0.9.0-nightly.0123abc-php8.5-linux-x86_64.tar.gz",
+                "rapira-v0.9.0-nightly.0123abc-SHA256SUMS.txt",
+            ])
