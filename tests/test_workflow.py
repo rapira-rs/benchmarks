@@ -19,7 +19,8 @@ WORKFLOW = ROOT / ".github/workflows/bench.yml"
 
 BASE_SHA = "def5678901234567890123456789012345678901"
 BASE_VERSION = VERSION.replace("abc1234", "def5678")
-BASE_ASSET = ASSET.replace("abc1234", "def5678")
+# Baseline builds in binaries can remain on PHP 8.5 while nightly builds move to PHP 8.6.
+BASE_ASSET = f"rapira-v{BASE_VERSION}-php8.5-linux-x86_64.tar.gz"
 BASE_SUMS = SUMS.replace("abc1234", "def5678")
 
 READY_CASES = [
@@ -163,8 +164,8 @@ def executable(path, body):
 
 def make_release_assets(versions):
     assets = []
-    for idx, (ver, created) in enumerate(versions):
-        assets.append({"name": f"rapira-v{ver}-php8.5-linux-x86_64.tar.gz", "created_at": created, "id": idx * 2 + 1})
+    for idx, (ver, php_minor, created) in enumerate(versions):
+        assets.append({"name": f"rapira-v{ver}-php{php_minor}-linux-x86_64.tar.gz", "created_at": created, "id": idx * 2 + 1})
         assets.append({"name": f"rapira-v{ver}-SHA256SUMS.txt", "created_at": created, "id": idx * 2 + 2})
     return json.dumps({"assets": assets})
 
@@ -280,11 +281,11 @@ class WorkflowTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_prune_keeps_newest_ten_and_baseline_using_real_jq(self):
-        # 12 builds: oldest is baseline def5678, second oldest is 0123abc (must be deleted), newest 10 stay.
+        # 12 builds across PHP 8.5 and 8.6: oldest is baseline def5678 (php8.5), second oldest is 0123abc (must be deleted), newest 10 stay.
         versions = [
-            ("0.8.1-nightly.def5678", "2026-10-01T00:00:00Z"),
-            ("0.9.0-nightly.0123abc", "2026-10-02T00:00:00Z"),
-            *[(f"0.9.2-nightly.{i:07x}", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
+            ("0.8.1-nightly.def5678", "8.5", "2026-10-01T00:00:00Z"),
+            ("0.9.0-nightly.0123abc", "8.5", "2026-10-02T00:00:00Z"),
+            *[(f"0.9.2-nightly.{i:07x}", "8.5" if i < 5 else "8.6", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

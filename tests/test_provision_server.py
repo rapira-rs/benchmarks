@@ -17,7 +17,8 @@ SCRIPT = ROOT / "box/provision-server.sh"
 SHA = "abc1234567890123456789012345678901234567890"
 MOVED_SHA = "def5678901234567890123456789012345678901234"
 VERSION = "0.1.0-nightly.abc1234"
-ASSET = f"rapira-v{VERSION}-php8.5-linux-x86_64.tar.gz"
+ASSET = f"rapira-v{VERSION}-php8.6-linux-x86_64.tar.gz"
+ASSET_PHP85 = f"rapira-v{VERSION}-php8.5-linux-x86_64.tar.gz"
 SUMS = f"rapira-v{VERSION}-SHA256SUMS.txt"
 
 INSTALL_CASES = [
@@ -35,28 +36,61 @@ BASE_CASES = [
 
 FIND_ASSET_CASES = [
     {
-        "name": "single matching tarball and checksum file",
-        "assets": [ASSET, SUMS, "rapira-v0.1.0-nightly.abc1234-php8.4-linux-x86_64.tar.gz"],
+        "name": "php8.6 filter picks php8.6 and ignores php8.4 and php8.5",
+        "php_minor": "8.6",
+        "assets": [ASSET, ASSET_PHP85, SUMS, "rapira-v0.1.0-nightly.abc1234-php8.4-linux-x86_64.tar.gz"],
+        "expected": (VERSION, ASSET, SUMS),
+        "error": None,
+    },
+    {
+        "name": "unfiltered binaries lookup matches php8.5 baseline",
+        "php_minor": "",
+        "assets": [ASSET_PHP85, SUMS],
+        "expected": (VERSION, ASSET_PHP85, SUMS),
+        "error": None,
+    },
+    {
+        "name": "unfiltered binaries lookup matches php8.6 build",
+        "php_minor": "",
+        "assets": [ASSET, SUMS],
         "expected": (VERSION, ASSET, SUMS),
         "error": None,
     },
     {
         "name": "missing tarball fails",
+        "php_minor": "8.6",
         "assets": [SUMS],
         "expected": None,
         "error": "found 0",
     },
     {
         "name": "duplicate tarballs fail",
-        "assets": [ASSET, "rapira-v0.2.0-nightly.abc1234-php8.5-linux-x86_64.tar.gz", SUMS],
+        "php_minor": "8.6",
+        "assets": [ASSET, "rapira-v0.2.0-nightly.abc1234-php8.6-linux-x86_64.tar.gz", SUMS],
         "expected": None,
         "error": "found 2",
     },
     {
         "name": "missing checksum file fails",
+        "php_minor": "8.6",
         "assets": [ASSET],
         "expected": None,
         "error": f"{SUMS} is missing",
+    },
+]
+
+PHP_OVERRIDE_CASES = [
+    {
+        "name": "php 8.6.0 replaces bundled libphp with server-built ZTS PHP 8.6",
+        "php_version": b"8.6.0",
+        "expect_override": True,
+        "expected_version_prefix": "PHP 8.6.1-dev (php-src@",
+    },
+    {
+        "name": "php 8.6.1 keeps bundled libphp without building PHP on the server",
+        "php_version": b"8.6.1",
+        "expect_override": False,
+        "expected_version_prefix": f"PHP 8.6.1 ({ASSET})",
     },
 ]
 
@@ -112,10 +146,16 @@ ldd() {
 '''
 
 
-def release(directory, binary, *, asset=ASSET, sums=SUMS):
+def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1"):
     directory.mkdir()
     with tarfile.open(directory / asset, "w:gz") as archive:
-        for name, content in {"rapira/bin/rapira": binary, "rapira/share/php/PHP_VERSION.txt": b"8.5.0"}.items():
+        files = {
+            "rapira/bin/rapira": binary,
+            "rapira/share/php/PHP_VERSION.txt": php_version,
+            "rapira/lib/rapira/libphp.so": b"bundled-libphp",
+            "rapira/lib/rapira/libextra.so": b"bundled-extra",
+        }
+        for name, content in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)
             archive.addfile(info, io.BytesIO(content))
@@ -166,9 +206,49 @@ class ProvisionServerTest(unittest.TestCase):
                     self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
                     self.assertIsNone(meta["new"]["rustflags"])
                     versions = json.loads((bench / "versions.json").read_text())
-                    self.assertEqual(versions, {"php": f"PHP 8.5.0 ({ASSET})"})
+                    self.assertEqual(versions, {"php": f"PHP 8.6.1 ({ASSET})"})
                 else:
                     self.assertFalse(installed.exists())
+
+    def test_nightly_php_860_override(self):
+        for case in PHP_OVERRIDE_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
+                captured = home / "captured"
+                release(captured, b"nightly binary", php_version=case["php_version"])
+                (captured / "nightly.json").write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+                commands = r'''
+ensure_php_zts() {
+  printf 'built\n' >> "$HOME/zts-built"
+  install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
+  printf 'zts-libphp' > "$PHP_ZTS_PREFIX/lib/libphp.so"
+  cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
+#!/usr/bin/env bash
+echo "8.6.1-dev"
+EOF
+  chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
+}
+install_nightly
+'''
+                env = dict(os.environ, HOME=tmp, BENCH=str(bench), NIGHTLY="abc1234", NIGHTLY_DIR=str(captured))
+                proc = run_provision_fn(commands, env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                built = (home / "zts-built").exists()
+                self.assertEqual(built, case["expect_override"])
+                lib_dir = bench / "rapira/abc1234/lib/rapira"
+                libphp = lib_dir / "libphp.so"
+                if case["expect_override"]:
+                    self.assertTrue(libphp.is_symlink())
+                    self.assertEqual(libphp.resolve(), (bench / "php-8.6-zts/lib/libphp.so").resolve())
+                    self.assertFalse((lib_dir / "libextra.so").exists())
+                else:
+                    self.assertFalse(libphp.is_symlink())
+                    self.assertEqual(libphp.read_bytes(), b"bundled-libphp")
+                    self.assertTrue((lib_dir / "libextra.so").exists())
+                versions = json.loads((bench / "versions.json").read_text())
+                self.assertTrue(versions["php"].startswith(case["expected_version_prefix"]), versions["php"])
 
     def test_base_install_captured_and_remote(self):
         for case in BASE_CASES:
@@ -199,7 +279,7 @@ class ProvisionServerTest(unittest.TestCase):
                 if case["success"]:
                     self.assertEqual(installed.read_bytes(), case["binary"])
                     versions = json.loads((bench / "versions.json").read_text())
-                    self.assertEqual(versions, {"php_base": f"PHP 8.5.0 ({ASSET})"})
+                    self.assertEqual(versions, {"php_base": f"PHP 8.6.1 ({ASSET})"})
                     meta = json.loads((bench / "meta.json").read_text())
                     self.assertEqual(meta["base"]["dir"], str(bench / "rapira/base-abc1234"))
                     self.assertEqual(meta["base"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
@@ -229,9 +309,12 @@ class ProvisionServerTest(unittest.TestCase):
 
                 if case["error"]:
                     with self.assertRaisesRegex(ValueError, case["error"]):
-                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", fetch_json=fetch)
+                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch)
                 else:
-                    self.assertEqual(helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", fetch_json=fetch), case["expected"])
+                    self.assertEqual(
+                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch),
+                        case["expected"],
+                    )
 
     def test_write_meta_preserves_existing_role_and_server_rustflags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,15 +359,23 @@ class ProvisionServerTest(unittest.TestCase):
             (home / ".cargo/env").write_text("")
             commands = r'''
 df() { printf 'Filesystem 1024-blocks\nroot 41943040\n'; }
+ensure_php_zts() {
+  install -d "$PHP_ZTS_PREFIX/bin"
+  cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
+#!/usr/bin/env bash
+echo "PHP 8.6.1-dev (cli) (ZTS)"
+EOF
+  chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
+}
 build_one() { printf '%s\n' "$2" > "$HOME/built-sha"; }
-php() { printf 'PHP 8.5.0\n'; }
-record_version() { return 0; }
+record_version() { printf '%s=%s\n' "$1" "$2" > "$HOME/recorded-version"; }
 write_meta() { return 0; }
 build_server
 '''
             proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench), REF="nightly", NIGHTLY=""))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual((home / "built-sha").read_text().strip(), expected)
+            self.assertEqual((home / "recorded-version").read_text().strip(), "php=PHP 8.6.1-dev (cli) (ZTS)")
             self.assertEqual(git("-C", str(core), "rev-parse", "nightly"), expected)
 
     def test_install_grpc_runtime_clears_php_ini_overrides(self):

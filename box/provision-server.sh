@@ -41,7 +41,7 @@ install_packages() {
   # The base build is a nightly tarball in every run.
   pkgs="$pkgs libpq openssl-libs libcurl libxml2 sqlite-libs oniguruma zlib"
   if [ -z "$NIGHTLY" ]; then
-    pkgs="$pkgs php-devel php-embedded clang clang-devel gcc make cmake git perf"
+    pkgs="$pkgs clang clang-devel gcc make cmake git perf"
   fi
   if [ "$WITH_GRPC" = 1 ]; then
     pkgs="$pkgs composer unzip git"
@@ -73,8 +73,8 @@ write_meta() {
   python3 "$HELPER" write-meta "$BENCH/meta.json" "$@"
 }
 
-# find_asset SLUG TAG SHA7 prints the version, the tarball name, and the checksum file name
-# of the php8.5 linux x86_64 tarball of SHA7 on the release TAG of SLUG.
+# find_asset SLUG TAG SHA7 [PHP_MINOR] prints the version, the tarball name, and the checksum file name
+# of the linux x86_64 tarball of SHA7 on the release TAG of SLUG.
 find_asset() {
   python3 "$HELPER" find-asset "$@"
 }
@@ -119,12 +119,30 @@ install_nightly() {
     ;;
   esac
   if [ -z "$NIGHTLY_DIR" ]; then
-    resolved=$(find_asset "$CORE_SLUG" nightly "$NIGHTLY")
+    resolved=$(find_asset "$CORE_SLUG" nightly "$NIGHTLY" 8.6)
     read -r version asset sums <<<"$resolved"
   fi
   install_asset "$dir" "https://github.com/$CORE_SLUG/releases/download/nightly" "$asset" "$sums" "$NIGHTLY_DIR"
-  # The binary loads the libphp of the asset.
-  record_version php "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
+  local php_ver
+  php_ver=$(cat "$dir/share/php/PHP_VERSION.txt")
+  if [ "$php_ver" = "8.6.0" ]; then
+    # PHP 8.6.0 lacks php/php-src@36c6d1f500f7ec477f6eae0b0f5c46b041d82347, so multi-worker OPcache
+    # startup fails in check_opcache. Replace the bundled lib/rapira directory with the server-built
+    # PHP-8.6 ZTS libphp.so until PHP 8.6.1 ships in nightly tarballs (rapira-rs/rapira#341).
+    ensure_php_zts
+    rm -rf "$dir/lib/rapira"
+    install -d "$dir/lib/rapira"
+    ln -s "$PHP_ZTS_PREFIX/lib/libphp.so" "$dir/lib/rapira/libphp.so"
+    if ldd "$dir/bin/rapira" 2>/dev/null | grep -F 'not found'; then
+      echo "ERROR: $dir/bin/rapira has missing libraries after PHP 8.6 ZTS override" >&2
+      exit 1
+    fi
+    php_ver=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo PHP_VERSION;')
+    record_version php "PHP $php_ver (php-src@${PHP_SRC_COMMIT:0:7}, $asset)"
+  else
+    # The binary loads the libphp of the asset.
+    record_version php "PHP $php_ver ($asset)"
+  fi
   write_meta new "$dir" nightly "$sha" "$version" nightly "$asset" ""
 }
 
@@ -173,14 +191,14 @@ resolve_ref() {
 build_one() {
   local dir=$1 sha=$2 rustflags=$3
   local marker=$dir/build.marker
-  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$rustflags" ] && [ -x "$dir/bin/rapira" ]; then
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$PHP_SRC_COMMIT|$rustflags" ] && [ -x "$dir/bin/rapira" ]; then
     echo "==> $dir already built at $sha"
     return 0
   fi
   echo "==> build $dir at $sha"
   git -C "$CORE" checkout -q "$sha"
   build_rapira "$CORE" "$dir" "$rustflags"
-  echo "$sha|$rustflags" >"$marker"
+  echo "$sha|$PHP_SRC_COMMIT|$rustflags" >"$marker"
 }
 
 build_server() {
@@ -202,10 +220,10 @@ build_server() {
   git -C "$CORE" fetch origin --tags --prune --force
   sha=$(resolve_ref "$REF")
   sha7=$(git -C "$CORE" rev-parse --short=7 "$sha")
+  ensure_php_zts
   build_one "$BENCH/rapira/$sha7" "$sha" "$rustflags"
   version=$(git -C "$CORE" describe --tags --always "$sha")
-  # The build links the libphp of php-embedded, which comes from the same PHP build as php-cli.
-  record_version php "$(php -v | sed -n 1p)"
+  record_version php "$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)"
   write_meta new "$BENCH/rapira/$sha7" "$REF" "$sha" "$version" server "" "$rustflags"
 }
 

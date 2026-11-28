@@ -28,7 +28,7 @@ make bench
 make down
 ```
 
-Note that `REF` and `make sync` builds link Fedora `php-embedded`, while `BASE` loads `libphp` from its nightly tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` for clean Rapira A/B comparisons.
+Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library in `/opt/bench/php-8.6-zts`, while `BASE` loads `libphp` from its cached tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` for clean Rapira A/B comparisons.
 
 `make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks available regional `CPUS` quota in `REGION`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 
@@ -108,7 +108,7 @@ The driver rejects a suite before creating instances or a run directory if:
 
 Each run writes `runs/<UTC timestamp>-<suite>-<sha7>/` containing `run.json` (`rapira-bench-run/4`) and `raw/<cell>/` (per-loader output, rendered TOML config, server `WARN`/`ERROR` log, snapshots, `start.txt` on start failure, and `raw/<cell>-attempt1/` on a `loader_skew` retry).
 
-The `binaries` release of this repository caches `php8.5-linux-x86_64` tarballs and `SHA256SUMS.txt` files. List cached builds with:
+The `binaries` release of this repository caches `linux-x86_64` tarballs (`php8.5` for historical baselines and `php8.6` for current nightlies) and `SHA256SUMS.txt` files. List cached builds with:
 
 ```bash
 gh release view binaries -R rapira-rs/benchmarks --json assets --jq '.assets[].name'
@@ -120,7 +120,7 @@ The CI `publish` job uploads each new build before publishing to `gh-pages` and 
 
 Rotate `base` in `suites/ci.toml` only when a deliberate change makes the old baseline invalid (for example a breaking Rapira config change or a major PHP bump):
 
-1. Verify that the new baseline commit tarball (`rapira-v*-nightly.<sha7>-php8.5-linux-x86_64.tar.gz`) and its `SHA256SUMS.txt` exist in the `binaries` release of `rapira-rs/benchmarks`. If not, upload them first.
+1. Verify that the new baseline commit tarball (`rapira-v*-nightly.<sha7>-php*-linux-x86_64.tar.gz`) and its `SHA256SUMS.txt` exist in the `binaries` release of `rapira-rs/benchmarks`. If not, upload them first.
 2. Update `base = "<sha7>"` in `suites/ci.toml`.
 3. Run `make test` and merge the pull request to `main`.
 4. After 2 consecutive CI runs complete against the new `base`, the board starts a new paired baseline epoch automatically: it draws a dashed `base <sha7>` boundary marker, breaks the line segment across the rotation, updates the baseline header, and keeps all earlier history visible without chaining deltas.

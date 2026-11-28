@@ -34,7 +34,8 @@ build() {
   local sha
   sha=$(new_sha)
   # The build packages of a REF build in provision-server.sh.
-  sudo dnf -y install php-devel php-embedded clang clang-devel gcc make cmake git
+  sudo dnf -y install clang clang-devel gcc make cmake git
+  ensure_php_zts
   if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
   fi
@@ -51,8 +52,8 @@ build() {
   install -d "$PGO/data"
   # --target keeps the flags out of the build scripts.
   (cd "$CORE" && env \
-    RUSTFLAGS="$GENERATE_FLAGS" \
-    PHP_CONFIG=/usr/bin/php-config \
+    RUSTFLAGS="$GENERATE_FLAGS -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib" \
+    PHP_CONFIG="$PHP_ZTS_PREFIX/bin/php-config" \
     CARGO_TARGET_DIR="$HOME/pgo-target" \
     cargo build --release --locked --bin rapira --target "$TRIPLE")
   install -d "$DEST/bin"
@@ -80,8 +81,8 @@ merge() {
   case ",$protos," in
   *,grpc,*) check_symbol "$profdata" status_in_trailers gRPC ;;
   esac
-  php_ver=$(php -v | sed -n 1p)
-  php_zts=$(php -r 'echo PHP_ZTS;')
+  php_ver=$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)
+  php_zts=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo (int) PHP_ZTS;')
   python3 "$HELPER" write-pgo "$PGO/pgo.json" "$(new_sha)" "$(cd "$CORE" && rustc -V)" \
     "$("$profdata" --version | grep -m1 -o 'LLVM version .*')" \
     "$php_ver" "$php_zts" "$GENERATE_FLAGS" "$PROFILE_FILE" "$USE_FLAGS" "$@"

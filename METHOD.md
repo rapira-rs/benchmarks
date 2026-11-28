@@ -19,7 +19,7 @@ This document defines how the rig measures each target, calculates summary delta
 - Compare builds only within one run. Different VM instances can shift absolute throughput by roughly 10% for the same binary (see [NOTES.md](NOTES.md)).
 - Start a fresh Rapira process tree for each cell with the process count of the stage kind. `box/target.sh` verifies the listening binary path, probe response, and exact worker count.
 - Load only `servers/php.ini` in every PHP process. `box/lib.sh` exports `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` so Fedora `/etc/php.d` files do not override settings. The run file records the `php.ini` text.
-- Note that `REF` and `make sync` builds link Fedora `php-embedded`, while `BASE` loads `libphp` from its nightly tarball. Use `NIGHTLY` for clean A/B comparisons between two Rapira builds.
+- Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library, while `BASE` loads `libphp` from its cached tarball. Use `NIGHTLY` for clean A/B comparisons between two Rapira builds.
 - Pin `IMAGE` for multi-day benchmark series so every run uses the same Fedora image and kernel.
 
 ## Order
@@ -153,7 +153,7 @@ Each point is the percent change of the `new` build against the active baseline 
 
 A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity, `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, and `2.0%` for RSS.
 
-The baseline `0cafb5b` tarball in `binaries` uses PHP 8.5.11, while recent nightly builds use PHP 8.5.12 or PHP 8.5.13. Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
+The baseline `0cafb5b` tarball in `binaries` uses PHP 8.5.11 (NTS worker processes), while current nightly builds use PHP 8.6 (ZTS worker threads). Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
 
 ## Server facts
 

@@ -55,9 +55,9 @@ jobs:
           # so the job benches the commit the tag points to now.
           sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
           sha7=${sha:0:7}
-          asset=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.5-linux-x86_64\.tar\.gz$" || true)
+          asset=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
           if [ -z "$asset" ]; then
-            echo "::error::the nightly release has no php8.5 linux x86_64 asset for $sha7"
+            echo "::error::the nightly release has no php8.6 linux x86_64 asset for $sha7"
             exit 1
           fi
           echo "nightly $sha7, asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION'"
@@ -80,9 +80,9 @@ jobs:
           # Every run measures the baseline build of the suite as its base build.
           base7=$(python3 -m rig base --suite ci)
           # The server installs the base build from the binaries release of this repository.
-          base_asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php8\.5-linux-x86_64\.tar\.gz$" || true)
+          base_asset=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
           if [ -z "$base_asset" ]; then
-            echo "::error::the binaries release has no php8.5 linux x86_64 asset for the base $base7"
+            echo "::error::the binaries release has no linux x86_64 asset for the base $base7"
             exit 1
           fi
           base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
@@ -90,7 +90,7 @@ jobs:
           echo "base7=$base7" >> "$GITHUB_OUTPUT"
           # Download both tarballs with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
-          version=${version%-php8.5-linux-x86_64.tar.gz}
+          version=${version%-php8.6-linux-x86_64.tar.gz}
           gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
           python3 - "$sha" "$version" "$asset" > "$RUNNER_TEMP/binary/nightly.json" <<'PY'
           import json, sys
@@ -99,7 +99,7 @@ jobs:
           json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt"}, sys.stdout)
           PY
           base_version=${base_asset#rapira-v}
-          base_version=${base_version%-php8.5-linux-x86_64.tar.gz}
+          base_version=${base_version%-php*-linux-x86_64.tar.gz}
           gh release download binaries -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/base" -p "$base_asset" -p "rapira-v${base_version}-SHA256SUMS.txt"
           python3 - "$base_sha" "$base_version" "$base_asset" > "$RUNNER_TEMP/base/base.json" <<'PY'
           import json, sys
@@ -271,7 +271,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release upload binaries binary/*-php8.5-linux-x86_64.tar.gz binary/*-SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+          gh release upload binaries binary/*-php*-linux-x86_64.tar.gz binary/*-SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
 
       - name: Publish the run to gh-pages
         run: |
@@ -312,14 +312,14 @@ jobs:
           set -euo pipefail
           # Keep the newest 10 versions and the baseline build. A version is a tarball and its SHA256SUMS file.
           base7=$(python3 -m rig base --suite ci)
-          old=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[] | select(.name | endswith("-php8.5-linux-x86_64.tar.gz"))] | sort_by(.created_at) | reverse | .[10:] | .[].name')
+          old=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[] | select(.name | test("-php[0-9]+\\.[0-9]+-linux-x86_64\\.tar\\.gz$"))] | sort_by(.created_at) | reverse | .[10:] | .[].name')
           for tarball in $old; do
             # Every later run installs the baseline build from this release.
             case "$tarball" in
             *"-nightly.${base7}-"*) continue ;;
             esac
             version=${tarball#rapira-v}
-            version=${version%-php8.5-linux-x86_64.tar.gz}
+            version=${version%-php*-linux-x86_64.tar.gz}
             gh release delete-asset binaries "$tarball" -y -R "$GITHUB_REPOSITORY"
             gh release delete-asset binaries "rapira-v${version}-SHA256SUMS.txt" -y -R "$GITHUB_REPOSITORY"
           done
