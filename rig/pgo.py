@@ -8,12 +8,10 @@ from pathlib import Path
 
 from rig.bench import (
     BENCH_DIR,
-    CELL_OVERHEAD_S,
     LEAD_S,
     LOAD_SLACK_S,
     PORT,
     SNAPSHOT_TIMEOUT_S,
-    TTL_MARGIN_S,
     Boxes,
     box_cmd,
     counted_s,
@@ -23,7 +21,7 @@ from rig.bench import (
 )
 from rig.merge import merge, parse_result
 from rig.registry import Suite
-from rig.rig import Rig, ensure_ttl
+from rig.rig import Rig
 from rig.ssh import SshError
 
 PGO_DIR = f"{BENCH_DIR}/pgo"
@@ -44,7 +42,6 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
     """Build the instrumented rapira, probe and load each target, merge the counters, and copy FILES to out_dir."""
     plan = plan_run(rig, suite, server_vcpus=server_vcpus, loader_threads=loader_threads)
     stage = suite.stages["rate"]
-    ensure_ttl(rig.hosts, BUILD_S + len(suite.targets) * (stage.warmup_s + stage.duration_s + CELL_OVERHEAD_S) + TTL_MARGIN_S)
     clock_offset = _clock_offset(boxes, rig)
     print("==> pgo build")
     boxes.run(rig.server, box_cmd("pgo.sh", "build"), timeout=BUILD_S)

@@ -22,7 +22,7 @@ from rig.flags import (
 )
 from rig.merge import merge, parse_calibration, parse_result
 from rig.registry import PlannedCell, Stage, Suite, SuiteError, Target, plan_cells
-from rig.rig import Rig, ensure_ttl
+from rig.rig import Rig
 from rig.runfile import RunFile
 from rig.ssh import Host, SshError
 from rig.summary import CAP_STATUS_ERROR_RATIO, TRANSPORT_ERROR_KEYS
@@ -36,16 +36,12 @@ BENCH_DIR = "/opt/bench"
 # ssh slack over the lead time and the load time of one load call.
 LOAD_SLACK_S = 60
 SNAPSHOT_TIMEOUT_S = 30
-# The start, the probes, the stop, and the drain of one cell, for the TTL estimate.
-CELL_OVERHEAD_S = 20
-TTL_MARGIN_S = 300
 FACTS_CMD = (
     "echo kernel=$(uname -r); "
-    "echo instance_id=$(cat /sys/devices/virtual/dmi/id/board_asset_tag); "
-    "t=$(curl -s -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token); "
-    "m=http://169.254.169.254/latest/meta-data/placement; "
-    "echo az=$(curl -s -H \"X-aws-ec2-metadata-token: $t\" $m/availability-zone); "
-    "echo placement_group=$(curl -s -H \"X-aws-ec2-metadata-token: $t\" $m/group-name); "
+    "m=http://metadata.google.internal/computeMetadata/v1/instance; "
+    "echo instance_id=$(curl -fsS -H 'Metadata-Flavor: Google' $m/id); "
+    "z=$(curl -fsS -H 'Metadata-Flavor: Google' $m/zone); "
+    "echo zone=${z##*/}; "
     "echo now=$(python3 -c 'import time; print(f\"{time.time():.3f}\")')"
 )
 # Provisioning writes the wrk2 commit and the h2load version to loader.json.
@@ -84,12 +80,6 @@ def plan_run(rig: Rig, suite: Suite, *, server_vcpus: int, loader_threads: int) 
         "loader_threads": loader_threads,
         "processes": {"rate": server_vcpus, "cap": suite.stages["cap"].processes},
     }
-
-
-def ttl_needed_s(suite: Suite, cells: list[PlannedCell]) -> int:
-    """The seconds that the boxes must stay up for the cells."""
-    per_cell = (suite.stages[cell.stage] for cell in cells)
-    return sum(stage.warmup_s + stage.duration_s + CELL_OVERHEAD_S for stage in per_cell) + TTL_MARGIN_S
 
 
 def utc_now() -> str:
@@ -145,7 +135,7 @@ def parse_facts(text: str) -> dict:
 
 
 def host_facts(boxes: Boxes, rig: Rig) -> dict[str, dict]:
-    """Kernel, instance id, AZ, placement group, and on loaders the tool versions."""
+    """Kernel, instance id, zone, clock, and on loaders the tool versions."""
     jobs = [(rig.server, FACTS_CMD)] + [(loader, f"{FACTS_CMD}; {TOOLS_CMD}") for loader in rig.loaders]
     facts = {}
     for (host, _), out in zip(jobs, boxes.run_many(jobs, timeout=SNAPSHOT_TIMEOUT_S)):
@@ -423,7 +413,6 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
     A cell starts the rapira binary in the "dir" of the record of its build.
     """
     plan = plan_run(rig, suite, server_vcpus=server_vcpus, loader_threads=loader_threads)
-    ensure_ttl(rig.hosts, ttl_needed_s(suite, plan["cells"]))
     run_dir = out_dir / run_id
     (run_dir / "raw").mkdir(parents=True)
     t0 = time.time()
@@ -438,10 +427,10 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
             "server_type": rig.server_type,
             "loader_type": rig.loader_type,
             "loader_count": len(rig.loaders),
-            "az": server_facts.get("az"),
-            "ami": rig.ami_id,
+            "zone": server_facts.get("zone") or rig.zone,
+            "image": rig.image,
             "kernel": server_facts.get("kernel"),
-            "placement_group": server_facts.get("placement_group"),
+            "placement_policy": rig.placement_policy,
             "server_instance_id": server_facts.get("instance_id"),
         },
         rapira=builds["new"],

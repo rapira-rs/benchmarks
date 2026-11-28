@@ -13,12 +13,11 @@ from rig.pgo import run_pgo
 from rig.publish import publish, rebuild_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_grpc
 from rig.report import render
-from rig.rig import Rig, arm_ttl, ensure_ttl, from_terraform, provision, remaining_ttl_s
+from rig.rig import Rig, from_terraform, provision
 
 TF_DIR = Path("terraform")
 SUITES_DIR = Path("suites")
 TARGETS_FILE = SUITES_DIR / "targets.toml"
-SYNC_TTL_S = 1800
 
 
 def load_json(path: str) -> dict:
@@ -122,7 +121,6 @@ def cmd_provision(args: argparse.Namespace) -> int:
     }
     provision(
         from_terraform(TF_DIR),
-        ttl_min=args.ttl,
         server_env=env,
         nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None,
         base_dir=Path(args.base_dir) if args.base_dir else None,
@@ -133,7 +131,6 @@ def cmd_provision(args: argparse.Namespace) -> int:
 
 def cmd_sync(args: argparse.Namespace) -> int:
     rig = from_terraform(TF_DIR)
-    ensure_ttl(rig.hosts, SYNC_TTL_S)
     ssh.stage_tree([rig.server])
     ssh.stage_dir(Path(args.src), rig.server, "core-sync")
     print(ssh.run(rig.server, f"bash {ssh.RIG_DIR}/box/build-local.sh"), end="")
@@ -144,16 +141,6 @@ def cmd_pgo(args: argparse.Namespace) -> int:
     rig, suite, server_vcpus, loader_threads = staged_rig(args.suite)
     run_pgo(rig, suite, ssh, Path(args.out), server_vcpus=server_vcpus, loader_threads=loader_threads)
     print(f"==> {args.out}")
-    return 0
-
-
-def cmd_ttl(args: argparse.Namespace) -> int:
-    rig = from_terraform(TF_DIR)
-    if args.set:
-        arm_ttl(rig.hosts, args.set)
-        print(f"TTL set to {args.set} minutes on {len(rig.hosts)} boxes")
-    for host in rig.hosts:
-        print(f"{host.name} {host.public_ip}: TTL {remaining_ttl_s(host) // 60} min left")
     return 0
 
 
@@ -191,7 +178,6 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("provision", help="provision the server and the loaders")
-    p.add_argument("--ttl", type=int, required=True)
     p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
@@ -209,10 +195,6 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--suite", required=True)
     p.add_argument("--out", default="pgo")
     p.set_defaults(func=cmd_pgo)
-
-    p = sub.add_parser("ttl", help="print or set the TTL of every box")
-    p.add_argument("--set", type=int, metavar="MINUTES")
-    p.set_defaults(func=cmd_ttl)
     return top
 
 

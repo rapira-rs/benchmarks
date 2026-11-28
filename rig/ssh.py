@@ -12,7 +12,7 @@ from pathlib import Path
 USER = "fedora"
 KNOWN_HOSTS = ".ssh-known-hosts"
 RIG_DIR = "bench-rig"
-# Only the runtime directories are staged onto the EC2 boxes.
+# Only the runtime directories are staged onto the rig VMs.
 RIG_PATHS = ("box", "loader", "servers", "apps")
 OPTIONS = (
     "StrictHostKeyChecking=accept-new",
