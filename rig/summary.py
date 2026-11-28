@@ -2,24 +2,47 @@
 
 import statistics
 
-MEASURES = ("capacity", "p99", "rss")
+MEASURES = ("capacity", "p99", "rss", "pss")
 
 # The stage kind of the cells that give each measure.
-MEASURE_STAGE = {"capacity": "cap", "p99": "rate", "rss": "rate"}
+MEASURE_STAGE = {"capacity": "cap", "p99": "rate", "rss": "rate", "pss": "rate"}
+TRANSPORT_ERROR_KEYS = ("connect", "read", "write", "timeout")
+# Capacity cells allow up to 0.1% status errors (for example one cancelled h2load stream at window end).
+CAP_STATUS_ERROR_RATIO = 0.001
 
 
 def measure_value(measure: str, cell: dict) -> float | None:
     """The number of one ok cell for one measure."""
     if measure == "capacity":
-        return cell["achieved_rps"]
+        return cell.get("successful_rps", cell["achieved_rps"])
     if measure == "p99":
         latency = cell["latency_us"]
         return latency["p99"] if latency is not None else None
+    if measure == "pss":
+        return cell.get("pss_kb")
     return cell["rss_kb"]
 
 
+def _has_disqualifying_errors(cell: dict) -> bool:
+    if "died" in cell["flags"]:
+        return True
+    errors = cell.get("errors") or {}
+    if any(errors.get(key, 0) > 0 for key in TRANSPORT_ERROR_KEYS):
+        return True
+    status_err = errors.get("status", 0)
+    if status_err <= 0:
+        return False
+    if cell["stage"] == "rate":
+        return True
+    achieved = cell.get("achieved_rps") or 0
+    successful = cell.get("successful_rps") or 0
+    return achieved <= 0 or (achieved - successful) / achieved > CAP_STATUS_ERROR_RATIO
+
+
 def counts(measure: str, base: dict, new: dict) -> bool:
-    """Require available values and a positive baseline. Only capacity accepts a zero new value."""
+    """Require available values, no disqualifying errors, and a positive baseline. Only capacity accepts a zero new value."""
+    if _has_disqualifying_errors(base) or _has_disqualifying_errors(new):
+        return False
     base_value = measure_value(measure, base)
     new_value = measure_value(measure, new)
     if base_value is None or base_value <= 0 or new_value is None:

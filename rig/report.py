@@ -15,8 +15,8 @@ def mib(kb):
     return f"{kb / 1024:.1f}"
 
 
-# The unit and the value text of each measure. The run file keeps the p99 in us and the RSS in KiB.
-UNITS = {"capacity": ("req/s", num), "p99": ("ms", ms), "rss": ("MiB", mib)}
+# The unit and the value text of each measure. The run file keeps the p99 in us and RSS and PSS in KiB.
+UNITS = {"capacity": ("req/s", num), "p99": ("ms", ms), "rss": ("MiB", mib), "pss": ("MiB", mib)}
 
 
 def pct(value):

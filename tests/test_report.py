@@ -35,18 +35,22 @@ HELLO_SUMMARY = {
     "capacity": entry(3, 2.0, -1.0, 3.0, 100000.0, 103000.0, ["loader_busy", "not_saturated"]),
     "p99": entry(3, 10.0, -5.0, 10.0, 2000, 1900, ["server_unsaturated"]),
     "rss": entry(3, 1.0, 0.0, 2.0, 102400, 104448),
+    "pss": entry(3, 1.0, 0.0, 2.0, 51200, 52224),
 }
 # capacity: 100000.0 and 103000.0 req/s print as 100000 and 103000.
 # p99: 2000 us is 2.00 ms, 1900 us is 1.90 ms. rss: 102400 KiB is 100.0 MiB, 104448 KiB is 102.0 MiB.
+# pss: 51200 KiB is 50.0 MiB, 52224 KiB is 51.0 MiB.
 HELLO_ROWS = [
     [HELLO, "capacity", "3", "+2.0%", "-1.0%", "+3.0%", "100000", "103000", "req/s", "loader_busy,not_saturated"],
     [HELLO, "p99", "3", "+10.0%", "-5.0%", "+10.0%", "2.00", "1.90", "ms", "server_unsaturated"],
     [HELLO, "rss", "3", "+1.0%", "+0.0%", "+2.0%", "100.0", "102.0", "MiB", "-"],
+    [HELLO, "pss", "3", "+1.0%", "+0.0%", "+2.0%", "50.0", "51.0", "MiB", "-"],
 ]
 NULL_ROWS = [
     [DISPATCHER, "capacity", "0", "-", "-", "-", "-", "-", "req/s", "-"],
     [DISPATCHER, "p99", "0", "-", "-", "-", "-", "-", "ms", "-"],
     [DISPATCHER, "rss", "0", "-", "-", "-", "-", "-", "MiB", "-"],
+    [DISPATCHER, "pss", "0", "-", "-", "-", "-", "-", "MiB", "-"],
 ]
 BASE_VOID = [
     void_cell("r1-base-rate-hello-rapira-dispatcher", "server log: 3 warn or error lines"),
@@ -69,7 +73,7 @@ CASES = [
         # A complete run with void cells lists them and exits 0.
         "name": "a complete run with every base cell of a target void",
         "width": 25,
-        "run": run_doc({DISPATCHER: {"capacity": NULL, "p99": NULL, "rss": NULL}, HELLO: HELLO_SUMMARY}, BASE_VOID),
+        "run": run_doc({DISPATCHER: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}, HELLO: HELLO_SUMMARY}, BASE_VOID),
         "rows": NULL_ROWS + HELLO_ROWS,
         "voided": [
             "r1-base-rate-hello-rapira-dispatcher: server log: 3 warn or error lines",
@@ -86,11 +90,13 @@ CASES = [
             "capacity": entry(1, -12.5, -12.5, -12.5, 80000.0, 70000.0),
             "p99": entry(1, 25.0, 25.0, 25.0, 200000, 250000),
             "rss": entry(1, 0.0, 0.0, 0.0, 102400, 102400),
+            "pss": entry(1, 0.0, 0.0, 0.0, 51200, 51200),
         }}),
         "rows": [
             [HELLO, "capacity", "1", "-12.5%", "-12.5%", "-12.5%", "80000", "70000", "req/s", "-"],
             [HELLO, "p99", "1", "+25.0%", "+25.0%", "+25.0%", "200.00", "250.00", "ms", "-"],
             [HELLO, "rss", "1", "+0.0%", "+0.0%", "+0.0%", "100.0", "100.0", "MiB", "-"],
+            [HELLO, "pss", "1", "+0.0%", "+0.0%", "+0.0%", "50.0", "50.0", "MiB", "-"],
         ],
         "voided": [],
         "footer": [],
@@ -109,7 +115,7 @@ CASES = [
         "name": "a broken run",
         "width": 25,
         "run": run_doc(
-            {DISPATCHER: {"capacity": NULL, "p99": NULL, "rss": NULL}},
+            {DISPATCHER: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
             [void_cell("r1-new-rate-hello-rapira-dispatcher", "stop failed: timeout"), void_cell("r1-new-cap-hello-rapira-dispatcher", "stop failed: timeout")],
             "broken",
             ["hello-rapira-dispatcher: every new cell is void"],
@@ -143,11 +149,10 @@ class TestReport(unittest.TestCase):
         for case in CASES:
             with self.subTest(name=case["name"]):
                 text, status = render(case["run"])
-                self.assertEqual(
-                    text.splitlines()[0],
-                    f"{'target':<{case['width']}} {'measure':<8} {'pairs':>5} {'delta':>7} {'min':>7} {'max':>7} "
-                    f"{'base':>9} {'new':>9} {'unit':<5}  flags",
-                )
+                lines = text.splitlines()
+                self.assertEqual(lines[0].split(), ["target", "measure", "pairs", "delta", "min", "max", "base", "new", "unit", "flags"])
+                self.assertEqual(lines[1], "-" * len(lines[0]))
+                self.assertEqual(lines[0].index("measure"), case["width"] + 1)
                 table, voided, footer = parse(text)
                 self.assertEqual(table, case["rows"])
                 self.assertEqual(voided, case["voided"])

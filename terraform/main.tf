@@ -5,12 +5,13 @@ provider "aws" {
   # can find the rig without terraform state.
   default_tags {
     tags = {
-      Project = "rapira-bench"
+      Project = var.rig_name
     }
   }
 }
 
 data "aws_ami" "fedora" {
+  count       = var.ami_id == null ? 1 : 0
   most_recent = true
   owners      = ["125523088429"] # Fedora infra account
 
@@ -41,7 +42,7 @@ data "aws_subnet" "az" {
 }
 
 locals {
-  ami_id = coalesce(var.ami_id, data.aws_ami.fedora.id)
+  ami_id = var.ami_id != null ? var.ami_id : data.aws_ami.fedora[0].id
   # The user data is one fixed file: a change of user_data stops and starts the
   # instances, and the bootstrap runs only at the first boot of an instance.
   # The provision scripts set the TTL over ssh.
@@ -53,7 +54,7 @@ resource "tls_private_key" "rig" {
 }
 
 resource "aws_key_pair" "rig" {
-  key_name = "rapira-bench"
+  key_name = var.rig_name
   # trimspace: the tls provider appends a newline that EC2 rejects as invalid format.
   public_key = trimspace(tls_private_key.rig.public_key_openssh)
 }
@@ -68,12 +69,12 @@ resource "local_sensitive_file" "key" {
 }
 
 resource "aws_placement_group" "rig" {
-  name     = "rapira-bench"
+  name     = var.rig_name
   strategy = "cluster"
 }
 
 resource "aws_security_group" "rig" {
-  name        = "rapira-bench"
+  name        = var.rig_name
   description = "rapira bench rig: ssh from the operator, bench traffic SG-internal"
   vpc_id      = data.aws_vpc.default.id
 
@@ -123,7 +124,7 @@ resource "aws_instance" "server" {
   }
 
   tags = {
-    Name = "rapira-bench-server"
+    Name = "${var.rig_name}-server"
     Role = "server"
   }
 
@@ -162,7 +163,7 @@ resource "aws_instance" "loader" {
   }
 
   tags = {
-    Name = "rapira-bench-loader-${count.index + 1}"
+    Name = "${var.rig_name}-loader-${count.index + 1}"
     Role = "loader"
   }
 

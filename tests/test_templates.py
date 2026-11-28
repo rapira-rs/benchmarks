@@ -1,11 +1,17 @@
-"""Tests of the rapira config templates, the shared php.ini, and the expected body files."""
+"""Tests of the rapira config templates, php.ini, target registry paths, and expected body files."""
 
+import subprocess
+import tempfile
 import tomllib
 import unittest
 from pathlib import Path
 
+from apps.grpc import fixtures as grpc_fixtures
+from rig.registry import load_targets
+
 REPO = Path(__file__).resolve().parents[1]
 RIG = "/home/fedora/bench-rig"
+LIB = REPO / "box/lib.sh"
 
 TOML_CASES = [
     {
@@ -73,30 +79,74 @@ BODY_CASES = [
         "name": "grpc request frame",
         "path": "apps/grpc/echo.grpc",
         # The length-prefixed frame of an EchoRequest with the 64 character text of apps/grpc/fixtures.py: 71 bytes.
-        "expected": b"\x00\x00\x00\x00\x42\x0a\x40" + b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ01",
+        "expected": grpc_fixtures.frame(0x00, grpc_fixtures.message(grpc_fixtures.TEXT)),
+    },
+    {
+        "name": "grpc response frame",
+        "path": "apps/grpc/expect.grpc",
+        # The length-prefixed frame of an EchoResponse with the 84 character reply of apps/grpc/fixtures.py: 91 bytes.
+        "expected": grpc_fixtures.frame(0x00, grpc_fixtures.message(grpc_fixtures.REPLY)),
     },
 ]
 
 
-def render(path, values):
-    text = (REPO / path).read_text()
-    for name, value in values.items():
-        text = text.replace("@@" + name + "@@", value)
-    return text
+def render_with_box(template: Path, output: Path, values: dict[str, str]) -> subprocess.CompletedProcess:
+    pairs = [f"{name}={value}" for name, value in values.items()]
+    return subprocess.run(
+        ["bash", "-c", '. "$1"; shift; render "$@"', "_", str(LIB), str(template), str(output), *pairs],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
 
 class TemplateTests(unittest.TestCase):
     def test_toml_templates(self):
         for case in TOML_CASES:
-            with self.subTest(name=case["name"]):
-                text = render(case["path"], case["values"])
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "out.toml"
+                proc = render_with_box(REPO / case["path"], output, case["values"])
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                text = output.read_text()
                 self.assertNotIn("@@", text)
                 self.assertEqual(case["expected"], tomllib.loads(text))
+
+    def test_unreplaced_placeholder_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out.toml"
+            proc = render_with_box(REPO / "servers/rapira/http.toml.tpl", output, {"LISTEN": ":8080"})
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("placeholder without a value", proc.stderr)
+            self.assertFalse(output.exists())
 
     def test_expected_bodies(self):
         for case in BODY_CASES:
             with self.subTest(name=case["name"]):
                 self.assertEqual(case["expected"], (REPO / case["path"]).read_bytes())
+
+    def test_php_ini_settings(self):
+        lines = [
+            line.strip()
+            for line in (REPO / "servers/php.ini").read_text().splitlines()
+            if line.strip() and not line.strip().startswith(";")
+        ]
+        settings = dict(line.split("=", 1) for line in lines)
+        self.assertEqual(settings["opcache.enable"], "1")
+        self.assertEqual(settings["opcache.enable_cli"], "1")
+        self.assertEqual(settings["opcache.validate_timestamps"], "0")
+        self.assertEqual(settings["opcache.memory_consumption"], "256")
+        self.assertEqual(settings["display_errors"], "0")
+        self.assertEqual(settings["log_errors"], "1")
+
+    def test_target_paths_exist(self):
+        for target in load_targets(REPO / "suites/targets.toml").values():
+            with self.subTest(target=target.name):
+                self.assertTrue((REPO / target.expect).is_file(), target.expect)
+                if target.body:
+                    self.assertTrue((REPO / target.body).is_file(), target.body)
+                for arg in target.start[1:]:
+                    rel = arg.removeprefix("@RIG@/")
+                    self.assertTrue((REPO / rel).is_file(), rel)
 
 
 if __name__ == "__main__":

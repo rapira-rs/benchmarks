@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Shared helpers of the box scripts. The scripts source this file.
 
-BENCH=/opt/bench
-RIG=$HOME/bench-rig
+BENCH=${BENCH:-/opt/bench}
+RIG=${RIG:-$HOME/bench-rig}
+HELPER=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper.py
 # The one place of the target port on the boxes.
 PORT=8080
-# Every PHP process loads the shared php.ini. The gRPC entry loads the protobuf runtime from GRPC_VENDOR.
+# Every PHP process loads only the shared php.ini (PHP_INI_SCAN_DIR="" disables /etc/php.d overrides).
+# The gRPC entry loads the protobuf runtime from GRPC_VENDOR.
 export PHPRC=$BENCH/php.ini
+export PHP_INI_SCAN_DIR=""
 export GRPC_VENDOR=$BENCH/apps/grpc/vendor
 
 die() {
@@ -34,20 +37,45 @@ rig_path() {
 # render TEMPLATE OUTPUT NAME=VALUE... writes TEMPLATE to OUTPUT with each @@NAME@@ replaced by
 # VALUE. It fails when a placeholder stays in the output.
 render() {
-  python3 - "$@" <<'PY'
-import sys
+  python3 "$HELPER" render "$@"
+}
 
-template, output = sys.argv[1], sys.argv[2]
-with open(template) as source:
-    text = source.read()
-for pair in sys.argv[3:]:
-    name, value = pair.split("=", 1)
-    text = text.replace("@@" + name + "@@", value)
-if "@@" in text:
-    sys.exit(f"ERROR: {template} has a placeholder without a value")
-with open(output, "w") as target:
-    target.write(text)
-PY
+# The loaders start each stage at a shared wall-clock time, so every box needs a synchronized clock.
+check_clock() {
+  sudo systemctl enable --now chronyd
+  if ! chronyc waitsync 60 0.01 0 1 >/dev/null; then
+    echo "ERROR: chrony is not synchronized after 60 s" >&2
+    chronyc tracking >&2
+    exit 1
+  fi
+  if ! chronyc tracking | grep -q '^Leap status *: Normal$'; then
+    echo "ERROR: the chrony leap status is not Normal" >&2
+    chronyc tracking >&2
+    exit 1
+  fi
+}
+
+# rapira_rustflags prints RUSTFLAGS for a server build. FRAME_POINTERS=1 adds frame pointers for perf.
+# rapira uses the io-uring feature of Tokio: https://docs.rs/tokio/latest/tokio/#unstable-features
+rapira_rustflags() {
+  local flags="--cfg tokio_unstable"
+  if [ "${FRAME_POINTERS:-0}" = 1 ]; then
+    flags="$flags -C force-frame-pointers=yes"
+  fi
+  printf '%s\n' "$flags"
+}
+
+# build_rapira SRC DEST RUSTFLAGS builds rapira from SRC into DEST/bin/rapira.
+build_rapira() {
+  local src=$1 dest=$2 rustflags=$3
+  (cd "$src" && env \
+    RUSTFLAGS="$rustflags" \
+    CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+    PHP_CONFIG=/usr/bin/php-config \
+    CARGO_TARGET_DIR="$HOME/core-target" \
+    cargo build --release --locked --bin rapira)
+  install -d "$dest/bin"
+  install -m 0755 "$HOME/core-target/release/rapira" "$dest/bin/rapira"
 }
 
 port_busy() {
@@ -93,6 +121,15 @@ rss_kb() {
   for pid in $(pids_of "$1"); do
     cat "/proc/$pid/status" 2>/dev/null || true
   done | awk '/^VmRSS:/ { kb += $2 } END { print kb + 0 }'
+}
+
+# pss_kb TAG prints the sum of the proportional set size in KiB of the processes of TAG.
+# https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories
+pss_kb() {
+  local pid
+  for pid in $(pids_of "$1"); do
+    cat "/proc/$pid/smaps_rollup" 2>/dev/null || true
+  done | awk '/^Pss:/ { kb += $2 } END { print kb + 0 }'
 }
 
 # fail TAG MESSAGE prints the last log lines of TAG and then the error, kills the processes of TAG,
@@ -157,7 +194,7 @@ wait_grpc_answer() {
   local tag=$1
   local deadline=$((SECONDS + 30))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    "$RIG/box/probe.sh" "http://127.0.0.1:$PORT/bench.v1.EchoService/Echo" apps/grpc/expect.grpc grpc POST apps/grpc/echo.grpc >/dev/null 2>&1 && return 0
+    "$RIG/box/probe.sh" "http://127.0.0.1:$PORT/bench.v1.EchoService/Echo" apps/grpc/expect.grpc grpc apps/grpc/echo.grpc >/dev/null 2>&1 && return 0
     sleep 0.5
   done
   fail "$tag" "no gRPC answer on :$PORT"

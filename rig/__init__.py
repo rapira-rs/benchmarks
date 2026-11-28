@@ -1,1 +1,1 @@
-VERSION = "2"
+"""Benchmark rig driver package."""

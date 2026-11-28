@@ -12,6 +12,8 @@ from pathlib import Path
 USER = "fedora"
 KNOWN_HOSTS = ".ssh-known-hosts"
 RIG_DIR = "bench-rig"
+# Only the runtime directories are staged onto the EC2 boxes.
+RIG_PATHS = ("box", "loader", "servers", "apps")
 OPTIONS = (
     "StrictHostKeyChecking=accept-new",
     f"UserKnownHostsFile={KNOWN_HOSTS}",
@@ -64,7 +66,7 @@ def run(host: Host, cmd: str, *, timeout: float | None = None, stdin: bytes | No
     # Without input the remote command reads /dev/null, so parallel calls do not read the terminal.
     feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     try:
-        proc = subprocess.run(ssh_argv(host, cmd), capture_output=True, timeout=timeout, **feed)
+        proc = subprocess.run(ssh_argv(host, cmd), capture_output=True, timeout=timeout, check=False, **feed)
     except subprocess.TimeoutExpired as exc:
         raise SshError(f"{host.name}: timeout after {timeout} s: {cmd}") from exc
     out = proc.stdout.decode(errors="replace")
@@ -100,21 +102,22 @@ def wait_ssh(host: Host, *, tries: int = 60, delay_s: float = 5) -> None:
     run(host, "true", timeout=30)
 
 
-def tree_files(root: Path) -> list[str]:
+def tree_files(root: Path, paths: tuple[str, ...] = ()) -> list[str]:
     """Tracked and untracked files of the git tree at root, without ignored and deleted files."""
+    path_args = ("--", *paths) if paths else ()
 
     def git(*args: str) -> set[str]:
-        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", *args], capture_output=True, check=True)
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", *args, *path_args], capture_output=True, check=True)
         return {name for name in out.stdout.decode().split("\0") if name}
 
     return sorted(git("-co", "--exclude-standard") - git("-d"))
 
 
-def tree_tar(root: Path) -> bytes:
+def tree_tar(root: Path, paths: tuple[str, ...] = ()) -> bytes:
     """A gzip tar of the tree_files of root, with their mode bits."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name in tree_files(root):
+        for name in tree_files(root, paths):
             tar.add(root / name, arcname=name, recursive=False)
     return buf.getvalue()
 
@@ -130,10 +133,12 @@ def stage_dir(root: Path, host: Host, dest: str) -> None:
 
 
 def stage_tree(hosts: list[Host]) -> None:
-    """Copy this repository tree to ~/bench-rig on each host."""
-    data = tree_tar(Path("."))
-    for host in hosts:
-        _unpack(host, data, RIG_DIR)
+    """Copy the runtime directories of this repository to ~/bench-rig on each host in parallel."""
+    if not hosts:
+        return
+    data = tree_tar(Path("."), RIG_PATHS)
+    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+        list(pool.map(lambda host: _unpack(host, data, RIG_DIR), hosts))
 
 
 def copy_to(host: Host, local: Path, remote: str) -> None:
@@ -146,6 +151,6 @@ def copy_to(host: Host, local: Path, remote: str) -> None:
 def copy_from(host: Host, remote: str, local: Path) -> None:
     """Copy one remote file to local with scp."""
     local.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["scp", "-q", *_options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True)
+    proc = subprocess.run(["scp", "-q", *_options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True, check=False)
     if proc.returncode != 0:
         raise SshError(f"{host.name}: scp {remote} failed\n{_tail(proc.stderr.decode(errors='replace'))}")

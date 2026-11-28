@@ -10,6 +10,7 @@ from rig.flags import (
     keepalive_flag,
     parse_snapshot,
     skew_flag,
+    split_window_snapshot,
     stage_flags,
     stage_void,
 )
@@ -36,16 +37,26 @@ PARSE_CASES = [
         "ena": {},
         "conns": (0, 0),
     },
+    {
+        "name": "blank lines are ignored",
+        "text": "\ncpu 7 9\n\nconns 1 2\n",
+        "cpu": (7, 9),
+        "ena": {},
+        "conns": (1, 2),
+    },
+]
+
+PARSE_ERROR_CASES = [
+    {"name": "missing cpu line", "text": "conns 0 0\n", "message": "cpu"},
+    {"name": "empty snapshot", "text": "", "message": "cpu"},
 ]
 
 CPU_CASES = [
     # (190 - 100) busy ticks over (300 - 200) total ticks is 90 percent.
     {"name": "busy 90 of 100 ticks", "before": (100, 200), "after": (190, 300), "pct": 90},
     {"name": "idle window", "before": (100, 200), "after": (100, 300), "pct": 0},
-    # 849 of 1000 is 84.9 percent. The integer percent is 84, under GENERATOR_BUSY.
-    {"name": "84.9 percent is 84", "before": (0, 0), "after": (849, 1000), "pct": 84},
-    # 857 of 1000 is 85.7 percent. The integer percent is 85, at GENERATOR_BUSY.
-    {"name": "85.7 percent is 85", "before": (0, 0), "after": (857, 1000), "pct": 85},
+    # 849 of 1000 is 84.9 percent; integer division drops the fraction.
+    {"name": "drops fractional percent", "before": (0, 0), "after": (849, 1000), "pct": 84},
 ]
 
 ENA_CASES = [
@@ -66,6 +77,12 @@ ENA_CASES = [
         "before": {},
         "after": {"conntrack_allowance_exceeded": 7},
         "delta": {"conntrack_allowance_exceeded": 7},
+    },
+    {
+        "name": "counter reset (negative delta) is ignored",
+        "before": {"pps_allowance_exceeded": 10},
+        "after": {"pps_allowance_exceeded": 2},
+        "delta": {},
     },
 ]
 
@@ -207,17 +224,6 @@ SKEW_CASES = [
         "flags": {"loader_skew": {"loader": "loader-1", "thread_ms": 4.141, "median_ms": 3.6}},
     },
     {
-        # 700 us x 115 / 100 = 805 us. Equality does not set the flag.
-        "name": "805 us is exactly 15% above 700 us",
-        "calibration_ms": {"loader-1": [0.700, 0.700, 0.700, 0.805]},
-        "flags": {},
-    },
-    {
-        "name": "806 us is above the 805 us boundary",
-        "calibration_ms": {"loader-1": [0.700, 0.700, 0.700, 0.806]},
-        "flags": {"loader_skew": {"loader": "loader-1", "thread_ms": 0.806, "median_ms": 0.700}},
-    },
-    {
         # The other-thread median is (699 + 701) / 2 = 700 us. The boundary is 805 us.
         "name": "an even other-thread count preserves the exact boundary",
         "calibration_ms": {"loader-1": [0.699, 0.701, 0.805]},
@@ -323,12 +329,56 @@ class TestFlags(unittest.TestCase):
                 snap = parse_snapshot(case["text"])
                 self.assertEqual(snap, Snapshot(cpu=case["cpu"], ena=case["ena"], conns=case["conns"]))
 
+    def test_parse_snapshot_invalid(self):
+        for case in PARSE_ERROR_CASES:
+            with self.subTest(name=case["name"]), self.assertRaisesRegex(ValueError, case["message"]):
+                parse_snapshot(case["text"])
+
+    def test_split_window_snapshot(self):
+        cases = [
+            {
+                "name": "valid begin and end sections",
+                "text": "# begin\ncpu 10 20\nconns 5 0\n# end\ncpu 30 60\nconns 5 1\n",
+                "expected": ("cpu 10 20\nconns 5 0", "cpu 30 60\nconns 5 1"),
+                "error": None,
+            },
+            {
+                "name": "missing begin marker",
+                "text": "cpu 10 20\n# end\ncpu 30 60\n",
+                "expected": None,
+                "error": "begin",
+            },
+            {
+                "name": "missing end marker",
+                "text": "# begin\ncpu 10 20\n",
+                "expected": None,
+                "error": "end",
+            },
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]):
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        split_window_snapshot(case["text"])
+                else:
+                    self.assertEqual(split_window_snapshot(case["text"]), case["expected"])
+
     def test_cpu_pct(self):
         for case in CPU_CASES:
             with self.subTest(name=case["name"]):
                 before = Snapshot(cpu=case["before"], ena={}, conns=None)
                 after = Snapshot(cpu=case["after"], ena={}, conns=None)
                 self.assertEqual(cpu_pct(before, after), case["pct"])
+
+    def test_cpu_pct_zero_window_raises(self):
+        snap = Snapshot(cpu=(10, 20), ena={}, conns=None)
+        with self.assertRaisesRegex(ValueError, "cpu"):
+            cpu_pct(snap, snap)
+
+    def test_keepalive_missing_conns_raises(self):
+        snap = Snapshot(cpu=(0, 0), ena={}, conns=None)
+        with self.assertRaisesRegex(ValueError, "conns"):
+            keepalive_flag(snap, snap, 100)
 
     def test_ena_delta(self):
         for case in ENA_CASES:

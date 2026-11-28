@@ -38,3 +38,7 @@ output "key_file" {
 output "placement_group" {
   value = aws_placement_group.rig.name
 }
+
+output "rig_name" {
+  value = var.rig_name
+}

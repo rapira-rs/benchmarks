@@ -45,14 +45,53 @@ function runLink(run) {
   return run.rapira.pr ? run.rapira.pr.url : COMMITS + run.rapira.sha;
 }
 
-// Runs arrive oldest first. The baseline build is the new build of the first run. A point is the summary record of one
-// target and one measure in one run, with change_pct, its change from the baseline build:
-// - A run with the baseline build as its base build gives its paired delta, measured on the same instances.
+// Detect rotated baseline epochs strictly after the last run that uses the origin baseline.
+// Any run of at least 2 consecutive runs sharing a new base SHA forms a paired epoch without chaining deltas.
+function findEpochs(runs, origin) {
+  if (!runs.length) {
+    return { epochs: [], pairedIndex: new Set() };
+  }
+  let lastOrigin = 0;
+  for (let i = 0; i < runs.length; i++) {
+    if (runs[i].base.sha === origin) {
+      lastOrigin = i;
+    }
+  }
+  const epochs = [];
+  const pairedIndex = new Set();
+  for (let i = 0; i <= lastOrigin; i++) {
+    if (runs[i].base.sha === origin) {
+      pairedIndex.add(i);
+    }
+  }
+  let i = lastOrigin + 1;
+  while (i < runs.length) {
+    const sha = runs[i].base.sha;
+    let j = i + 1;
+    while (j < runs.length && runs[j].base.sha === sha) {
+      j++;
+    }
+    if (sha !== origin && j - i >= 2) {
+      epochs.push({ index: i, baseline: sha });
+      for (let k = i; k < j; k++) {
+        pairedIndex.add(k);
+      }
+    }
+    i = j;
+  }
+  return { epochs, pairedIndex };
+}
+
+// Runs arrive oldest first. The origin baseline is the new build of the first run. A point is the summary record of one
+// target and one measure in one run, with change_pct, its change from the active epoch baseline:
+// - A paired run (whose base matches the origin baseline or a later rotated baseline epoch) gives its same-rig delta_pct.
 // - Another run gives 100 x (new / new of the start - 1) between two rigs. The start is the first run with a new median
 //   above zero for the target and the measure, and its own change is 0%.
 // A run without the target, or a measure with 0 pairs, gives null.
 function targetSeries(runs) {
-  const baseline = runs[0]?.rapira.sha ?? "";
+  const origin = runs[0]?.rapira.sha ?? "";
+  const { epochs, pairedIndex } = findEpochs(runs, origin);
+  const baseline = epochs.length ? epochs[epochs.length - 1].baseline : origin;
   const names = Array.from(new Set(runs.flatMap((run) => Object.keys(run.summary)))).sort();
   const targets = {};
   names.forEach((name) => {
@@ -64,7 +103,7 @@ function targetSeries(runs) {
         if (!point?.pairs) {
           return null;
         }
-        if (runs[i].base.sha === baseline) {
+        if (pairedIndex.has(i)) {
           return { ...point, change_pct: point.delta_pct, paired: true };
         }
         return start < 0 ? null : {
@@ -86,6 +125,8 @@ function targetSeries(runs) {
     links: runs.map(runLink),
     titles: runs.map((run) => (run.rapira.pr ? run.rapira.pr.title : "")),
     baseline,
+    origin,
+    epochs,
     bases: runs.map((run) => run.base.sha.slice(0, 7)),
     rounds: runs.map((run) => run.suite.rounds),
     targets,
@@ -108,9 +149,10 @@ function tone(point, target, measure, rounds) {
   return up === MEASURES.find((m) => m.key === measure).higherIsBetter ? "better" : "worse";
 }
 
-// A percent value with its sign, for example +4.0%.
+// A percent value with its sign, for example +4.0%. Values rounding to zero print as 0.0%.
 function percent(value) {
-  return (value > 0 ? "+" : "") + value.toFixed(1) + "%";
+  const rounded = Math.abs(value) < 0.05 ? 0 : value;
+  return (rounded > 0 ? "+" : "") + rounded.toFixed(1) + "%";
 }
 
 // The hover lines of point i of one target and measure. The point is not null.
@@ -157,10 +199,10 @@ async function fetchJson(path) {
   return response.json();
 }
 
-// A thin frame around the plot area, a line at zero, and a dashed vertical line at the point under the pointer.
+// A thin frame around the plot area, a zero line, baseline-epoch boundaries, and a dashed pointer crosshair.
 const plotMarks = {
   id: "plotMarks",
-  beforeDatasetsDraw(chart) {
+  beforeDatasetsDraw(chart, _args, pluginOptions) {
     const { ctx, chartArea: area } = chart;
     ctx.save();
     ctx.lineWidth = 1;
@@ -172,6 +214,22 @@ const plotMarks = {
     ctx.moveTo(area.left, zero);
     ctx.lineTo(area.right, zero);
     ctx.stroke();
+    const epochs = pluginOptions?.epochs || [];
+    if (epochs.length) {
+      ctx.strokeStyle = ZERO;
+      ctx.fillStyle = ZERO;
+      ctx.font = "10px " + SANS;
+      ctx.setLineDash([4, 4]);
+      epochs.forEach((epoch) => {
+        const x = Math.round(chart.scales.x.getPixelForValue(epoch.index)) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, area.top);
+        ctx.lineTo(x, area.bottom);
+        ctx.stroke();
+        ctx.fillText("base " + epoch.baseline.slice(0, 7), x + 4, area.top + 12);
+      });
+      ctx.setLineDash([]);
+    }
     const active = chart.getActiveElements();
     if (active.length) {
       const x = Math.round(active[0].element.x) + 0.5;
@@ -189,6 +247,7 @@ const plotMarks = {
 // One chart of one measure of one target over the runs.
 function drawChart(parent, series, name, measure) {
   const points = series.targets[name][measure.key];
+  const touchOnly = matchMedia("(hover: none)").matches;
   const colors = points.map((point, i) => TONE_COLORS[tone(point, name, measure.key, series.rounds[i])]);
   const box = el("div");
   const title = el("h2", name + " · " + measure.name);
@@ -216,6 +275,10 @@ function drawChart(parent, series, name, measure) {
           pointRadius: 3,
           pointBackgroundColor: colors,
           pointBorderColor: colors,
+          segment: {
+            borderColor: (ctx) =>
+              series.epochs.some((e) => ctx.p0DataIndex < e.index && ctx.p1DataIndex >= e.index) ? "transparent" : LINE,
+          },
         },
       ],
     },
@@ -223,6 +286,8 @@ function drawChart(parent, series, name, measure) {
       animation: false,
       responsive: true,
       maintainAspectRatio: false,
+      // Touch screens have no pointer hover; omit mouseout so synthetic mouse events after a tap do not hide the tooltip.
+      events: touchOnly ? ["click", "touchstart", "touchmove"] : ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
       interaction: { mode: "index", intersect: false },
       onHover: (event, elements, chart) => {
         const i = chart.scales.x.getValueForPixel(event.x);
@@ -230,7 +295,7 @@ function drawChart(parent, series, name, measure) {
       },
       // A touch screen has no hover. There, a tap in the plot shows the tooltip, and only a tap on a point opens the run.
       onClick: (event, elements, chart) => {
-        const i = matchMedia("(hover: none)").matches
+        const i = touchOnly
           ? chart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index
           : chart.scales.x.getValueForPixel(event.x);
         if (i !== undefined) {
@@ -251,6 +316,7 @@ function drawChart(parent, series, name, measure) {
       },
       plugins: {
         legend: { display: false },
+        plotMarks: { epochs: series.epochs },
         tooltip: {
           enabled: false,
           // Shows the text right of the point and below it, or left of the point when the text does not fit on the right.
@@ -289,15 +355,33 @@ function showError(error) {
   node.hidden = false;
 }
 
+async function loadRuns() {
+  const response = await fetch("data/board.json", { cache: "no-cache" });
+  if (response.ok) {
+    return visibleRuns((await response.json()).runs);
+  }
+  if (response.status !== 404) {
+    throw new Error("data/board.json: HTTP " + response.status);
+  }
+  const entries = visibleRuns((await fetchJson("data/index.json")).runs);
+  return Promise.all(entries.map((entry) => fetchJson("data/" + entry.id + ".json")));
+}
+
 async function main() {
   Chart.defaults.color = INK;
   Chart.defaults.font.family = SANS;
-  const entries = visibleRuns((await fetchJson("data/index.json")).runs);
-  const series = targetSeries(await Promise.all(entries.map((entry) => fetchJson("data/" + entry.id + ".json"))));
+  const series = targetSeries(await loadRuns());
   if (series.baseline) {
     const link = el("a", series.baseline.slice(0, 7));
     link.href = COMMITS + series.baseline;
-    document.getElementById("baseline").replaceChildren("Baseline build: ", link, ".");
+    const parts = ["Baseline build: ", link];
+    if (series.origin && series.origin !== series.baseline) {
+      const originLink = el("a", series.origin.slice(0, 7));
+      originLink.href = COMMITS + series.origin;
+      parts.push(" (earlier: ", originLink, ")");
+    }
+    parts.push(".");
+    document.getElementById("baseline").replaceChildren(...parts);
   }
   const root = document.getElementById("charts");
   Object.keys(series.targets).forEach((name) => {
@@ -306,7 +390,7 @@ async function main() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { visibleRuns, runLabel, runLink, targetSeries, tone, tooltipLines };
+  module.exports = { visibleRuns, runLabel, runLink, targetSeries, tone, tooltipLines, percent };
 } else {
   document.addEventListener("DOMContentLoaded", () => main().catch(showError));
 }

@@ -4,6 +4,7 @@ SHELL := /bin/bash
 .NOTPARALLEL:
 
 REGION ?= eu-central-1
+RIG_NAME ?= rapira-bench
 SERVER_TYPE ?= c7a.2xlarge
 LOADER_TYPE ?= c7a.xlarge
 LOADER_COUNT ?= 2
@@ -14,6 +15,7 @@ NIGHTLY ?=
 NIGHTLY_DIR ?=
 # sha7 of the base build on the binaries release of this repository.
 BASE ?=
+BASE_DIR ?=
 SUITE ?= ci
 ROUNDS ?=
 AMI ?=
@@ -37,7 +39,7 @@ preflight:
 # The chosen knobs persist in rig.auto.tfvars so every later terraform
 # operation (provision, status, down) sees the applied values.
 up: preflight
-	@python3 -m rig needs --suite $(SUITE) >/dev/null
+	@python3 -m rig check --suite $(SUITE) --loaders $(LOADER_COUNT)
 	@test -n "$(NIGHTLY)$(REF)" || { echo "ERROR: set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>"; exit 1; }
 	@test -n "$(BASE)" || { echo "ERROR: set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>"; exit 1; }
 	@quota=$$($(AWSC) service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value --output text 2>/dev/null); \
@@ -50,6 +52,7 @@ up: preflight
 	@ip=$$(curl -fs https://checkip.amazonaws.com) || \
 	  { echo "ERROR: could not determine the operator IP"; exit 1; }; \
 	{ echo "region = \"$(REGION)\""; \
+	  echo "rig_name = \"$(RIG_NAME)\""; \
 	  echo "az = \"$(AZ)\""; \
 	  echo "server_instance_type = \"$(SERVER_TYPE)\""; \
 	  echo "loader_instance_type = \"$(LOADER_TYPE)\""; \
@@ -63,13 +66,12 @@ up: preflight
 	@$(MAKE) --no-print-directory provision
 
 provision:
-	@needs=$$(python3 -m rig needs --suite $(SUITE)) && \
-	python3 -m rig provision --ttl $(TTL) --needs "$$needs" --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --frame-pointers "$(FRAME_POINTERS)"
+	@python3 -m rig provision --ttl $(TTL) --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)"
 
 status: preflight
 	@out=$$($(TF) output 2>/dev/null); \
 	if [ -n "$$out" ]; then echo "$$out"; else echo "(no terraform outputs; rig not applied)"; fi
-	@$(AWSC) ec2 describe-instances --filters Name=tag:Project,Values=rapira-bench \
+	@$(AWSC) ec2 describe-instances --filters Name=tag:Project,Values=$(RIG_NAME) \
 	  Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped \
 	  --query 'Reservations[].Instances[].{id:InstanceId,state:State.Name,type:InstanceType,role:Tags[?Key==`Role`]|[0].Value,ip:PublicIpAddress}' \
 	  --output table
@@ -107,11 +109,12 @@ down: preflight
 # Tag-scoped aws-cli teardown for lost tfstate or after the TTL fired.
 # Recovery order after state loss: make nuke, then make up.
 nuke: preflight
-	@REGION=$(REGION) terraform/nuke.sh
+	@REGION=$(REGION) RIG_NAME=$(RIG_NAME) terraform/nuke.sh
 	@rm -f .ssh-known-hosts .ssh-cm-*
 
 test:
 	python3 -m unittest discover -s tests -t .
+	node --test tests/test_board_data.cjs
 
 # Local only: needs Go and network access to the buf remote plugins.
 grpc_fixtures:

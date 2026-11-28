@@ -23,7 +23,7 @@ BODY_FILE = str(ROOT / "apps" / "grpc" / "echo.grpc")
 REPORTER_RESULT = {
     "requests": 17499989,
     "bytes": 2204998614,
-    "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+    "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
     "latency_us": {"mean": 689.5, "p50": 689, "p90": 1111, "p95": 1175, "p99": 1264, "p999": 1351, "max": 2822},
     "requests_per_sec": 249996.746,
 }
@@ -40,21 +40,18 @@ H2LOAD_ROWS = "1700000000000000\t200\t700\n1700000000000100\t200\t500\n"
 H2LOAD_RESULT = {
     "requests": 2,
     "bytes": 0,
-    "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+    "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
     "latency_us": {"mean": 600.0, "p50": 500, "p90": 700, "p95": 700, "p99": 700, "p999": 700, "max": 700},
     "requests_per_sec": 0.033,
 }
 
-# The fake tool writes its arguments, the request environment, and the soft descriptor limit to
-# FAKE_LOG, writes FAKE_LOG_ROWS to the file after --log-file when that option is present, prints
-# the file FAKE_OUTPUT, and exits with FAKE_EXIT.
+# The fake tool writes its arguments and the soft descriptor limit to FAKE_LOG, writes FAKE_LOG_ROWS
+# to the file after --log-file when that option is present, prints FAKE_OUTPUT, and exits with FAKE_EXIT.
 FAKE_TOOL = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, resource, sys
-    names = ("WRK_METHOD", "WRK_BODY_FILE", "WRK_HEADERS")
     with open(os.environ["FAKE_LOG"], "w") as f:
-        json.dump({"argv": sys.argv[1:], "env": {n: os.environ.get(n) for n in names},
-                   "nofile": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}, f)
+        json.dump({"argv": sys.argv[1:], "nofile": resource.getrlimit(resource.RLIMIT_NOFILE)[0]}, f)
     if "--log-file" in sys.argv:
         with open(sys.argv[sys.argv.index("--log-file") + 1], "w") as f:
             f.write(os.environ.get("FAKE_LOG_ROWS", ""))
@@ -70,7 +67,6 @@ H2LOAD_ARGV = [
     "-t", "8", "-c", "100", "-m", "100", "--rps", "1000", "--warm-up-time", "10", "-D", "60", "-d", BODY_FILE,
     "-H", "content-type: application/grpc", "-H", "te: trailers", "--log-file", "LOG", GRPC_URL,
 ]
-NO_WRK_ENV = {"WRK_METHOD": None, "WRK_BODY_FILE": None, "WRK_HEADERS": None}
 
 # EPOCH in args is replaced with time.time() + epoch_offset. late_ms is the
 # inclusive range the script must report. A future epoch is 0.5 s ahead, which
@@ -83,33 +79,19 @@ LOAD_CASES = [
         "output": TOOL_OUTPUT,
         "lines": HUMAN_LINES,
         "argv": WRK2_ARGV,
-        "env": {"WRK_METHOD": "GET", "WRK_BODY_FILE": "-", "WRK_HEADERS": ""},
         "result": REPORTER_RESULT,
         "late_ms": (0, 0),
     },
     {
-        "name": "wrk2 post with a relative body and two headers, 5 s late",
-        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "POST", "apps/grpc/echo.grpc",
-                 "content-type: application/grpc", "x-note: a:b"],
+        "name": "wrk2 5 s late reports positive late_ms",
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL],
         # The epoch is 5 s in the past, so late_ms is 5000 plus the start-up time of the script.
         "epoch_offset": -5,
         "output": TOOL_OUTPUT,
         "lines": HUMAN_LINES,
         "argv": WRK2_ARGV,
-        "env": {"WRK_METHOD": "POST", "WRK_BODY_FILE": BODY_FILE, "WRK_HEADERS": "content-type: application/grpc\nx-note: a:b"},
         "result": REPORTER_RESULT,
         "late_ms": (5000, 5999),
-    },
-    {
-        "name": "wrk2 keeps an absolute body path",
-        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "POST", "/srv/body.bin"],
-        "epoch_offset": 0.5,
-        "output": TOOL_OUTPUT,
-        "lines": HUMAN_LINES,
-        "argv": WRK2_ARGV,
-        "env": {"WRK_METHOD": "POST", "WRK_BODY_FILE": "/srv/body.bin", "WRK_HEADERS": ""},
-        "result": REPORTER_RESULT,
-        "late_ms": (0, 0),
     },
     {
         "name": "h2load grpc stage with a relative body",
@@ -118,7 +100,16 @@ LOAD_CASES = [
         "output": H2LOAD_OUTPUT,
         "lines": H2LOAD_LINES,
         "argv": H2LOAD_ARGV,
-        "env": NO_WRK_ENV,
+        "result": H2LOAD_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "h2load keeps an absolute body path",
+        "args": ["h2load", "EPOCH", "100000", "8", "100", "100", "10", "60", GRPC_URL, BODY_FILE],
+        "epoch_offset": 0.5,
+        "output": H2LOAD_OUTPUT,
+        "lines": H2LOAD_LINES,
+        "argv": H2LOAD_ARGV,
         "result": H2LOAD_RESULT,
         "late_ms": (0, 0),
     },
@@ -133,6 +124,7 @@ MISSING_RESULT_CASES = [
 USAGE_CASES = [
     {"name": "unknown tool", "args": ["k6", "0", "1", "1", "1", "1", "1", URL]},
     {"name": "wrk2 without a url", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60"]},
+    {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "GET"]},
     {"name": "h2load without a body file", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL]},
     {"name": "h2load with an extra argument", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL, BODY_FILE, "POST"]},
     {"name": "no arguments", "args": []},
@@ -152,14 +144,14 @@ class LoadScriptTest(unittest.TestCase):
             path.chmod(0o755)
         self.log = tmp / "fake.json"
         self.output = tmp / "output.txt"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("WRK_")}
+        env = dict(os.environ)
         env.update(PATH=f"{bin_dir}:{env['PATH']}", FAKE_LOG=str(self.log), FAKE_OUTPUT=str(self.output), FAKE_LOG_ROWS=H2LOAD_ROWS)
         self.env = env
 
     def load(self, args, output, exit_code):
         self.output.write_text(output)
         env = dict(self.env, FAKE_EXIT=str(exit_code))
-        return subprocess.run(["bash", str(LOAD)] + args, env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(["bash", str(LOAD)] + args, env=env, capture_output=True, text=True, timeout=30, check=False)
 
     def test_rewrites_result(self):
         for case in LOAD_CASES:
@@ -186,7 +178,6 @@ class LoadScriptTest(unittest.TestCase):
                     self.assertFalse(Path(argv[index]).exists())
                     argv[index] = "LOG"
                 self.assertEqual(argv, case["argv"])
-                self.assertEqual(fake["env"], case["env"])
                 # 5000 connections need 5000 descriptors and more; the script raises the soft limit to 65536 before the tool runs.
                 self.assertGreaterEqual(fake["nofile"], 5000)
 
@@ -205,50 +196,6 @@ class LoadScriptTest(unittest.TestCase):
                 self.assertIn("usage: load.sh", proc.stderr)
                 self.assertEqual(proc.stdout, "")
 
-
-BODY = b"\x00\x00\x00\x00\x03\n\x01x"
-
-# The harness defines the wrk table the way src/wrk.lua does, runs init(), and
-# prints the request shape. Header lines are sorted by name.
-INIT_HARNESS = textwrap.dedent("""\
-    wrk = { method = "GET", headers = {}, body = nil }
-    dofile(arg[1])
-    init({})
-    io.write("method ", wrk.method, "\\n")
-    if wrk.body then
-      io.write("body ", (wrk.body:gsub(".", function(c) return string.format("%02x", c:byte()) end)), "\\n")
-    end
-    local names = {}
-    for name in pairs(wrk.headers) do names[#names + 1] = name end
-    table.sort(names)
-    for _, name in ipairs(names) do io.write("header ", name, "=", wrk.headers[name], "\\n") end
-    """)
-
-# BODY in env is replaced with the path of a file that holds the bytes of BODY.
-INIT_CASES = [
-    {"name": "no environment keeps the default request", "env": {}, "lines": ["method GET"]},
-    {
-        "name": "post with a binary body and headers",
-        "env": {
-            "WRK_METHOD": "POST",
-            "WRK_BODY_FILE": "BODY",
-            "WRK_HEADERS": "content-type: application/grpc-web+proto\nx-grpc-web: 1\nx-note: a:b",
-        },
-        "lines": [
-            "method POST",
-            "body " + BODY.hex(),
-            "header content-type=application/grpc-web+proto",
-            "header x-grpc-web=1",
-            # Only the first colon splits the name from the value.
-            "header x-note=a:b",
-        ],
-    },
-    {
-        "name": "dash body file and empty headers mean no body and no headers",
-        "env": {"WRK_METHOD": "GET", "WRK_BODY_FILE": "-", "WRK_HEADERS": ""},
-        "lines": ["method GET"],
-    },
-]
 
 DONE_HARNESS = textwrap.dedent("""\
     dofile(arg[1])
@@ -270,7 +217,7 @@ DONE_CASES = [
         "result": {
             "requests": 39989,
             "bytes": 5038614,
-            "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+            "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
             "latency_us": {"mean": 689.5, "p50": 689, "p90": 1111, "p95": 1175, "p99": 1264, "p999": 1351,
                            "max": 2822},
             "requests_per_sec": 1999.363,
@@ -283,7 +230,7 @@ DONE_CASES = [
                   "timeout": 0, "mean": "0/0", "p50": 0, "p90": 0, "p95": 0, "p99": 0, "p999": 0, "max": 0},
         "result": {
             "requests": 0, "bytes": 0,
-            "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
+            "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0},
             "latency_us": {"mean": 0, "p50": 0, "p90": 0, "p95": 0, "p99": 0, "p999": 0, "max": 0},
             "requests_per_sec": 0,
         },
@@ -296,7 +243,7 @@ DONE_CASES = [
                   "p999": 3000, "max": 4000},
         "result": {
             "requests": 20000, "bytes": 1000000,
-            "errors": {"connect": 1, "read": 2, "write": 3, "status": 12, "timeout": 4, "dropped": 0},
+            "errors": {"connect": 1, "read": 2, "write": 3, "status": 12, "timeout": 4},
             "latency_us": {"mean": 1500.25, "p50": 1400, "p90": 2000, "p95": 2100, "p99": 2500, "p999": 3000,
                            "max": 4000},
             "requests_per_sec": 2000,
@@ -311,28 +258,18 @@ class Wrk2ReportTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
-        self.body = self.dir / "body.bin"
-        self.body.write_bytes(BODY)
 
-    def luajit(self, source, env):
+    def luajit(self, source):
         harness = self.dir / "harness.lua"
         harness.write_text(source)
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("WRK_")}
-        proc = subprocess.run(["luajit", str(harness), str(REPORT)], env=dict(clean, **env),
-                              capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(["luajit", str(harness), str(REPORT)], capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout
-
-    def test_init_sets_request(self):
-        for case in INIT_CASES:
-            with self.subTest(name=case["name"]):
-                env = {k: str(self.body) if v == "BODY" else v for k, v in case["env"].items()}
-                self.assertEqual(self.luajit(INIT_HARNESS, env).splitlines(), case["lines"])
 
     def test_done_prints_result(self):
         for case in DONE_CASES:
             with self.subTest(name=case["name"]):
-                out = self.luajit(DONE_HARNESS.format(**case["stats"]), {})
+                out = self.luajit(DONE_HARNESS.format(**case["stats"]))
                 self.assertTrue(out.startswith("RESULT "))
                 self.assertEqual(json.loads(out[len("RESULT "):]), case["result"])
 

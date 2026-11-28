@@ -4,7 +4,6 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-SERVERS = ("rapira",)
 APPS = ("hello", "grpc")
 MODES = ("worker", "classic", "dispatcher")
 PROTOS = ("http1", "grpc")
@@ -20,15 +19,12 @@ class SuiteError(ValueError):
 @dataclass(frozen=True)
 class Target:
     name: str
-    server: str
     app: str
     mode: str
     proto: str
     start: tuple[str, ...]
     url: str
     expect: str
-    method: str = "GET"
-    headers: tuple[tuple[str, str], ...] = ()
     body: str | None = None
 
 
@@ -71,12 +67,11 @@ class PlannedCell:
 def _target(name: str, table: dict) -> Target:
     fields = dict(table)
     fields["start"] = tuple(fields.get("start", ()))
-    fields["headers"] = tuple(fields.get("headers", {}).items())
     try:
         target = Target(name=name, **fields)
     except TypeError as exc:
         raise SuiteError(f"target {name}: {exc}") from None
-    for field, allowed in (("server", SERVERS), ("app", APPS), ("mode", MODES), ("proto", PROTOS)):
+    for field, allowed in (("app", APPS), ("mode", MODES), ("proto", PROTOS)):
         value = getattr(target, field)
         if value not in allowed:
             raise SuiteError(f"target {name}: unknown {field} {value}")
@@ -89,7 +84,7 @@ def load_targets(path: Path) -> dict[str, Target]:
     return {name: _target(name, table) for name, table in tables.items()}
 
 
-def _stage(where: str, kind: str, table: dict, chosen: tuple[Target, ...], loader_count: int) -> Stage:
+def _stage(where: str, kind: str, table: dict, chosen: tuple[Target, ...], connections: dict[str, int], loader_count: int) -> Stage:
     """One [stages.KIND] table of a suite file."""
     at = f"{where}: stages.{kind}"
     if table["duration_s"] < MIN_DURATION_S:
@@ -105,16 +100,21 @@ def _stage(where: str, kind: str, table: dict, chosen: tuple[Target, ...], loade
         if processes < 1:
             raise SuiteError(f"{at}: processes {processes} is under 1")
     rates = dict(table["rates"])
+    by_name = {target.name: target for target in chosen}
     for target in chosen:
         if target.name not in rates:
             raise SuiteError(f"{at}: no rate for target {target.name}")
-    names = {target.name for target in chosen}
     for name, rate in rates.items():
-        if name not in names:
+        if name not in by_name:
             raise SuiteError(f"{at}: a rate for {name}, which is not a suite target")
         # Each loader sends its share of the rate.
         if rate % loader_count != 0:
             raise SuiteError(f"{at}: rate {rate} of target {name} is not a multiple of {loader_count} loaders")
+        # h2load takes an integer per-connection rate (--rps), so rate must be a positive multiple of gRPC connections.
+        if by_name[name].proto == "grpc":
+            grpc_conns = connections["grpc"]
+            if rate < grpc_conns or rate % grpc_conns != 0:
+                raise SuiteError(f"{at}: rate {rate} of gRPC target {name} is not a positive multiple of {grpc_conns} gRPC connections")
     return Stage(warmup_s=table["warmup_s"], duration_s=table["duration_s"], processes=processes, rates=rates)
 
 
@@ -150,7 +150,7 @@ def load_suite(path: Path, targets: dict[str, Target], loader_count: int) -> Sui
         connections=connections,
         grpc_streams=doc["grpc"]["streams"],
         targets=chosen,
-        stages={kind: _stage(where, kind, tables[kind], chosen, loader_count) for kind in STAGE_KINDS},
+        stages={kind: _stage(where, kind, tables[kind], chosen, connections, loader_count) for kind in STAGE_KINDS},
         base=doc.get("base", ""),
     )
 
@@ -172,6 +172,6 @@ def plan_cells(suite: Suite) -> list[PlannedCell]:
     return cells
 
 
-def suite_needs(suite: Suite) -> list[str]:
-    """Server kinds, then apps, of the suite targets. Provisioning installs only these."""
-    return sorted({target.server for target in suite.targets}) + sorted({target.app for target in suite.targets})
+def suite_has_grpc(suite: Suite) -> bool:
+    """True when the suite includes a gRPC target that requires the PHP protobuf runtime."""
+    return any(target.app == "grpc" for target in suite.targets)

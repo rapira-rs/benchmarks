@@ -10,8 +10,8 @@ from pathlib import Path
 from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import run_pgo
-from rig.publish import publish
-from rig.registry import Suite, load_suite, load_targets, suite_needs
+from rig.publish import publish, rebuild_board
+from rig.registry import Suite, load_suite, load_targets, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, arm_ttl, ensure_ttl, from_terraform, provision, remaining_ttl_s
 
@@ -79,8 +79,16 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
-    print(publish(load_json(args.run), Path(args.pages_dir)))
-    return 0
+    pages_dir = Path(args.pages_dir)
+    if args.run:
+        print(publish(load_json(args.run), pages_dir))
+        if args.rebuild_board:
+            rebuild_board(pages_dir)
+        return 0
+    if args.rebuild_board:
+        print(rebuild_board(pages_dir))
+        return 0
+    raise ValueError("pass a run file or --rebuild-board")
 
 
 def cmd_base(args: argparse.Namespace) -> int:
@@ -92,10 +100,8 @@ def cmd_base(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_needs(args: argparse.Namespace) -> int:
-    # The loader count does not change the needs. The value 1 passes every loader check.
-    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
-    print(" ".join(suite_needs(suite)))
+def cmd_check(args: argparse.Namespace) -> int:
+    load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), args.loaders)
     return 0
 
 
@@ -106,14 +112,21 @@ def cmd_provision(args: argparse.Namespace) -> int:
         raise ValueError("set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>")
     if not args.base:
         raise ValueError("set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>")
+    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
     env = {
         "NIGHTLY": args.nightly,
         "REF": args.ref,
         "BASE": args.base,
-        "NEEDS": args.needs,
+        "WITH_GRPC": "1" if suite_has_grpc(suite) else "0",
         "FRAME_POINTERS": args.frame_pointers,
     }
-    provision(from_terraform(TF_DIR), ttl_min=args.ttl, server_env=env, nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None)
+    provision(
+        from_terraform(TF_DIR),
+        ttl_min=args.ttl,
+        server_env=env,
+        nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None,
+        base_dir=Path(args.base_dir) if args.base_dir else None,
+    )
     print("==> rig ready; run: make bench")
     return 0
 
@@ -162,26 +175,29 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout")
+    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout or rebuild data/board.json")
     p.add_argument("--pages-dir", required=True)
-    p.add_argument("run")
+    p.add_argument("--rebuild-board", action="store_true", help="rebuild data/board.json from data/index.json and existing run files")
+    p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_publish)
 
     p = sub.add_parser("base", help="print the sha7 of the base build of a suite")
     p.add_argument("--suite", required=True)
     p.set_defaults(func=cmd_base)
 
-    p = sub.add_parser("needs", help="print the server kinds and apps of a suite")
+    p = sub.add_parser("check", help="validate a suite file and loader count")
     p.add_argument("--suite", required=True)
-    p.set_defaults(func=cmd_needs)
+    p.add_argument("--loaders", type=int, default=1)
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("provision", help="provision the server and the loaders")
     p.add_argument("--ttl", type=int, required=True)
-    p.add_argument("--needs", required=True)
+    p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
     p.add_argument("--ref", default="")
     p.add_argument("--base", required=True)
+    p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")
     p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
     p.set_defaults(func=cmd_provision)
 

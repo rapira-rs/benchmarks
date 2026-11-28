@@ -4,12 +4,12 @@ import contextlib
 import io
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from rig.__main__ import main
 from rig.rig import DEADLINE_FILE
 from tests.test_bench import RIG
-
 
 SYNC_CASES = [
     {
@@ -37,32 +37,39 @@ class SyncTest(unittest.TestCase):
     def test_sync_keeps_the_whole_rig_available(self):
         for case in SYNC_CASES:
             with self.subTest(name=case["name"]):
-                deadlines = dict(case["deadlines"])
-                now = 1000
-                built = False
+                state = {"deadlines": dict(case["deadlines"]), "now": 1000, "built": False}
 
-                def run(host, command):
-                    nonlocal now, built
+                def run(host, command, *, _state=state):
                     if command == f"cat {DEADLINE_FILE}":
-                        return str(deadlines[host.name])
+                        return str(_state["deadlines"][host.name])
                     self.assertEqual((host.name, command), ("server", "bash bench-rig/box/build-local.sh"))
-                    built = True
-                    now += 120
+                    _state["built"] = True
+                    _state["now"] += 120
                     return "built\n"
 
-                def run_many(jobs):
+                def run_many(jobs, *, _state=state):
                     for host, command in jobs:
                         minutes = int(command.split()[-1])
-                        deadlines[host.name] = now + minutes * 60
+                        _state["deadlines"][host.name] = _state["now"] + minutes * 60
                     return [""] * len(jobs)
 
+                def current_time(*, _state=state):
+                    return _state["now"]
+
                 with mock.patch("rig.__main__.from_terraform", return_value=RIG), \
-                        mock.patch("rig.__main__.ssh.stage_tree"), mock.patch("rig.__main__.ssh.stage_dir"), \
+                        mock.patch("rig.__main__.ssh.stage_tree") as stage_tree, \
+                        mock.patch("rig.__main__.ssh.stage_dir") as stage_dir, \
                         mock.patch("rig.__main__.ssh.run", side_effect=run), \
                         mock.patch("rig.__main__.ssh.run_many", side_effect=run_many), \
-                        mock.patch("rig.rig.time.time", side_effect=lambda: now), \
+                        mock.patch("rig.rig.time.time", side_effect=current_time), \
                         mock.patch.dict(os.environ, {"AUTO_EXTEND": case["auto_extend"]}), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     status = main(["sync"])
-                self.assertEqual((status, built), (case["status"], case["built"]))
-                self.assertEqual({name: deadline - now for name, deadline in deadlines.items()}, case["remaining"])
+                self.assertEqual((status, state["built"]), (case["status"], case["built"]))
+                self.assertEqual({name: deadline - state["now"] for name, deadline in state["deadlines"].items()}, case["remaining"])
+                if case["built"]:
+                    stage_tree.assert_called_once_with([RIG.server])
+                    stage_dir.assert_called_once_with(Path("../core"), RIG.server, "core-sync")
+                else:
+                    stage_tree.assert_not_called()
+                    stage_dir.assert_not_called()
