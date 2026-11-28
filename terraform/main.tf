@@ -52,6 +52,7 @@ resource "google_compute_firewall" "ssh" {
   description = "rapira bench rig: ssh from the operator IP"
   network     = var.network
   direction   = "INGRESS"
+  priority    = 1000
 
   allow {
     protocol = "tcp"
@@ -67,6 +68,7 @@ resource "google_compute_firewall" "internal" {
   description = "rapira bench rig: bench traffic between the rig VMs"
   network     = var.network
   direction   = "INGRESS"
+  priority    = 1000
 
   allow {
     protocol = "tcp"
@@ -75,6 +77,23 @@ resource "google_compute_firewall" "internal" {
 
   source_tags = [var.rig_name]
   target_tags = [var.rig_name]
+}
+
+# Block default VPC allow rules (priority 65534) for tagged rig VMs so only
+# operator SSH and rig-internal traffic can reach them.
+resource "google_compute_firewall" "deny_ingress" {
+  name        = "${var.rig_name}-deny-ingress"
+  description = "rapira bench rig: deny all other ingress to tagged rig VMs"
+  network     = var.network
+  direction   = "INGRESS"
+  priority    = 2000
+
+  deny {
+    protocol = "all"
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = [var.rig_name]
 }
 
 resource "google_compute_instance" "server" {

@@ -319,16 +319,17 @@ class NukeScriptTest(unittest.TestCase):
                     "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
                     "case \"$*\" in\n"
                     "  *'instances list'*) printf 'local-dev-server\\teurope-west4-a\\nlocal-dev-loader-1\\teurope-west4-a\\n' ;;\n"
-                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-internal\\n' ;;\n"
+                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-internal\\nlocal-dev-deny-ingress\\n' ;;\n"
                     "  *'resource-policies list'*) printf 'local-dev\\n' ;;\n"
                     "esac\n"
                 ),
-                "min_calls": 9,
+                "min_calls": 10,
                 "must_contain": [
                     "compute instances delete local-dev-server --zone=europe-west4-a --quiet",
                     "compute instances delete local-dev-loader-1 --zone=europe-west4-a --quiet",
                     "compute firewall-rules delete local-dev-ssh --quiet",
                     "compute firewall-rules delete local-dev-internal --quiet",
+                    "compute firewall-rules delete local-dev-deny-ingress --quiet",
                     "compute resource-policies delete local-dev --region=europe-west4 --quiet",
                 ],
             },

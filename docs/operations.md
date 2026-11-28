@@ -32,7 +32,7 @@ Note that `REF` and `make sync` builds link Fedora `php-embedded`, while `BASE` 
 
 `make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks available regional `CPUS` quota in `REGION`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 
-Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate the GCE `project` label, network tag, firewall rules, placement policy, and `make nuke` scope so local rigs do not collide with CI.
+Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate GCE resource names, the `project` label, network tags, firewall rules, placement policies, and `make nuke` scope. `RIG_NAME` does not isolate shared Terraform state: local rigs default to `TF_BACKEND=local`, and any local rig that uses `TF_BACKEND=gcs` must pass a distinct `-backend-config=prefix=<rig>` or bucket so it does not share CI's `rig` state.
 
 ## PGO profile collection
 
@@ -74,7 +74,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `make lock`: regenerates `apps/grpc/composer.lock` locally (needs PHP 8.5 and Composer).
 - `make grpc_fixtures`: regenerates `apps/grpc/bench.binpb`, generated PHP classes, and `echo.grpc`/`expect.grpc` frames (needs Go and `buf`).
 - `make test`: runs Python unit tests (`python3 -m unittest discover -s tests -t .`) and board data tests (`node --test tests/test_board_data.cjs`).
-- `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost.
+- `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost. Pass the same `PROJECT`, `REGION`, and `RIG_NAME` used for `make up`, for example `make nuke PROJECT=other RIG_NAME=dev-bench`.
 - `python3 -m rig check --suite <name> --loaders <n>`: validates a suite file against `suites/targets.toml` and the loader count.
 - `python3 -m rig base --suite <name>`: prints the `base` SHA of a suite.
 - `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board]`: writes `data/<id>.json`, updates `data/index.json`, and updates or backfills compact `data/board.json`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
@@ -135,7 +135,7 @@ gcloud compute images list --project=fedora-cloud --filter="family=fedora-cloud-
 
 ## Remote state, cost, and teardown
 
-Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket>'` for shared state (keep both set for `make down`).
+Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket> -backend-config=prefix=<rig>'` for shared state (keep both set for `make down`). CI uses `prefix = "rig"` from `terraform/gcs.tfbackend`; local rigs must not reuse `prefix=rig`.
 
 In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) costs about 1.20 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~36 minutes including PGO) costs about 0.72 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
 

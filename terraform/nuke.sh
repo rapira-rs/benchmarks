@@ -11,7 +11,7 @@ gcloudx() {
 }
 
 instances=$(gcloudx compute instances list --filter="$LABEL_FILTER" --format='value(name,zone.basename())')
-firewalls=$(gcloudx compute firewall-rules list --filter="name=(${RIG_NAME}-ssh ${RIG_NAME}-internal)" --format='value(name)')
+firewalls=$(gcloudx compute firewall-rules list --filter="name=(${RIG_NAME}-ssh ${RIG_NAME}-internal ${RIG_NAME}-deny-ingress)" --format='value(name)')
 policies=$(gcloudx compute resource-policies list --regions="$REGION" --filter="name=$RIG_NAME" --format='value(name)')
 
 echo "nuke will delete (project=$PROJECT, label project=$RIG_NAME only):"

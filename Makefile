@@ -43,15 +43,12 @@ up: preflight
 	@python3 -m rig check --suite $(SUITE) --loaders $(LOADER_COUNT)
 	@test -n "$(NIGHTLY)$(REF)" || { echo "ERROR: set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>"; exit 1; }
 	@test -n "$(BASE)" || { echo "ERROR: set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>"; exit 1; }
-	@avail=$$($(GCLOUD) compute regions describe $(REGION) --format='json(quotas)' 2>/dev/null | \
-	  python3 -c 'import json, sys; q = [x for x in json.load(sys.stdin).get("quotas", []) if x.get("metric") == "CPUS"]; print(int(q[0]["limit"] - q[0]["usage"]) if q else "")'); \
-	test -n "$$avail" || { echo "ERROR: could not read regional CPUS quota in $(REGION); check GCP permissions"; exit 1; }; \
-	sv=$$($(GCLOUD) compute machine-types describe $(SERVER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
+	@sv=$$($(GCLOUD) compute machine-types describe $(SERVER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
 	test -n "$$sv" || { echo "ERROR: unknown machine type $(SERVER_TYPE) in $(ZONE)"; exit 1; }; \
 	lv=$$($(GCLOUD) compute machine-types describe $(LOADER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
 	test -n "$$lv" || { echo "ERROR: unknown machine type $(LOADER_TYPE) in $(ZONE)"; exit 1; }; \
-	need=$$((sv + lv * $(LOADER_COUNT))); \
-	if [ "$$need" -gt "$$avail" ]; then printf "ERROR: the rig needs %d vCPUs, %d available in %s CPUS quota\n" "$$need" "$$avail" "$(REGION)"; exit 1; fi
+	$(GCLOUD) compute regions describe $(REGION) --format='json(quotas)' 2>/dev/null | \
+	  python3 -c 'import json, sys; q = {x["metric"]: int(x["limit"] - x["usage"]) for x in json.load(sys.stdin).get("quotas", [])}; st, sv, lt, lv, lc = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]); pool = lambda m: (f if (f := m.split("-", 1)[0].upper() + "_CPUS") in q else "CPUS"); need = {}; need[pool(st)] = need.get(pool(st), 0) + sv; need[pool(lt)] = need.get(pool(lt), 0) + lv * lc; [sys.exit(f"ERROR: could not read {m} quota in {sys.argv[6]}") for m in need if m not in q]; [sys.exit(f"ERROR: the rig needs {r} vCPUs in {m}, {q[m]} available in {sys.argv[6]}") for m, r in need.items() if r > q[m]]' "$(SERVER_TYPE)" "$$sv" "$(LOADER_TYPE)" "$$lv" "$(LOADER_COUNT)" "$(REGION)"
 	@ip=$$(curl -fs https://api.ipify.org) || \
 	  { echo "ERROR: could not determine the operator IP"; exit 1; }; \
 	{ echo "project_id = \"$(PROJECT)\""; \
@@ -67,7 +64,7 @@ up: preflight
 	@if [ "$(TF_BACKEND)" = gcs ]; then cp terraform/backend.tf.gcs terraform/backend.tf; else rm -f terraform/backend.tf; fi
 	$(TF) init -input=false
 	$(TF) apply -auto-approve -input=false || \
-	  { echo "ERROR: apply failed; a partial rig may be billing, run 'make down'. On ZONE_RESOURCE_POOL_EXHAUSTED retry with ZONE=europe-west4-b or c."; exit 1; }
+	  { echo "ERROR: apply failed; a partial rig may be billing, run 'make down'. On a zone capacity error retry with ZONE=europe-west4-b or c."; exit 1; }
 	@$(MAKE) --no-print-directory provision
 
 provision:

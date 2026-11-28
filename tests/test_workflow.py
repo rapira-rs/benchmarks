@@ -45,8 +45,9 @@ INDEX_CASES = [
 ]
 
 UP_CASES = [
-    {"name": "first zone has capacity", "retry": "0", "zones": ["ZONE=europe-west4-a"]},
-    {"name": "capacity retry keeps both captured directories", "retry": "1", "zones": ["ZONE=europe-west4-a", "ZONE=europe-west4-b"]},
+    {"name": "first zone has capacity", "retry": "0", "rc": 0, "zones": ["ZONE=europe-west4-a"]},
+    {"name": "capacity retry keeps both captured directories", "retry": "1", "rc": 0, "zones": ["ZONE=europe-west4-a", "ZONE=europe-west4-b"]},
+    {"name": "non-capacity failure stops without retrying zone b", "retry": "other", "rc": 1, "zones": ["ZONE=europe-west4-a"]},
 ]
 
 GH = '''
@@ -118,6 +119,9 @@ calls.append(sys.argv[1:])
 path.write_text(json.dumps(calls))
 if os.environ["RETRY"] == "1" and len(calls) == 1:
     print("Error 404: ZONE_RESOURCE_POOL_EXHAUSTED: no capacity")
+    sys.exit(1)
+if os.environ["RETRY"] == "other":
+    print("ERROR: apply failed; a partial rig may be billing, run 'make down'.")
     sys.exit(1)
 '''
 
@@ -259,7 +263,7 @@ class WorkflowTest(unittest.TestCase):
                     RUNNER_TEMP=str(root / "runner"),
                 )
                 proc = subprocess.run(["bash", "-e", "-c", script("Create and provision the rig")], cwd=root, env=env, capture_output=True, text=True, check=False)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
                 calls = json.loads((root / "make.json").read_text())
                 ups = [args for args in calls if args[0] == "up"]
                 self.assertEqual(len(ups), len(case["zones"]))
@@ -269,6 +273,10 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn(zone, args)
                     self.assertIn("IMAGE=fedora-cloud/fedora-cloud-44-test", args)
                     self.assertIn("TTL=120", args)
+
+    def test_makefile_up_does_not_echo_capacity_token(self):
+        # bench.yml greps up.log for ZONE_RESOURCE_POOL_EXHAUSTED; Makefile must not print that token unconditionally.
+        self.assertNotIn("ZONE_RESOURCE_POOL_EXHAUSTED", (ROOT / "Makefile").read_text())
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_prune_keeps_newest_ten_and_baseline_using_real_jq(self):

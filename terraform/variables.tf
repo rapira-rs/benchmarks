@@ -22,8 +22,8 @@ variable "rig_name" {
   default     = "rapira-bench"
 
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]{0,39}$", var.rig_name))
-    error_message = "rig_name must start with a lowercase letter and use only lowercase letters, digits, and hyphens (max 40 characters)."
+    condition     = can(regex("^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$", var.rig_name))
+    error_message = "rig_name must start with a lowercase letter, end with a lowercase letter or digit, and use only lowercase letters, digits, and hyphens (max 40 characters)."
   }
 }
 
