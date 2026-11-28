@@ -10,7 +10,7 @@ from pathlib import Path
 from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import run_pgo
-from rig.publish import publish
+from rig.publish import publish, rebuild_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, arm_ttl, ensure_ttl, from_terraform, provision, remaining_ttl_s
@@ -79,8 +79,16 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
-    print(publish(load_json(args.run), Path(args.pages_dir)))
-    return 0
+    pages_dir = Path(args.pages_dir)
+    if args.run:
+        print(publish(load_json(args.run), pages_dir))
+        if args.rebuild_board:
+            rebuild_board(pages_dir)
+        return 0
+    if args.rebuild_board:
+        print(rebuild_board(pages_dir))
+        return 0
+    raise ValueError("pass a run file or --rebuild-board")
 
 
 def cmd_base(args: argparse.Namespace) -> int:
@@ -167,9 +175,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout")
+    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout or rebuild data/board.json")
     p.add_argument("--pages-dir", required=True)
-    p.add_argument("run")
+    p.add_argument("--rebuild-board", action="store_true", help="rebuild data/board.json from data/index.json and existing run files")
+    p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_publish)
 
     p = sub.add_parser("base", help="print the sha7 of the base build of a suite")

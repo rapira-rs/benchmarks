@@ -22,6 +22,19 @@ const longHistory = [history[0], history[1], history[2], ...Array.from({ length:
   ...history[3], id: "later-" + i, started: new Date(Date.UTC(2026, 8, 28 + i, 1)).toISOString(),
 }))];
 
+// Rotated baseline epoch: runs 0..2 use baseline ccccccc, then runs 3..4 rotate to baseline ddddddd.
+const rotatedHistory = JSON.parse(JSON.stringify([runs[0], runs[1], runs[2], runs[1], runs[2]]));
+rotatedHistory[3].id = "20260928T010000Z-ci-eeee111";
+rotatedHistory[3].started = "2026-09-28T01:00:00Z";
+rotatedHistory[3].rapira = { sha: "eeee111000000000000000000000000000000001", version: "0.9.0", pr: null };
+rotatedHistory[3].base = { sha: "ddddddd0000000000000000000000000000000d4", version: "0.8.9" };
+rotatedHistory[3].summary["hello-rapira-worker"].capacity = { pairs: 3, delta_pct: 5, min_pct: 4, max_pct: 6, base: 120000, new: 126000, flags: [] };
+rotatedHistory[4].id = "20260929T010000Z-ci-ffff222";
+rotatedHistory[4].started = "2026-09-29T01:00:00Z";
+rotatedHistory[4].rapira = { sha: "ffff222000000000000000000000000000000002", version: "0.9.1", pr: null };
+rotatedHistory[4].base = { sha: "ddddddd0000000000000000000000000000000d4", version: "0.8.9" };
+rotatedHistory[4].summary["hello-rapira-worker"].capacity = { pairs: 3, delta_pct: 3, min_pct: 2.5, max_pct: 3.5, base: 120000, new: 123600, flags: [] };
+
 const cases = [
   { name: "desktop hover at a zero-pair gap hides the previous tooltip", target: "grpc-rapira", index: 2, from: 1, action: "hover", tooltip: null, links: [] },
   { name: "desktop click at a zero-pair gap opens its run", target: "grpc-rapira", index: 2, action: "click", tooltip: null, links: [commitB] },
@@ -31,11 +44,15 @@ const cases = [
   { name: "desktop hover from a missing target to a point keeps the tooltip in the plot", target: "hello-rapira-dispatcher", index: 2, from: 1, action: "hover", tooltip: ["2026-09-27 01:00 UTC - bbbbbbb", "new 24000 vs base 25000 req/s"], links: [] },
   { name: "desktop click at a measurement opens its run", target: "hello-rapira-worker", index: 2, action: "click", tooltip: ["2026-09-27 01:00 UTC - bbbbbbb", "new 103480 vs base 104000 req/s"], links: [commitB] },
   { name: "desktop hover at the first run shows the start", target: "hello-rapira-worker", index: 0, action: "hover", tooltip: ["2026-09-25 01:00 UTC - #100", "change vs ccccccc in run #100 (100000 req/s) 0.0% (starting point)"], links: [] },
+  { name: "desktop hover on p99 chart formats milliseconds", target: "hello-rapira-worker", measure: "p99", index: 1, action: "hover", tooltip: ["2026-09-26 01:00 UTC - #101", "new 1.05 vs base 1.20 ms"], links: [] },
+  { name: "desktop hover on RSS chart formats MiB", target: "hello-rapira-worker", measure: "RSS", index: 1, action: "hover", tooltip: ["2026-09-26 01:00 UTC - #101", "new 204.0 vs base 200.0 MiB"], links: [] },
   { name: "touch tap in the plot shows a tooltip without navigation", touch: true, target: "grpc-rapira", index: 1, action: "tap", tooltip: ["2026-09-26 01:00 UTC - #101", "new 150750 vs base 150000 req/s"], links: [] },
   { name: "touch tap at a gap hides the previous tooltip without navigation", touch: true, target: "grpc-rapira", index: 2, from: 1, action: "tap", tooltip: null, links: [] },
   { name: "touch tap on a point opens its run", touch: true, target: "grpc-rapira", index: 1, point: true, action: "tap", tooltip: ["2026-09-26 01:00 UTC - #101", "new 150750 vs base 150000 req/s"], links: [prA] },
   { name: "the chart plots the start and the paired deltas against the baseline build", runs: history, target: "hello-rapira-worker", index: 3, action: "hover", tooltip: ["2026-09-28 01:00 UTC - ddddddd", "delta vs ccccccc +6.0% (min +5.0%, max +7.0%, 3 pairs)"], links: [], values: [0, 4, -0.5, 6] },
-  { name: "the chart shows every run", runs: longHistory, target: "hello-rapira-worker", index: 63, action: "hover", tooltip: ["2026-11-27 01:00 UTC - ddddddd", "delta vs ccccccc +6.0% (min +5.0%, max +7.0%, 3 pairs)"], links: [], values: [0, 4, -0.5, ...Array(61).fill(6)] },
+  { name: "the chart loads all runs from compact board.json in one request", runs: longHistory, target: "hello-rapira-worker", index: 63, action: "hover", tooltip: ["2026-11-27 01:00 UTC - ddddddd", "delta vs ccccccc +6.0% (min +5.0%, max +7.0%, 3 pairs)"], links: [], values: [0, 4, -0.5, ...Array(61).fill(6)] },
+  { name: "missing board.json falls back to index.json and per-run files", fallback: true, target: "hello-rapira-worker", index: 1, action: "hover", tooltip: ["2026-09-26 01:00 UTC - #101", "new 104000 vs base 100000 req/s"], links: [] },
+  { name: "rotated baseline epoch updates header and keeps paired deltas", runs: rotatedHistory, target: "hello-rapira-worker", index: 4, action: "hover", tooltip: ["2026-09-29 01:00 UTC - ffff222", "delta vs ddddddd +3.0% (min +2.5%, max +3.5%, 3 pairs)"], links: [], values: [0, 4, -0.5, 5, 3], baselineText: "Baseline build: ddddddd (earlier: ccccccc)." },
 ];
 
 let browser;
@@ -50,12 +67,20 @@ for (const c of cases) {
   test(c.name, async () => {
     const page = await browser.newPage({ hasTouch: !!c.touch, isMobile: !!c.touch, viewport: c.touch ? { width: 390, height: 844 } : { width: 1280, height: 900 } });
     const errors = [];
+    const requests = [];
     const data = c.runs || runs;
     page.on("pageerror", (error) => errors.push(error.message));
     try {
       await page.route("https://board-audit.invalid/**", async (route) => {
         const pathname = new URL(route.request().url()).pathname;
-        if (pathname === "/data/index.json") {
+        requests.push(pathname);
+        if (pathname === "/data/board.json") {
+          if (c.fallback) {
+            await route.fulfill({ status: 404, body: "not found" });
+          } else {
+            await route.fulfill({ json: { schema: "rapira-bench-board/1", runs: data } });
+          }
+        } else if (pathname === "/data/index.json") {
           await route.fulfill({ json: { runs: data.map((run) => ({ id: run.id, started: run.started, schema: run.schema, smoke: run.smoke })) } });
         } else if (pathname.startsWith("/data/")) {
           await route.fulfill({ json: data.find((run) => pathname === "/data/" + run.id + ".json") });
@@ -69,18 +94,22 @@ for (const c of cases) {
       });
       await page.goto("https://board-audit.invalid/");
       await page.waitForFunction(() => document.querySelectorAll("canvas").length === 9);
-      const canvas = page.locator(`canvas[aria-label^="capacity "][aria-label$="of ${c.target} by run"]`);
+      if (c.fallback) {
+        assert.ok(requests.includes("/data/index.json"));
+      } else {
+        assert.deepEqual(requests.filter((p) => p.startsWith("/data/")), ["/data/board.json"]);
+      }
+      const measure = c.measure || "capacity";
+      const canvas = page.locator(`canvas[aria-label^="${measure} "][aria-label$="of ${c.target} by run"]`);
       if (c.values) {
         const datasets = await canvas.evaluate((canvas) => Chart.getChart(canvas).data.datasets);
         assert.equal(datasets.length, 1);
         assert.equal(datasets[0].data.length, c.values.length);
         datasets[0].data.forEach((value, i) => assert.ok(Math.abs(value - c.values[i]) < 1e-10));
-        // +6.0% with 3 of 3 pairs and all paired deltas above zero reaches the capacity floor of 2.5%, and a higher capacity is better.
         assert.equal(datasets[0].pointBackgroundColor.at(-1), "#1a7f37");
-        // The deltas of run c, +2.6% to +3.4%, would make a paired point green, but run c is the start between two rigs.
         assert.equal(datasets[0].pointBackgroundColor[0], "#8c959f");
         assert.match(await canvas.getAttribute("aria-label"), /change vs baseline build/);
-        assert.equal(await page.locator("#baseline").textContent(), "Baseline build: ccccccc.");
+        assert.equal(await page.locator("#baseline").textContent(), c.baselineText || "Baseline build: ccccccc.");
       }
       await canvas.scrollIntoViewIfNeeded();
       const positions = await canvas.evaluate((canvas, c) => {
@@ -125,3 +154,22 @@ for (const c of cases) {
     }
   });
 }
+
+test("fetch error reveals the error banner", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    await page.route("https://board-audit.invalid/**", async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/data/board.json") {
+        await route.fulfill({ status: 500, body: "server error" });
+      } else {
+        await route.fulfill({ path: path.join(board, pathname === "/" ? "index.html" : pathname) });
+      }
+    });
+    await page.goto("https://board-audit.invalid/");
+    await page.waitForFunction(() => !document.getElementById("error").hidden);
+    assert.match(await page.locator("#error").textContent(), /data\/board\.json: HTTP 500/);
+  } finally {
+    await page.close();
+  }
+});

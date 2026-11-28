@@ -94,6 +94,8 @@ const SERIES_CASES = [
       links: ["https://github.com/rapira-rs/rapira/pull/100", "https://github.com/rapira-rs/rapira/pull/101", COMMIT_B],
       titles: ["Baseline", "Faster hello", ""],
       baseline: BASELINE_SHA,
+      origin: BASELINE_SHA,
+      epochs: [],
       bases: ["eeeeeee", "ccccccc", "ccccccc"],
       rounds: [3, 3, 3],
       targets: {
@@ -118,7 +120,7 @@ const SERIES_CASES = [
   {
     name: "no runs",
     runs: [],
-    expected: { labels: [], dates: [], links: [], titles: [], baseline: "", bases: [], rounds: [], targets: {} },
+    expected: { labels: [], dates: [], links: [], titles: [], baseline: "", origin: "", epochs: [], bases: [], rounds: [], targets: {} },
   },
 ];
 
@@ -395,9 +397,86 @@ for (const c of VISIBLE_CASES) {
   });
 }
 
+const EPOCH_CASES = [
+  {
+    name: "two consecutive runs with a new base start a paired epoch",
+    runs: [
+      makeRun("A", "outside", 50, 100),
+      makeRun("R1", "A", 100, 110),
+      makeRun("R2", "A", 100, 120),
+      makeRun("R3", "B2", 120, 126),
+      makeRun("R4", "B2", 120, 132),
+    ],
+    origin: "A",
+    baseline: "B2",
+    epochs: [{ index: 3, baseline: "B2" }],
+    paired: [false, true, true, true, true],
+    values: [0, 10, 20, 5, 10],
+  },
+  {
+    name: "two baseline rotations produce two epoch boundaries",
+    runs: [
+      makeRun("A", "outside", 50, 100),
+      makeRun("R1", "A", 100, 110),
+      makeRun("R2", "B2", 110, 121),
+      makeRun("R3", "B2", 110, 99),
+      makeRun("R4", "B3", 200, 210),
+      makeRun("R5", "B3", 200, 220),
+    ],
+    origin: "A",
+    baseline: "B3",
+    epochs: [{ index: 2, baseline: "B2" }, { index: 4, baseline: "B3" }],
+    paired: [false, true, true, true, true, true],
+    values: [0, 10, 10, -10, 5, 10],
+  },
+  {
+    name: "a temporary base detour before returning to origin stays cross-rig",
+    runs: [
+      makeRun("A", "outside", 50, 100),
+      makeRun("R1", "A", 100, 110),
+      makeRun("R2", "TEMP", 100, 115),
+      makeRun("R3", "TEMP", 100, 120),
+      makeRun("R4", "A", 100, 125),
+    ],
+    origin: "A",
+    baseline: "A",
+    epochs: [],
+    paired: [false, true, false, false, true],
+    values: [0, 10, 15, 20, 25],
+  },
+];
+
+const PERCENT_CASES = [
+  { name: "negative value rounding to zero drops minus sign", value: -0.04, expected: "0.0%" },
+  { name: "negative zero drops minus sign", value: -0, expected: "0.0%" },
+  { name: "positive value rounding to zero drops plus sign", value: 0.04, expected: "0.0%" },
+  { name: "positive value keeps plus sign", value: 0.06, expected: "+0.1%" },
+  { name: "negative value keeps minus sign", value: -0.06, expected: "-0.1%" },
+];
+
 for (const c of LABEL_CASES) {
   test("label and link: " + c.name, () => {
     assert.equal(board.runLabel(c.run), c.label);
     assert.equal(board.runLink(c.run), c.link);
+  });
+}
+
+for (const c of EPOCH_CASES) {
+  test("epoch: " + c.name, () => {
+    const series = board.targetSeries(c.runs);
+    assert.equal(series.origin, c.origin);
+    assert.equal(series.baseline, c.baseline);
+    assert.deepEqual(series.epochs, c.epochs);
+    const points = series.targets[HELLO].capacity;
+    assert.deepEqual(points.map((pt) => pt.paired), c.paired);
+    points.forEach((pt, i) => {
+      assert.ok(Math.abs(pt.change_pct - c.values[i]) < 1e-3, `${pt.change_pct} vs ${c.values[i]}`);
+    });
+  });
+}
+
+for (const c of PERCENT_CASES) {
+  test("percent: " + c.name, () => {
+    assert.equal(board.percent(c.value), c.expected);
   });
 }
