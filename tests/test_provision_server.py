@@ -60,6 +60,27 @@ FIND_ASSET_CASES = [
     },
 ]
 
+GRPC_RUNTIME_CASES = [
+    {
+        "name": "composer runs with system PHP config while shell keeps bench php.ini",
+        "caller_env": {},
+        "composer_exit": 0,
+        "success": True,
+    },
+    {
+        "name": "composer ignores caller PHPRC and PHP_INI_SCAN_DIR overrides",
+        "caller_env": {"PHPRC": "/custom/php.ini", "PHP_INI_SCAN_DIR": "/custom/php.d"},
+        "composer_exit": 0,
+        "success": True,
+    },
+    {
+        "name": "failed composer install stops provisioning without recording protobuf version",
+        "caller_env": {},
+        "composer_exit": 1,
+        "success": False,
+    },
+]
+
 RELEASE_COMMANDS = r'''
 curl() {
   printf 'curl\n' >> "$HOME/requests"
@@ -265,3 +286,60 @@ build_server
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual((home / "built-sha").read_text().strip(), expected)
             self.assertEqual(git("-C", str(core), "rev-parse", "nightly"), expected)
+
+    def test_install_grpc_runtime_clears_php_ini_overrides(self):
+        fake_composer = (
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "pathlib.Path(os.environ['HOME'], 'composer-seen.json').write_text(json.dumps({\n"
+            "    'args': sys.argv[1:],\n"
+            "    'phprc_set': 'PHPRC' in os.environ,\n"
+            "    'scan_dir_set': 'PHP_INI_SCAN_DIR' in os.environ,\n"
+            "    'no_interaction': os.environ.get('COMPOSER_NO_INTERACTION'),\n"
+            "}))\n"
+            "raise SystemExit(int(os.environ['FAKE_COMPOSER_EXIT']))\n"
+        )
+        record_shell_env = (
+            "install_grpc_runtime\n"
+            "python3 -c \"import json, os, pathlib; pathlib.Path(os.environ['HOME'], 'shell-after.json').write_text("
+            "json.dumps({'phprc': os.environ.get('PHPRC'), 'scan_dir': os.environ.get('PHP_INI_SCAN_DIR')}))\"\n"
+        )
+        for case in GRPC_RUNTIME_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
+                rig = home / "rig"
+                (rig / "apps/grpc").mkdir(parents=True)
+                (rig / "apps/grpc/composer.json").write_text('{"require":{"google/protobuf":"~5.36.0"}}\n')
+                (rig / "apps/grpc/composer.lock").write_text(
+                    json.dumps({"packages": [{"name": "google/protobuf", "version": "v5.36.2"}]}) + "\n",
+                )
+                bin_dir = home / "bin"
+                bin_dir.mkdir()
+                composer = bin_dir / "composer"
+                composer.write_text(fake_composer)
+                composer.chmod(0o755)
+                env = dict(
+                    os.environ,
+                    HOME=tmp,
+                    BENCH=str(bench),
+                    RIG=str(rig),
+                    PATH=f"{bin_dir}:{os.environ['PATH']}",
+                    FAKE_COMPOSER_EXIT=str(case["composer_exit"]),
+                    **case["caller_env"],
+                )
+                proc = run_provision_fn(record_shell_env, env)
+                self.assertEqual(proc.returncode == 0, case["success"], proc.stdout + proc.stderr)
+                seen = json.loads((home / "composer-seen.json").read_text())
+                self.assertEqual(seen["args"], [f"--working-dir={bench / 'apps/grpc'}", "install", "--no-dev", "--no-progress"])
+                self.assertFalse(seen["phprc_set"])
+                self.assertFalse(seen["scan_dir_set"])
+                self.assertEqual(seen["no_interaction"], "1")
+                if case["success"]:
+                    versions = json.loads((bench / "versions.json").read_text())
+                    self.assertEqual(versions, {"protobuf": "v5.36.2"})
+                    after = json.loads((home / "shell-after.json").read_text())
+                    self.assertEqual(after, {"phprc": str(bench / "php.ini"), "scan_dir": ""})
+                else:
+                    self.assertFalse((bench / "versions.json").exists())
