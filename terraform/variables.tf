@@ -1,30 +1,42 @@
+variable "project_id" {
+  description = "The GCP project that hosts the rig."
+  type        = string
+  default     = "rustatian"
+}
+
 variable "region" {
-  type    = string
-  default = "eu-central-1"
+  description = "The GCP region of the rig."
+  type        = string
+  default     = "europe-west4"
+}
+
+variable "zone" {
+  description = "Every instance shares this zone. Same-zone internal IPv4 traffic is free."
+  type        = string
+  default     = "europe-west4-a"
 }
 
 variable "rig_name" {
-  description = "Name prefix and Project tag of the rig resources. Set a distinct value for a local rig so it does not collide with CI."
+  description = "Name prefix, network tag, and project label of the rig resources. Set a distinct value for a local rig so it does not collide with CI."
   type        = string
   default     = "rapira-bench"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{0,39}$", var.rig_name))
+    error_message = "rig_name must start with a lowercase letter and use only lowercase letters, digits, and hyphens (max 40 characters)."
+  }
 }
 
-variable "az" {
-  description = "Every instance shares this AZ. Cross-AZ traffic is billed; same-AZ private IPv4 is free."
+variable "server_machine_type" {
+  description = "The measured VM. With threads_per_core = 1, a c3d-highcpu-16 exposes 8 physical AMD EPYC Genoa cores."
   type        = string
-  default     = "eu-central-1a"
+  default     = "c3d-highcpu-16"
 }
 
-variable "server_instance_type" {
-  description = "The measured box. c7a has no SMT: one vCPU is one physical core. A c7a.2xlarge has 8 vCPUs: the rate stage runs 8 rapira processes, and the capacity stage runs the process count of the suite."
+variable "loader_machine_type" {
+  description = "One load generator VM. With threads_per_core = 1, a c3d-highcpu-8 exposes 4 physical cores and runs one wrk2 or h2load thread per core."
   type        = string
-  default     = "c7a.2xlarge"
-}
-
-variable "loader_instance_type" {
-  description = "One load generator. A c7a.xlarge has 4 vCPUs and runs one wrk2 or h2load thread per vCPU. The ci suite rates keep each loader below 70% busy CPU."
-  type        = string
-  default     = "c7a.xlarge"
+  default     = "c3d-highcpu-8"
 }
 
 variable "loader_count" {
@@ -38,14 +50,31 @@ variable "loader_count" {
   }
 }
 
-variable "ami_id" {
-  description = "Pin an AMI for the life of a baseline set. Null selects the newest Fedora 44 cloud image, which Fedora rebuilds daily."
+variable "image" {
+  description = "Pin a GCE image self-link or project/image name for a baseline set. Null selects the newest Fedora 44 cloud image from fedora-cloud."
   type        = string
   default     = null
+}
+
+variable "ttl_minutes" {
+  description = "Maximum VM lifetime in minutes. GCE deletes each VM and its boot disk when max_run_duration expires."
+  type        = number
+  default     = 90
+
+  validation {
+    condition     = var.ttl_minutes >= 5
+    error_message = "ttl_minutes must be at least 5."
+  }
 }
 
 variable "ssh_cidr" {
   description = "CIDR allowed to ssh. The Makefile injects the operator IP; the default allows nothing real so destroy never prompts."
   type        = string
   default     = "127.0.0.1/32"
+}
+
+variable "network" {
+  description = "VPC network name for the rig VMs and firewall rules."
+  type        = string
+  default     = "default"
 }

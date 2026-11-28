@@ -1,30 +1,30 @@
 output "server_public_ip" {
-  value = aws_instance.server.public_ip
+  value = google_compute_instance.server.network_interface[0].access_config[0].nat_ip
 }
 
 output "server_private_ip" {
-  value = aws_instance.server.private_ip
+  value = google_compute_instance.server.network_interface[0].network_ip
 }
 
 output "loader_public_ips" {
-  value = aws_instance.loader[*].public_ip
+  value = google_compute_instance.loader[*].network_interface[0].access_config[0].nat_ip
 }
 
 output "loader_private_ips" {
-  value = aws_instance.loader[*].private_ip
+  value = google_compute_instance.loader[*].network_interface[0].network_ip
 }
 
-# The AMI the boxes actually run, not the data source's newest image.
-output "ami_id" {
-  value = aws_instance.server.ami
+# The image the VMs actually boot, not the data source's newest family image.
+output "image" {
+  value = google_compute_instance.server.boot_disk[0].initialize_params[0].image
 }
 
-output "server_instance_type" {
-  value = var.server_instance_type
+output "server_machine_type" {
+  value = var.server_machine_type
 }
 
-output "loader_instance_type" {
-  value = var.loader_instance_type
+output "loader_machine_type" {
+  value = var.loader_machine_type
 }
 
 output "loader_count" {
@@ -35,10 +35,18 @@ output "key_file" {
   value = local_sensitive_file.key.filename
 }
 
-output "placement_group" {
-  value = aws_placement_group.rig.name
+output "placement_policy" {
+  value = google_compute_resource_policy.rig.name
 }
 
 output "rig_name" {
   value = var.rig_name
+}
+
+output "zone" {
+  value = var.zone
+}
+
+output "ttl_minutes" {
+  value = var.ttl_minutes
 }

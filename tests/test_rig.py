@@ -372,22 +372,64 @@ class CheckCommandTest(unittest.TestCase):
 
 class NukeScriptTest(unittest.TestCase):
     def test_nuke_scopes_queries_to_rig_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            log = root / "aws.log"
-            fake_aws = bin_dir / "aws"
-            fake_aws.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {log}\n")
-            fake_aws.chmod(0o755)
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REGION="eu-central-1", RIG_NAME="local-dev")
-            proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            calls = log.read_text().splitlines()
-            self.assertGreaterEqual(len(calls), 6)
-            for line in calls:
-                self.assertIn("Name=tag:Project,Values=local-dev", line)
-                self.assertNotIn("rapira-bench", line)
+        cases = [
+            {
+                "name": "empty project lists only rig resources",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                ),
+                "min_calls": 4,
+                "must_contain": [],
+            },
+            {
+                "name": "existing rig resources are deleted by name and zone",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                    "case \"$*\" in\n"
+                    "  *'instances list'*) printf 'local-dev-server\\teurope-west4-a\\nlocal-dev-loader-1\\teurope-west4-a\\n' ;;\n"
+                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-internal\\n' ;;\n"
+                    "  *'resource-policies list'*) printf 'local-dev\\n' ;;\n"
+                    "esac\n"
+                ),
+                "min_calls": 9,
+                "must_contain": [
+                    "compute instances delete local-dev-server --zone=europe-west4-a --quiet",
+                    "compute instances delete local-dev-loader-1 --zone=europe-west4-a --quiet",
+                    "compute firewall-rules delete local-dev-ssh --quiet",
+                    "compute firewall-rules delete local-dev-internal --quiet",
+                    "compute resource-policies delete local-dev --region=europe-west4 --quiet",
+                ],
+            },
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                log = root / "gcloud.log"
+                fake_gcloud = bin_dir / "gcloud"
+                fake_gcloud.write_text(case["fake_script"])
+                fake_gcloud.chmod(0o755)
+                env = dict(
+                    os.environ,
+                    PATH=f"{bin_dir}:{os.environ['PATH']}",
+                    LOG=str(log),
+                    PROJECT="test-proj",
+                    REGION="europe-west4",
+                    RIG_NAME="local-dev",
+                )
+                proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                calls = log.read_text().splitlines()
+                self.assertGreaterEqual(len(calls), case["min_calls"])
+                for line in calls:
+                    self.assertIn("--project=test-proj", line)
+                    self.assertIn("local-dev", line)
+                    self.assertNotIn("rapira-bench", line)
+                for expected in case["must_contain"]:
+                    self.assertTrue(any(expected in line for line in calls), f"missing {expected!r} in {calls}")
 
 
 class ProvisionTest(unittest.TestCase):
