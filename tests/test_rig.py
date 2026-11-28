@@ -30,12 +30,15 @@ def tf_outputs(loader_public, loader_private):
         "server_private_ip": "10.0.0.1",
         "loader_public_ips": loader_public,
         "loader_private_ips": loader_private,
-        "ami_id": "ami-0123",
-        "server_instance_type": "c7a.8xlarge",
-        "loader_instance_type": "c7a.xlarge",
+        "image": "fedora-cloud/fedora-cloud-44-20261115-0-x86-64",
+        "server_machine_type": "c3d-highcpu-16",
+        "loader_machine_type": "c3d-highcpu-8",
         "loader_count": len(loader_public),
         "key_file": "./rig-key.pem",
-        "placement_group": "rapira-bench",
+        "placement_policy": "rapira-bench",
+        "zone": "europe-west4-a",
+        "rig_name": "rapira-bench",
+        "ttl_minutes": 90,
     }
     return json.dumps({name: {"sensitive": False, "type": "string", "value": value} for name, value in values.items()})
 
@@ -83,50 +86,6 @@ FROM_TERRAFORM_CASES = [
     },
 ]
 
-REMAINING_TTL_CASES = [
-    {"name": "deadline in the future", "reply": "1600\n", "now": 1000.4, "expected": 600},
-    {"name": "deadline passed", "reply": "900\n", "now": 1000.0, "expected": -100},
-    {"name": "deadline unreadable over ssh", "reply": SshError("server: exit 1"), "now": 1000.0, "expected": 0},
-    {"name": "deadline file is not a number", "reply": "\n", "now": 1000.0, "expected": 0},
-]
-
-ENSURE_TTL_CASES = [
-    {
-        "name": "extend only the short host",
-        "left": {"server": 600, "loader-1": 100},
-        "needed": 300,
-        "auto_extend": "1",
-        # 300 // 60 + 15 = 20 minutes.
-        "armed": [(["loader-1"], 20)],
-        "error": None,
-    },
-    {
-        "name": "equal to the need is enough",
-        "left": {"server": 300, "loader-1": 300},
-        "needed": 300,
-        "auto_extend": "1",
-        "armed": [],
-        "error": None,
-    },
-    {
-        "name": "long run adds the margin to the need",
-        "left": {"server": 0, "loader-1": 0},
-        "needed": 3000,
-        "auto_extend": "1",
-        # 3000 // 60 + 15 = 65 minutes on each host.
-        "armed": [(["server"], 65), (["loader-1"], 65)],
-        "error": None,
-    },
-    {
-        "name": "AUTO_EXTEND=0 makes a short TTL an error",
-        "left": {"server": 600, "loader-1": 100},
-        "needed": 300,
-        "auto_extend": "0",
-        "armed": [],
-        "error": "TTL on loader-1 expires in 100 s",
-    },
-]
-
 RUN_CASES = [
     {"name": "stdout on exit 0", "returncode": 0, "stdout": b"8\n", "stderr": b"", "timeout": False, "result": "8\n", "error": None},
     {"name": "exit 255 names the host and keeps stderr", "returncode": 255, "stdout": b"", "stderr": b"Connection refused\n", "timeout": False, "result": None, "error": "loader-1: exit 255: nproc\nConnection refused"},
@@ -156,7 +115,7 @@ PROVISION_CASES = [
 PROVISION_CLI_CASES = [
     {
         "name": "a captured nightly directory goes to provisioning with grpc enabled",
-        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
+        "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 0,
         "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0"},
         "nightly_dir": Path("captured"),
@@ -164,7 +123,7 @@ PROVISION_CLI_CASES = [
     },
     {
         "name": "a captured nightly needs its commit prefix",
-        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--ref", "main", "--base", "def5678", "--nightly-dir", "captured"],
+        "argv": ["provision", "--suite", "ci", "--ref", "main", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 1,
         "server_env": None,
         "stderr": "NIGHTLY_DIR requires NIGHTLY",
@@ -172,7 +131,7 @@ PROVISION_CLI_CASES = [
     {
         # An HTTP-only suite sets WITH_GRPC=0.
         "name": "http-only suite disables grpc provisioning",
-        "argv": ["provision", "--ttl", "60", "--suite", "http-only", "--nightly", "abc1234", "--base", "abc1234"],
+        "argv": ["provision", "--suite", "http-only", "--nightly", "abc1234", "--base", "abc1234"],
         "status": 0,
         "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0"},
         "stderr": "",
@@ -180,7 +139,7 @@ PROVISION_CLI_CASES = [
     {
         # A REF build on the box and a base tarball from the binaries release: BASE is valid next to REF.
         "name": "a ref build gets a base from the binaries release",
-        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
+        "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
         "status": 0,
         "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1"},
         "stderr": "",
@@ -188,7 +147,7 @@ PROVISION_CLI_CASES = [
     {
         # make provision passes --base "" when BASE is not set.
         "name": "an empty base is refused",
-        "argv": ["provision", "--ttl", "60", "--suite", "ci", "--nightly", "abc1234", "--base", ""],
+        "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", ""],
         "status": 1,
         "server_env": None,
         "stderr": "ERROR: set BASE=<sha7>",
@@ -244,41 +203,12 @@ class FromTerraformTest(unittest.TestCase):
                     rig = rigmod.from_terraform(tf_dir)
                 self.assertEqual(rig.server, SERVER)
                 self.assertEqual(rig.loaders, case["loaders"])
-                self.assertEqual((rig.server_type, rig.loader_type, rig.ami_id), ("c7a.8xlarge", "c7a.xlarge", "ami-0123"))
+                self.assertEqual(
+                    (rig.server_type, rig.loader_type, rig.image, rig.placement_policy, rig.zone),
+                    ("c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", "rapira-bench", "europe-west4-a"),
+                )
                 self.assertEqual(rig.key_file, tf_dir / "rig-key.pem")
                 set_key.assert_called_once_with(tf_dir / "rig-key.pem")
-
-
-class TtlTest(unittest.TestCase):
-    def test_remaining_ttl_s(self):
-        for case in REMAINING_TTL_CASES:
-            with self.subTest(name=case["name"]):
-                reply = case["reply"]
-                effect = reply if isinstance(reply, Exception) else None
-                with mock.patch("rig.rig.ssh.run", return_value=reply, side_effect=effect), mock.patch("rig.rig.time.time", return_value=case["now"]):
-                    self.assertEqual(rigmod.remaining_ttl_s(SERVER), case["expected"])
-
-    def test_ensure_ttl(self):
-        for case in ENSURE_TTL_CASES:
-            with self.subTest(name=case["name"]):
-                armed = []
-                left = case["left"]
-
-                def remaining(host, *, _left=left):
-                    return _left[host.name]
-
-                def arm(hosts, minutes, *, _armed=armed):
-                    _armed.append(([h.name for h in hosts], minutes))
-
-                with mock.patch.dict(os.environ, {"AUTO_EXTEND": case["auto_extend"]}), \
-                        mock.patch("rig.rig.remaining_ttl_s", side_effect=remaining), \
-                        mock.patch("rig.rig.arm_ttl", side_effect=arm):
-                    if case["error"]:
-                        with self.assertRaisesRegex(RuntimeError, case["error"]):
-                            rigmod.ensure_ttl([SERVER, LOADER_1], case["needed"])
-                    else:
-                        rigmod.ensure_ttl([SERVER, LOADER_1], case["needed"])
-                self.assertEqual(armed, case["armed"])
 
 
 class SshTest(unittest.TestCase):
@@ -372,22 +302,85 @@ class CheckCommandTest(unittest.TestCase):
 
 class NukeScriptTest(unittest.TestCase):
     def test_nuke_scopes_queries_to_rig_name(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            log = root / "aws.log"
-            fake_aws = bin_dir / "aws"
-            fake_aws.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {log}\n")
-            fake_aws.chmod(0o755)
-            env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", REGION="eu-central-1", RIG_NAME="local-dev")
-            proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            calls = log.read_text().splitlines()
-            self.assertGreaterEqual(len(calls), 6)
-            for line in calls:
-                self.assertIn("Name=tag:Project,Values=local-dev", line)
-                self.assertNotIn("rapira-bench", line)
+        cases = [
+            {
+                "name": "empty project lists only rig resources",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                ),
+                "min_calls": 4,
+                "must_contain": [],
+            },
+            {
+                "name": "existing rig resources are deleted by name and zone",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                    "case \"$*\" in\n"
+                    "  *'instances list'*) printf 'local-dev-server\\teurope-west4-a\\nlocal-dev-loader-1\\teurope-west4-a\\n' ;;\n"
+                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-internal\\nlocal-dev-deny-ingress\\n' ;;\n"
+                    "  *'resource-policies list'*) printf 'local-dev\\n' ;;\n"
+                    "esac\n"
+                ),
+                "rc": 0,
+                "min_calls": 10,
+                "must_contain": [
+                    "compute instances delete local-dev-server --zone=europe-west4-a --quiet",
+                    "compute instances delete local-dev-loader-1 --zone=europe-west4-a --quiet",
+                    "compute firewall-rules delete local-dev-ssh --quiet",
+                    "compute firewall-rules delete local-dev-internal --quiet",
+                    "compute firewall-rules delete local-dev-deny-ingress --quiet",
+                    "compute resource-policies delete local-dev --region=europe-west4 --quiet",
+                ],
+                "must_not_contain": [],
+            },
+            {
+                "name": "failed instance deletion retains deny firewall rules",
+                "fake_script": (
+                    "#!/usr/bin/env bash\n"
+                    "printf '%s\\n' \"$*\" >> \"$LOG\"\n"
+                    "case \"$*\" in\n"
+                    "  *'instances list'*) printf 'local-dev-server\\teurope-west4-a\\n' ;;\n"
+                    "  *'firewall-rules list'*) printf 'local-dev-ssh\\nlocal-dev-deny-ingress\\n' ;;\n"
+                    "  *'instances delete'*) echo 'permission denied' >&2; exit 1 ;;\n"
+                    "esac\n"
+                ),
+                "rc": 1,
+                "min_calls": 5,
+                "must_contain": ["compute instances delete local-dev-server --zone=europe-west4-a --quiet"],
+                "must_not_contain": ["compute firewall-rules delete"],
+            },
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                log = root / "gcloud.log"
+                fake_gcloud = bin_dir / "gcloud"
+                fake_gcloud.write_text(case["fake_script"])
+                fake_gcloud.chmod(0o755)
+                env = dict(
+                    os.environ,
+                    PATH=f"{bin_dir}:{os.environ['PATH']}",
+                    LOG=str(log),
+                    PROJECT="test-proj",
+                    REGION="europe-west4",
+                    RIG_NAME="local-dev",
+                )
+                proc = subprocess.run(["bash", str(ROOT / "terraform/nuke.sh")], env=env, capture_output=True, text=True, check=False)
+                self.assertEqual(proc.returncode, case.get("rc", 0), proc.stderr)
+                calls = log.read_text().splitlines()
+                self.assertGreaterEqual(len(calls), case["min_calls"])
+                for line in calls:
+                    self.assertIn("--project=test-proj", line)
+                    self.assertIn("local-dev", line)
+                    self.assertNotIn("rapira-bench", line)
+                for expected in case["must_contain"]:
+                    self.assertTrue(any(expected in line for line in calls), f"missing {expected!r} in {calls}")
+                for forbidden in case.get("must_not_contain", []):
+                    self.assertFalse(any(forbidden in line for line in calls), f"unexpected {forbidden!r} in {calls}")
 
 
 class ProvisionTest(unittest.TestCase):
@@ -403,7 +396,7 @@ class ProvisionTest(unittest.TestCase):
                 home.mkdir()
             (homes["server"] / "nightly").mkdir()
             (homes["server"] / "nightly/stale").touch()
-            rig = Rig(SERVER, (LOADER_1, LOADER_2), "c7a.8xlarge", "c7a.xlarge", "ami-0123", Path("k"))
+            rig = Rig(SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
             real_run = subprocess.run
 
             def local_transfer(argv, **kwargs):
@@ -415,10 +408,10 @@ class ProvisionTest(unittest.TestCase):
                 return real_run(["cp", "-r", argv[-2], str(homes["server"] / remote)], **kwargs)
 
             commands = []
-            with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.arm_ttl"), mock.patch("rig.rig.ssh.stage_tree"), \
+            with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
                     mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs: commands.extend(jobs) or [""] * len(jobs)), \
                     mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
-                rigmod.provision(rig, ttl_min=60, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured)
+                rigmod.provision(rig, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured)
             self.assertEqual((homes["server"] / "nightly/archive.tar.gz").read_bytes(), b"captured archive")
             self.assertFalse((homes["server"] / "nightly/stale").exists())
             self.assertEqual(list(homes["loader-1"].iterdir()), [])
@@ -428,7 +421,7 @@ class ProvisionTest(unittest.TestCase):
     def test_provision(self):
         for case in PROVISION_CASES:
             with self.subTest(name=case["name"]):
-                rig = Rig(SERVER, (LOADER_1, LOADER_2), "c7a.8xlarge", "c7a.xlarge", "ami-0123", Path("k"))
+                rig = Rig(SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
                 jobs = []
 
                 def fake_run_many(batch, *, timeout=None, _jobs=jobs, _results=case["results"]):
@@ -438,14 +431,12 @@ class ProvisionTest(unittest.TestCase):
                     return ["" for _ in batch]
 
                 with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                        mock.patch("rig.rig.ssh.run_many", side_effect=fake_run_many), \
-                        mock.patch("rig.rig.arm_ttl") as arm:
+                        mock.patch("rig.rig.ssh.run_many", side_effect=fake_run_many):
                     if case["error"]:
                         with self.assertRaisesRegex(SshError, case["error"]):
-                            rigmod.provision(rig, ttl_min=60, server_env=case["env"])
+                            rigmod.provision(rig, server_env=case["env"])
                     else:
-                        rigmod.provision(rig, ttl_min=60, server_env=case["env"])
-                arm.assert_called_once_with([SERVER, LOADER_1, LOADER_2], 60)
+                        rigmod.provision(rig, server_env=case["env"])
                 self.assertEqual(jobs[-1], [
                     ("server", case["server_cmd"]),
                     ("loader-1", "bash bench-rig/box/provision-loader.sh"),
@@ -479,7 +470,6 @@ class ProvisionCommandTest(unittest.TestCase):
                     else:
                         provision.assert_called_once_with(
                             mock.sentinel.rig,
-                            ttl_min=60,
                             server_env=case["server_env"],
                             nightly_dir=case.get("nightly_dir"),
                             base_dir=case.get("base_dir"),

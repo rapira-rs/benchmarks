@@ -1,78 +1,79 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGION=${REGION:-eu-central-1}
+PROJECT=${PROJECT:-rustatian}
+REGION=${REGION:-europe-west4}
 RIG_NAME=${RIG_NAME:-rapira-bench}
-TAGF=Name=tag:Project,Values=$RIG_NAME
+LABEL_FILTER="labels.project=$RIG_NAME"
 
-awsx() {
-  command aws --region "$REGION" "$@"
+gcloudx() {
+  command gcloud "--project=$PROJECT" "$@"
 }
 
-ids=$(awsx ec2 describe-instances --filters "$TAGF" \
-  Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped \
-  --query 'Reservations[].Instances[].InstanceId' --output text)
-sgs=$(awsx ec2 describe-security-groups --filters "$TAGF" --query 'SecurityGroups[].GroupId' --output text)
-pgs=$(awsx ec2 describe-placement-groups --filters "$TAGF" --query 'PlacementGroups[].GroupName' --output text)
-keys=$(awsx ec2 describe-key-pairs --filters "$TAGF" --query 'KeyPairs[].KeyName' --output text)
+instances=$(gcloudx compute instances list --filter="$LABEL_FILTER" --format='value(name,zone.basename())')
+firewalls=$(gcloudx compute firewall-rules list --filter="name=(${RIG_NAME}-ssh ${RIG_NAME}-internal ${RIG_NAME}-deny-ingress)" --format='value(name)')
+policies=$(gcloudx compute resource-policies list --regions="$REGION" --filter="name=$RIG_NAME" --format='value(name)')
 
-echo "nuke will delete (tag Project=$RIG_NAME only):"
-echo "  instances: ${ids:-none}"
-echo "  security groups: ${sgs:-none}"
-echo "  placement groups: ${pgs:-none}"
-echo "  key pairs: ${keys:-none}"
-
-if [ -n "$ids" ]; then
-  # shellcheck disable=SC2086
-  awsx ec2 terminate-instances --instance-ids $ids >/dev/null
-  echo "waiting for termination"
-  # shellcheck disable=SC2086
-  awsx ec2 wait instance-terminated --instance-ids $ids
-fi
+echo "nuke will delete (project=$PROJECT, label project=$RIG_NAME only):"
+echo "  instances: ${instances:-none}"
+echo "  firewalls: ${firewalls:-none}"
+echo "  placement policies: ${policies:-none}"
 
 err=$(mktemp)
 trap 'rm -f "$err"' EXIT
 rc=0
+inst_rc=0
 
-for g in $sgs; do
-  ok=0
-  for _ in $(seq 1 18); do
-    if awsx ec2 delete-security-group --group-id "$g" 2>"$err"; then
-      echo "deleted security group $g"
-      ok=1
-      break
+if [ -n "$instances" ]; then
+  while read -r name zone; do
+    [ -n "$name" ] || continue
+    if gcloudx compute instances delete "$name" --zone="$zone" --quiet 2>"$err"; then
+      echo "deleted instance $name ($zone)"
+    elif grep -q 'not found' "$err"; then
+      echo "instance $name ($zone) already deleted"
+    else
+      cat "$err" >&2
+      echo "ERROR: could not delete instance $name ($zone); rerun make nuke" >&2
+      rc=1
+      inst_rc=1
     fi
-    grep -q 'NotFound' "$err" && { ok=1; break; }
-    echo "  $g still in use; retrying in 10s"
-    sleep 10
-  done
-  [ "$ok" = 1 ] || { echo "ERROR: could not delete security group $g; rerun make nuke"; rc=1; }
-done
+  done <<<"$instances"
+fi
 
-for p in $pgs; do
+if [ "$inst_rc" = 0 ]; then
+  for fw in $firewalls; do
+    if gcloudx compute firewall-rules delete "$fw" --quiet 2>"$err"; then
+      echo "deleted firewall rule $fw"
+    elif grep -q 'not found' "$err"; then
+      echo "firewall rule $fw already deleted"
+    else
+      cat "$err" >&2
+      echo "ERROR: could not delete firewall rule $fw; rerun make nuke" >&2
+      rc=1
+    fi
+  done
+else
+  echo "skipping firewall deletion because an instance remains; rerun make nuke" >&2
+fi
+
+for p in $policies; do
   ok=0
   for _ in $(seq 1 6); do
-    if awsx ec2 delete-placement-group --group-name "$p" 2>"$err"; then
-      echo "deleted placement group $p"
+    if gcloudx compute resource-policies delete "$p" --region="$REGION" --quiet 2>"$err"; then
+      echo "deleted placement policy $p"
       ok=1
       break
     fi
-    grep -q 'Unknown' "$err" && { ok=1; break; }
+    grep -q 'not found' "$err" && { ok=1; break; }
+    echo "  $p still in use; retrying in 10s"
     sleep 10
   done
-  [ "$ok" = 1 ] || { echo "ERROR: could not delete placement group $p; rerun make nuke"; rc=1; }
-done
-
-for k in $keys; do
-  awsx ec2 delete-key-pair --key-name "$k" >/dev/null
-  echo "deleted key pair $k"
+  [ "$ok" = 1 ] || { cat "$err" >&2; echo "ERROR: could not delete placement policy $p; rerun make nuke" >&2; rc=1; }
 done
 
 echo "leftover sweep (reported, not deleted):"
-vols=$(awsx ec2 describe-volumes --filters "$TAGF" Name=status,Values=available --query 'Volumes[].VolumeId' --output text)
-enis=$(awsx ec2 describe-network-interfaces --filters "$TAGF" Name=status,Values=available --query 'NetworkInterfaces[].NetworkInterfaceId' --output text)
-echo "  volumes: ${vols:-none}"
-echo "  network interfaces: ${enis:-none}"
+disks=$(gcloudx compute disks list --filter="$LABEL_FILTER AND -users:*" --format='value(name,zone.basename())')
+echo "  unattached disks: ${disks:-none}"
 if [ "$rc" = 0 ]; then
   echo "nuke done; a later 'make up' recreates everything (run it after this, never before)"
 else

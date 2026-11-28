@@ -1,62 +1,32 @@
-provider "aws" {
-  region = var.region
+provider "google" {
+  project = var.project_id
+  region  = var.region
+  zone    = var.zone
 
-  # Every resource, root volumes included, carries this tag so `make nuke`
-  # can find the rig without terraform state.
-  default_tags {
-    tags = {
-      Project = var.rig_name
-    }
+  # Every labeled resource carries this label so `make nuke` can find the rig
+  # without terraform state.
+  default_labels = {
+    project = var.rig_name
   }
 }
 
-data "aws_ami" "fedora" {
-  count       = var.ami_id == null ? 1 : 0
-  most_recent = true
-  owners      = ["125523088429"] # Fedora infra account
-
-  filter {
-    name   = "name"
-    values = ["Fedora-Cloud-Base-AmazonEC2.x86_64-44-*"]
-  }
-
-  filter {
-    name   = "architecture"
-    values = ["x86_64"]
-  }
-
-  filter {
-    name   = "state"
-    values = ["available"]
-  }
-}
-
-data "aws_vpc" "default" {
-  default = true
-}
-
-data "aws_subnet" "az" {
-  vpc_id            = data.aws_vpc.default.id
-  availability_zone = var.az
-  default_for_az    = true
+data "google_compute_image" "fedora" {
+  count   = var.image == null ? 1 : 0
+  project = "fedora-cloud"
+  family  = "fedora-cloud-44-x86-64"
 }
 
 locals {
-  ami_id = var.ami_id != null ? var.ami_id : data.aws_ami.fedora[0].id
-  # The user data is one fixed file: a change of user_data stops and starts the
-  # instances, and the bootstrap runs only at the first boot of an instance.
-  # The provision scripts set the TTL over ssh.
-  user_data = file("${path.module}/cloud-init/bootstrap.sh")
+  image           = var.image != null ? var.image : data.google_compute_image.fedora[0].self_link
+  max_run_seconds = var.ttl_minutes * 60
+  common_metadata = {
+    "ssh-keys"               = "fedora:${trimspace(tls_private_key.rig.public_key_openssh)}"
+    "block-project-ssh-keys" = "true"
+  }
 }
 
 resource "tls_private_key" "rig" {
   algorithm = "ED25519"
-}
-
-resource "aws_key_pair" "rig" {
-  key_name = var.rig_name
-  # trimspace: the tls provider appends a newline that EC2 rejects as invalid format.
-  public_key = trimspace(tls_private_key.rig.public_key_openssh)
 }
 
 # The key file has the OpenSSH format, which every ssh client reads. An ssh
@@ -68,108 +38,180 @@ resource "local_sensitive_file" "key" {
   file_permission = "0600"
 }
 
-resource "aws_placement_group" "rig" {
-  name     = var.rig_name
-  strategy = "cluster"
-}
+resource "google_compute_resource_policy" "rig" {
+  name   = var.rig_name
+  region = var.region
 
-resource "aws_security_group" "rig" {
-  name        = var.rig_name
-  description = "rapira bench rig: ssh from the operator, bench traffic SG-internal"
-  vpc_id      = data.aws_vpc.default.id
-
-  ingress {
-    description = "ssh from the operator IP"
-    from_port   = 22
-    to_port     = 22
-    protocol    = "tcp"
-    cidr_blocks = [var.ssh_cidr]
-  }
-
-  ingress {
-    description = "bench traffic between the rig boxes"
-    from_port   = 0
-    to_port     = 65535
-    protocol    = "tcp"
-    self        = true
-  }
-
-  egress {
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
-    cidr_blocks = ["0.0.0.0/0"]
+  group_placement_policy {
+    collocation = "COLLOCATED"
   }
 }
 
-resource "aws_instance" "server" {
-  ami                                  = local.ami_id
-  instance_type                        = var.server_instance_type
-  subnet_id                            = data.aws_subnet.az.id
-  vpc_security_group_ids               = [aws_security_group.rig.id]
-  key_name                             = aws_key_pair.rig.key_name
-  placement_group                      = aws_placement_group.rig.name
-  associate_public_ip_address          = true
-  user_data                            = local.user_data
-  instance_initiated_shutdown_behavior = "terminate"
+resource "google_compute_firewall" "ssh" {
+  name        = "${var.rig_name}-ssh"
+  description = "rapira bench rig: ssh from the operator IP"
+  network     = var.network
+  direction   = "INGRESS"
+  priority    = 1000
 
-  root_block_device {
-    # The Fedora cloud AMI root is 5 GiB; two release builds plus debuginfo need more.
-    volume_size = 40
-    volume_type = "gp3"
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
   }
 
-  metadata_options {
-    http_tokens = "required"
+  source_ranges = [var.ssh_cidr]
+  target_tags   = [var.rig_name]
+}
+
+resource "google_compute_firewall" "internal" {
+  name        = "${var.rig_name}-internal"
+  description = "rapira bench rig: bench traffic between the rig VMs"
+  network     = var.network
+  direction   = "INGRESS"
+  priority    = 1000
+
+  allow {
+    protocol = "tcp"
+    ports    = ["0-65535"]
   }
 
-  tags = {
-    Name = "${var.rig_name}-server"
-    Role = "server"
+  source_tags = [var.rig_name]
+  target_tags = [var.rig_name]
+}
+
+# Block default VPC allow rules (priority 65534) for tagged rig VMs so only
+# operator SSH and rig-internal traffic can reach them.
+resource "google_compute_firewall" "deny_ingress" {
+  name        = "${var.rig_name}-deny-ingress"
+  description = "rapira bench rig: deny all other ingress to tagged rig VMs"
+  network     = var.network
+  direction   = "INGRESS"
+  priority    = 2000
+
+  deny {
+    protocol = "all"
   }
 
-  # Dependents are destroyed first, so this edge makes destroy terminate the
-  # instances before it deletes the local key file: a partially failed
-  # destroy must keep the ssh path to boxes that still bill.
-  depends_on = [local_sensitive_file.key]
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = [var.rig_name]
+}
+
+resource "google_compute_instance" "server" {
+  name         = "${var.rig_name}-server"
+  machine_type = var.server_machine_type
+  zone         = var.zone
+  tags         = [var.rig_name]
+
+  labels = {
+    project = var.rig_name
+    role    = "server"
+  }
+
+  boot_disk {
+    auto_delete = true
+    initialize_params {
+      # The Fedora cloud image root is 10 GiB; release builds and PGO need more.
+      image = local.image
+      size  = 40
+      type  = "pd-balanced"
+    }
+  }
+
+  network_interface {
+    network  = var.network
+    nic_type = "GVNIC"
+    access_config {}
+  }
+
+  # Disable SMT so each vCPU maps to one physical core.
+  advanced_machine_features {
+    threads_per_core = 1
+  }
+
+  resource_policies = [google_compute_resource_policy.rig.self_link]
+
+  # Compact placement and max_run_duration require non-restarting VMs that
+  # terminate on host maintenance and delete automatically at expiry.
+  scheduling {
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "DELETE"
+    max_run_duration {
+      seconds = local.max_run_seconds
+    }
+  }
+
+  metadata = local.common_metadata
+
+  # Dependents are destroyed first, so these edges keep the key file and
+  # firewall rules (including deny-ingress) active until the server is deleted.
+  depends_on = [
+    local_sensitive_file.key,
+    google_compute_firewall.ssh,
+    google_compute_firewall.internal,
+    google_compute_firewall.deny_ingress,
+  ]
 
   lifecycle {
-    # Fedora rebuilds the AMI daily and ami is ForceNew; a re-apply must not
-    # replace a provisioned rig.
-    ignore_changes = [ami]
+    # Fedora publishes new images regularly; a re-apply must not replace a
+    # provisioned rig when the family advances.
+    ignore_changes = [boot_disk[0].initialize_params[0].image]
   }
 }
 
-resource "aws_instance" "loader" {
+resource "google_compute_instance" "loader" {
   count = var.loader_count
 
-  ami                                  = local.ami_id
-  instance_type                        = var.loader_instance_type
-  subnet_id                            = data.aws_subnet.az.id
-  vpc_security_group_ids               = [aws_security_group.rig.id]
-  key_name                             = aws_key_pair.rig.key_name
-  placement_group                      = aws_placement_group.rig.name
-  associate_public_ip_address          = true
-  user_data                            = local.user_data
-  instance_initiated_shutdown_behavior = "terminate"
+  name         = "${var.rig_name}-loader-${count.index + 1}"
+  machine_type = var.loader_machine_type
+  zone         = var.zone
+  tags         = [var.rig_name]
 
-  root_block_device {
-    volume_size = 40
-    volume_type = "gp3"
+  labels = {
+    project = var.rig_name
+    role    = "loader"
   }
 
-  metadata_options {
-    http_tokens = "required"
+  boot_disk {
+    auto_delete = true
+    initialize_params {
+      image = local.image
+      size  = 40
+      type  = "pd-balanced"
+    }
   }
 
-  tags = {
-    Name = "${var.rig_name}-loader-${count.index + 1}"
-    Role = "loader"
+  network_interface {
+    network  = var.network
+    nic_type = "GVNIC"
+    access_config {}
   }
 
-  depends_on = [local_sensitive_file.key]
+  advanced_machine_features {
+    threads_per_core = 1
+  }
+
+  resource_policies = [google_compute_resource_policy.rig.self_link]
+
+  scheduling {
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "DELETE"
+    max_run_duration {
+      seconds = local.max_run_seconds
+    }
+  }
+
+  metadata = local.common_metadata
+
+  depends_on = [
+    local_sensitive_file.key,
+    google_compute_firewall.ssh,
+    google_compute_firewall.internal,
+    google_compute_firewall.deny_ingress,
+  ]
 
   lifecycle {
-    ignore_changes = [ami]
+    ignore_changes = [boot_disk[0].initialize_params[0].image]
   }
 }

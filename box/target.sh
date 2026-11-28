@@ -12,7 +12,7 @@ tag=${2:?tag}
 
 start() {
   local procs=${1:?processes} bindir=${2:?binary dir} mode=$3 entry tpl=${5:-servers/rapira/http.toml.tpl}
-  local bin=$bindir/bin/rapira toml=$BENCH/run/$tag.toml
+  local bin=$bindir/bin/rapira toml=$BENCH/run/$tag.toml pool_key=processes
   entry=$(expand_path "$4")
   case "$mode" in
   worker | classic | dispatcher) ;;
@@ -23,8 +23,11 @@ start() {
   [ -x "$bin" ] || die "$bin is missing; provision the server"
   [ -f "$entry" ] || die "$entry is missing"
   [ -f "$tpl" ] || die "$tpl is missing"
+  if rapira_is_zts "$bin"; then
+    pool_key=workers
+  fi
   ensure_port_free
-  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG"
+  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "POOL_KEY=$pool_key" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG"
   launch rapira "$tag" "$bin" serve "$toml"
   wait_listener "$tag" "$bin"
   if [ "$mode" = grpc ]; then
@@ -32,7 +35,7 @@ start() {
   else
     wait_answer "$tag"
   fi
-  verify_children "$tag" "$pid" "$procs" rapira
+  verify_workers "$tag" "$pid" "$procs" rapira "$pool_key"
   echo "pid=$pid"
   echo "config=$toml"
 }
@@ -48,10 +51,18 @@ stop)
   wait_port_free 20 || die "$tag: :$PORT is busy after the stop"
   ;;
 probe)
-  # The worker pids: the children of each process of the target.
+  # The worker ids: child pids for NTS builds, or rapira-{http,grpc}-* thread ids for ZTS builds.
+  use_threads=0
+  if [ -f "$BENCH/run/$tag.toml" ] && grep -q '^workers = ' "$BENCH/run/$tag.toml"; then
+    use_threads=1
+  fi
   for file in "$BENCH/run/$tag".*.pid; do
     [ -f "$file" ] || continue
-    pgrep -P "$(cat "$file")" || true
+    if [ "$use_threads" = 1 ]; then
+      worker_tids "$(cat "$file")" || true
+    else
+      pgrep -P "$(cat "$file")" || true
+    fi
   done | sort -n | tr '\n' ' ' | sed 's/ $//'
   echo
   log_bytes "$tag"

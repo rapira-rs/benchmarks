@@ -16,14 +16,14 @@ class Snapshot:
     """One `box/snapshot.sh` output. `conns` is None on a loader."""
 
     cpu: tuple[int, int]
-    ena: dict[str, int]
+    nic: dict[str, int]
     conns: tuple[int, int] | None
 
 
 def parse_snapshot(text: str) -> Snapshot:
-    """Read the cpu, ena, and conns lines of a snapshot."""
+    """Read the cpu, nic, and conns lines of a snapshot."""
     cpu = None
-    ena = {}
+    nic = {}
     conns = None
     for line in text.splitlines():
         parts = line.split()
@@ -33,17 +33,17 @@ def parse_snapshot(text: str) -> Snapshot:
             if len(parts) < 3:
                 raise ValueError(f"malformed cpu line: {line!r}")
             cpu = (int(parts[1]), int(parts[2]))
-        elif parts[0] == "ena":
+        elif parts[0] == "nic":
             if len(parts) < 3:
-                raise ValueError(f"malformed ena line: {line!r}")
-            ena[parts[1]] = int(parts[2])
+                raise ValueError(f"malformed nic line: {line!r}")
+            nic[parts[1]] = int(parts[2])
         elif parts[0] == "conns":
             if len(parts) < 3:
                 raise ValueError(f"malformed conns line: {line!r}")
             conns = (int(parts[1]), int(parts[2]))
     if cpu is None:
         raise ValueError("snapshot has no cpu line")
-    return Snapshot(cpu=cpu, ena=ena, conns=conns)
+    return Snapshot(cpu=cpu, nic=nic, conns=conns)
 
 
 def split_window_snapshot(text: str) -> tuple[str, str]:
@@ -69,11 +69,11 @@ def cpu_pct(before: Snapshot, after: Snapshot) -> int:
     return 100 * busy // total
 
 
-def ena_delta(before: Snapshot, after: Snapshot) -> dict[str, int]:
-    """The counters that increased during the window, with the positive change."""
+def nic_delta(before: Snapshot, after: Snapshot) -> dict[str, int]:
+    """The NIC drop or allocation-failure counters that increased during the window."""
     delta = {}
-    for name, value in after.ena.items():
-        change = value - before.ena.get(name, 0)
+    for name, value in after.nic.items():
+        change = value - before.nic.get(name, 0)
         if change > 0:
             delta[name] = change
     return delta
@@ -114,12 +114,12 @@ def skew_flag(calibration_ms: dict[str, list[float]]) -> dict:
     return {}
 
 
-def stage_void(loader_ena: dict[str, dict[str, int]]) -> str | None:
-    """The void reason when the network shaped a loader during the stage."""
-    for loader, delta in loader_ena.items():
+def stage_void(loader_nic: dict[str, dict[str, int]]) -> str | None:
+    """The void reason when a loader NIC dropped packets during the stage."""
+    for loader, delta in loader_nic.items():
         if delta:
             counter, change = next(iter(delta.items()))
-            return f"loader {loader} throttled: {counter}={change}"
+            return f"loader {loader} dropped packets: {counter}={change}"
     return None
 
 

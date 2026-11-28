@@ -19,7 +19,8 @@ WORKFLOW = ROOT / ".github/workflows/bench.yml"
 
 BASE_SHA = "def5678901234567890123456789012345678901"
 BASE_VERSION = VERSION.replace("abc1234", "def5678")
-BASE_ASSET = ASSET.replace("abc1234", "def5678")
+# Baseline builds in binaries can remain on PHP 8.5 while nightly builds move to PHP 8.6.
+BASE_ASSET = f"rapira-v{BASE_VERSION}-php8.5-linux-x86_64.tar.gz"
 BASE_SUMS = SUMS.replace("abc1234", "def5678")
 
 READY_CASES = [
@@ -45,8 +46,9 @@ INDEX_CASES = [
 ]
 
 UP_CASES = [
-    {"name": "first zone has capacity", "retry": "0", "zones": ["AZ=eu-central-1a"]},
-    {"name": "capacity retry keeps both captured directories", "retry": "1", "zones": ["AZ=eu-central-1a", "AZ=eu-central-1b"]},
+    {"name": "first zone has capacity", "retry": "0", "rc": 0, "zones": ["ZONE=europe-west4-a"]},
+    {"name": "capacity retry keeps both captured directories", "retry": "1", "rc": 0, "zones": ["ZONE=europe-west4-a", "ZONE=europe-west4-b"]},
+    {"name": "non-capacity failure stops without retrying zone b", "retry": "other", "rc": 1, "zones": ["ZONE=europe-west4-a"]},
 ]
 
 GH = '''
@@ -117,7 +119,10 @@ calls = json.loads(path.read_text()) if path.exists() else []
 calls.append(sys.argv[1:])
 path.write_text(json.dumps(calls))
 if os.environ["RETRY"] == "1" and len(calls) == 1:
-    print("api error InsufficientInstanceCapacity: no capacity")
+    print("Error: Error waiting for instance to create: The zone 'projects/rustatian/zones/europe-west4-a' does not have enough resources available to fulfill the request.  '(resource type:compute)'.")
+    sys.exit(1)
+if os.environ["RETRY"] == "other":
+    print("ERROR: apply failed; a partial rig may be billing, run 'make down'.")
     sys.exit(1)
 '''
 
@@ -159,8 +164,8 @@ def executable(path, body):
 
 def make_release_assets(versions):
     assets = []
-    for idx, (ver, created) in enumerate(versions):
-        assets.append({"name": f"rapira-v{ver}-php8.5-linux-x86_64.tar.gz", "created_at": created, "id": idx * 2 + 1})
+    for idx, (ver, php_minor, created) in enumerate(versions):
+        assets.append({"name": f"rapira-v{ver}-php{php_minor}-linux-x86_64.tar.gz", "created_at": created, "id": idx * 2 + 1})
         assets.append({"name": f"rapira-v{ver}-SHA256SUMS.txt", "created_at": created, "id": idx * 2 + 2})
     return json.dumps({"assets": assets})
 
@@ -180,7 +185,7 @@ class WorkflowTest(unittest.TestCase):
                 for upload, name in {"run": "Upload the run file", "raw": "Upload the raw evidence"}.items():
                     if outcomes[upload] == "missing":
                         outcomes[upload] = "failure" if field(step(name), "if-no-files-found", 10) == "error" else "success"
-                steps = {"suite": "Run the ci suite", "binary": "Upload the new binary", "run": "Upload the run file", "raw": "Upload the raw evidence", "pgo": "Make the PGO profile", "down": "Destroy the rig", "nuke": "Remove tagged leftovers"}
+                steps = {"suite": "Run the ci suite", "binary": "Upload the new binary", "run": "Upload the run file", "raw": "Upload the raw evidence", "pgo": "Make the PGO profile", "down": "Destroy the rig", "nuke": "Remove labeled leftovers"}
                 context = {f"steps.{field(step(steps[name]), 'id', 8)}.outcome": outcome for name, outcome in outcomes.items()}
                 ready = expression(field(job("bench"), "ready", 6), context, case["status"])
                 self.assertEqual(ready, case["ready"])
@@ -248,9 +253,18 @@ class WorkflowTest(unittest.TestCase):
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 executable(root / "make", MAKE)
-                env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", RETRY=case["retry"], SHA7="abc1234", BASE7="def5678", AMI="ami-test", RUNNER_TEMP=str(root / "runner"))
+                env = dict(
+                    os.environ,
+                    PATH=f"{root}:{os.environ['PATH']}",
+                    RETRY=case["retry"],
+                    SHA7="abc1234",
+                    BASE7="def5678",
+                    IMAGE="fedora-cloud/fedora-cloud-44-test",
+                    TTL="120",
+                    RUNNER_TEMP=str(root / "runner"),
+                )
                 proc = subprocess.run(["bash", "-e", "-c", script("Create and provision the rig")], cwd=root, env=env, capture_output=True, text=True, check=False)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
                 calls = json.loads((root / "make.json").read_text())
                 ups = [args for args in calls if args[0] == "up"]
                 self.assertEqual(len(ups), len(case["zones"]))
@@ -258,15 +272,34 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn(f"NIGHTLY_DIR={root / 'runner/binary'}", args)
                     self.assertIn(f"BASE_DIR={root / 'runner/base'}", args)
                     self.assertIn(zone, args)
-                    self.assertIn("AMI=ami-test", args)
+                    self.assertIn("IMAGE=fedora-cloud/fedora-cloud-44-test", args)
+                    self.assertIn("TTL=120", args)
+
+    def test_makefile_up_does_not_echo_capacity_token(self):
+        # bench.yml greps up.log for GCE capacity errors; Makefile must not print those strings unconditionally.
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertNotIn("ZONE_RESOURCE_POOL_EXHAUSTED", makefile)
+        self.assertNotIn("does not have enough resources available", makefile)
+
+    def test_resolve_fails_when_multiple_base_assets_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc, env = self._run_resolve(root)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            env["BASE_ASSET"] = f"{BASE_ASSET}\nrapira-v{BASE_VERSION}-php8.6-linux-x86_64.tar.gz"
+            proc = subprocess.run(["bash", "-e", "-c", script("Resolve the nightly and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("found 2", proc.stdout + proc.stderr)
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_prune_keeps_newest_ten_and_baseline_using_real_jq(self):
-        # 12 builds: oldest is baseline def5678, second oldest is 0123abc (must be deleted), newest 10 stay.
+        # 13 builds: oldest is baseline def5678, second oldest is 0123abc (no retained sibling -> deletes tarball + sums),
+        # third oldest is 0000000 php8.5 (retained php8.6 sibling in newest 10 -> deletes tarball only, keeps sums).
         versions = [
-            ("0.8.1-nightly.def5678", "2026-10-01T00:00:00Z"),
-            ("0.9.0-nightly.0123abc", "2026-10-02T00:00:00Z"),
-            *[(f"0.9.2-nightly.{i:07x}", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
+            ("0.8.1-nightly.def5678", "8.5", "2026-10-01T00:00:00Z"),
+            ("0.9.0-nightly.0123abc", "8.5", "2026-10-02T00:00:00Z"),
+            ("0.9.2-nightly.0000000", "8.5", "2026-10-03T00:00:00Z"),
+            *[(f"0.9.2-nightly.{i:07x}", "8.6", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -278,6 +311,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             deleted = json.loads((root / "deleted.json").read_text())
             self.assertEqual(deleted, [
+                "rapira-v0.9.2-nightly.0000000-php8.5-linux-x86_64.tar.gz",
                 "rapira-v0.9.0-nightly.0123abc-php8.5-linux-x86_64.tar.gz",
                 "rapira-v0.9.0-nightly.0123abc-SHA256SUMS.txt",
             ])

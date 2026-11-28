@@ -1,6 +1,6 @@
 # Rapira benchmarks
 
-This repository runs paired benchmarks and PGO profile collection for [rapira](https://github.com/rapira-rs/rapira) on Amazon EC2. Each run measures a `new` build and a `base` build back to back on the same instances: one `c7a.2xlarge` server and two `c7a.xlarge` loaders. Every CI run uses the fixed baseline build named in `suites/ci.toml`.
+This repository runs paired benchmarks and PGO profile collection for [rapira](https://github.com/rapira-rs/rapira) on Google Compute Engine. Each run measures a `new` build and a `base` build back to back on the same instances: one `c3d-highcpu-16` server (8 physical cores, SMT disabled) and two `c3d-highcpu-8` loaders (4 physical cores each, SMT disabled). Every CI run uses the fixed baseline build named in `suites/ci.toml`.
 
 ## What is tested
 

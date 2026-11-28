@@ -1,0 +1,5 @@
+# `make up TF_BACKEND=gcs` copies this file to backend.tf. The bucket and
+# prefix settings come from TF_CLI_ARGS_init.
+terraform {
+  backend "gcs" {}
+}

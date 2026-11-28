@@ -13,14 +13,14 @@ This document defines how the rig measures each target, calculates summary delta
 
 ## Rig rules
 
-- Run benchmarks only on the EC2 rig: one server and `LOADER_COUNT` loaders in one cluster placement group.
-- Run one target at a time on the server and send all load traffic to the server private IPv4 address.
+- Run benchmarks only on the GCE rig: one server and `LOADER_COUNT` loaders in one `COLLOCATED` compact placement policy with SMT disabled (`threads_per_core = 1`).
+- Run one target at a time on the server and send all load traffic to the server internal IPv4 address.
 - Measure both builds in one run on the same instances. Provisioning installs the new build under `/opt/bench/rapira/<sha7>` and the base build under `/opt/bench/rapira/base-<sha7>`, so A/A runs still use two separate binary paths.
-- Compare builds only within one run. Different EC2 instances can shift absolute throughput by roughly 10% for the same binary (see [NOTES.md](NOTES.md)).
+- Compare builds only within one run. Different VM instances can shift absolute throughput by roughly 10% for the same binary (see [NOTES.md](NOTES.md)).
 - Start a fresh Rapira process tree for each cell with the process count of the stage kind. `box/target.sh` verifies the listening binary path, probe response, and exact worker count.
 - Load only `servers/php.ini` in every PHP process. `box/lib.sh` exports `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` so Fedora `/etc/php.d` files do not override settings. The run file records the `php.ini` text.
-- Note that `REF` and `make sync` builds link Fedora `php-embedded`, while `BASE` loads `libphp` from its nightly tarball. Use `NIGHTLY` for clean A/B comparisons between two Rapira builds.
-- Pin `AMI` for multi-day benchmark series so every run uses the same Fedora image and kernel.
+- Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library, while `BASE` loads `libphp` from its cached tarball. Use `NIGHTLY` with matching PHP builds and worker models for clean A/B comparisons between two Rapira builds.
+- Pin `IMAGE` for multi-day benchmark series so every run uses the same Fedora image and kernel.
 
 ## Order
 
@@ -60,10 +60,10 @@ Key `h2load` properties:
 
 The driver runs these steps for each cell:
 
-1. Measure `clock_offset` between the controller and the server clock once per run from `FACTS_CMD` so shared start epochs do not drift if the controller clock differs from EC2 chrony time.
+1. Measure `clock_offset` between the controller and the server clock once per run from `FACTS_CMD` so shared start epochs do not drift if the controller clock differs from GCE chrony time.
 2. Start the target on the server from the build directory of the cell and verify the listening binary, probe response, and exact worker count.
 3. Probe the target from every loader and compare response bytes (and final `grpc-status: 0` trailer for gRPC).
-4. Schedule a start epoch 3 seconds ahead and run one parallel batch: one `box/load.sh` call on each loader and one `box/snapshot.sh window` call on each box (taking begin and end CPU, ENA, and socket snapshots in a single SSH session).
+4. Schedule a start epoch 3 seconds ahead and run one parallel batch: one `box/load.sh` call on each loader and one `box/snapshot.sh window` call on each box (taking begin and end CPU, NIC drop, and socket snapshots in a single SSH session).
 5. Read both `rss_kb` (`VmRSS`) and `pss_kb` (`Pss` from `/proc/<pid>/smaps_rollup`) of the Rapira process tree.
 6. Run one post-stage probe from `loader-1` and read worker PIDs and log size.
 7. Stop the target, verify all processes exited and port 8080 is free, and check server logs for `WARN` or `ERROR` lines.
@@ -104,7 +104,7 @@ Flags record review conditions on `ok` cells:
 - `loader_skew`: a `rate` cell on HTTP/1.1 where one `wrk2` thread calibrated more than 15% above the median of the other threads on the same loader.
 - `not_saturated`: a `cap` cell held its target rate.
 - `status_errors`: a `cap` cell recorded non-zero status errors within the 0.1% cap tolerance.
-- `ena_throttled`: a server ENA `allowance_exceeded` counter increased during the stage.
+- `nic_drops`: a server `gve` NIC drop or allocation-failure counter increased during the stage.
 - `keepalive_broken`: server `TIME-WAIT` sockets grew by more than the connection count during the stage.
 - `worker_churn`: worker PIDs changed during the cell.
 - `log_growth`: the server log grew by more than 65536 bytes during the cell.
@@ -118,7 +118,7 @@ A voided cell has null measured numbers, empty `loaders`, empty `flags`, and a `
 - A loader omits a `RESULT` line, prints invalid JSON, or starts more than 1000 ms late.
 - Any transport error occurs (`connect`, `read`, `write`, or `timeout` > 0).
 - Any `status` error occurs on a `rate` cell, or the `status` error ratio exceeds 0.1% (`0.001`) on a `cap` cell.
-- A loader ENA `allowance_exceeded` counter increases during the stage.
+- A loader `gve` NIC drop or allocation-failure counter increases during the stage.
 - Snapshot, worker probe, or memory output is malformed.
 - Rapira writes any `WARN` or `ERROR` line to its log (`log.level = "warn"`).
 - Any SSH command fails during the cell, or target stop fails.
@@ -153,7 +153,7 @@ Each point is the percent change of the `new` build against the active baseline 
 
 A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity, `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, and `2.0%` for RSS.
 
-The baseline `0cafb5b` tarball in `binaries` uses PHP 8.5.11, while recent nightly builds use PHP 8.5.12 or PHP 8.5.13. Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
+The baseline `0cafb5b` tarball in `binaries` uses PHP 8.5.11 (NTS worker processes), while current nightly builds use PHP 8.6 (ZTS worker threads). Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
 
 ## Server facts
 

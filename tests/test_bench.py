@@ -18,7 +18,6 @@ from rig.bench import (
     plan_run,
     run_suite,
     sample_jobs,
-    ttl_needed_s,
 )
 from rig.merge import ERROR_KEYS
 from rig.registry import (
@@ -26,16 +25,13 @@ from rig.registry import (
     Suite,
     SuiteError,
     Target,
-    load_suite,
-    load_targets,
-    plan_cells,
 )
 from rig.rig import Rig
 from rig.ssh import Host, SshError
 
 SERVER = Host("server", "3.0.0.1", "10.0.0.1")
 LOADERS = (Host("loader-1", "3.0.0.2", "10.0.0.2"), Host("loader-2", "3.0.0.3", "10.0.0.3"))
-RIG = Rig(SERVER, LOADERS, "c7a.8xlarge", "c7a.2xlarge", "ami-0123", Path("key"))
+RIG = Rig(SERVER, LOADERS, "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("key"), "rapira-bench", "europe-west4-a")
 ROOT = Path(__file__).resolve().parent.parent
 # run_suite hashes a suite file into the run file.
 SUITE_FILE = ROOT / "suites" / "ci.toml"
@@ -129,7 +125,7 @@ def window_counter(busy_step, total_step, extra=""):
 
 def replies(overrides):
     table = {
-        ("*", FACTS): "kernel=6.17.1\ninstance_id=i-0abc\naz=eu-central-1a\nplacement_group=rapira-bench\nwrk2=44a94c17d8e6a0bac8559b53da76848e430cb7a7\nh2load=h2load nghttp2/1.68.0\n",
+        ("*", FACTS): "kernel=6.17.1\ninstance_id=1234567890123456789\nzone=europe-west4-a\nwrk2=44a94c17d8e6a0bac8559b53da76848e430cb7a7\nh2load=h2load nghttp2/1.68.0\n",
         # target.sh start TAG ...: the rendered config has the cell key as its tag.
         ("server", START): lambda cmd: f"config=/opt/bench/run/{shlex.split(cmd)[3]}.toml\npid=100\n",
         ("server", PIDS): "101 102\n4096\n",
@@ -339,6 +335,28 @@ CELL_CASES = [
         "flags": {},
         "loads": 8,
     },
+    {
+        "name": "server nic drops set the nic_drops flag without voiding",
+        "overrides": {("server", SNAPSHOT): "# begin\ncpu 50 100\nnic rx_dropped 1\nconns 1000 0\n# end\ncpu 100 200\nnic rx_dropped 5\nconns 1000 0\n"},
+        "status": "ok",
+        "reason": None,
+        "held": True,
+        "achieved_rps": 250000.0,
+        "rss_kb": 204800,
+        "flags": {"nic_drops": {"rx_dropped": 4}},
+        "loads": 8,
+    },
+    {
+        "name": "loader nic drops void the cell",
+        "overrides": {("loader-2", SNAPSHOT): "# begin\ncpu 60 100\nnic tx_dropped 0\n# end\ncpu 120 200\nnic tx_dropped 5\n"},
+        "status": "void",
+        "reason": "loader loader-2 dropped packets: tx_dropped=5",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
+        "loads": 8,
+    },
 ]
 
 EVEN_MS = (3.6, 3.6, 3.6, 3.6)
@@ -469,12 +487,10 @@ RUN_CELLS_CASES = [
 
 
 def bench(boxes, out, targets, connections=1000, threads=THREADS, rounds=1):
-    with mock.patch("rig.bench.ensure_ttl") as ttl:
-        path = run_suite(
-            RIG, suite(targets, connections, rounds), boxes, out, suite_path=SUITE_FILE, run_id="run1", builds=BUILDS,
-            servers={}, apps={}, server_vcpus=SERVER_VCPUS, loader_threads=threads,
-        )
-    return path, ttl
+    return run_suite(
+        RIG, suite(targets, connections, rounds), boxes, out, suite_path=SUITE_FILE, run_id="run1", builds=BUILDS,
+        servers={}, apps={}, server_vcpus=SERVER_VCPUS, loader_threads=threads,
+    )
 
 
 def cell_calls(calls):
@@ -492,7 +508,7 @@ class RunSuiteTest(unittest.TestCase):
     def test_failed_cells_keep_all_received_evidence(self):
         for case in EVIDENCE_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
-                path, _ = bench(FakeBoxes(replies(case["overrides"])), Path(tmp), [WORKER])
+                path = bench(FakeBoxes(replies(case["overrides"])), Path(tmp), [WORKER])
                 self.assertEqual(json.loads(path.read_text())["cells"][0]["status"], "void")
                 raw = path.parent / "raw/r1-base-rate-hello-rapira-worker"
                 self.assertEqual(sorted(p.name for p in raw.iterdir()), [
@@ -507,7 +523,7 @@ class RunSuiteTest(unittest.TestCase):
     def test_start_failure_keeps_the_underlying_diagnostic(self):
         failure = "server: exit 1\nunknown field pool_limit\nERROR: target: pid 123 exited before it listened on :8080"
         with tempfile.TemporaryDirectory() as tmp:
-            path, _ = bench(FakeBoxes(replies({("server", START): SshError(failure)})), Path(tmp), [WORKER])
+            path = bench(FakeBoxes(replies({("server", START): SshError(failure)})), Path(tmp), [WORKER])
             cell = json.loads(path.read_text())["cells"][0]
             self.assertEqual(cell["status"], "void")
             raw = path.parent / "raw" / cell["key"]
@@ -533,7 +549,7 @@ class RunSuiteTest(unittest.TestCase):
         for case in CELL_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 boxes = FakeBoxes(replies(case["overrides"]))
-                path, _ = bench(boxes, Path(tmp), [WORKER])
+                path = bench(boxes, Path(tmp), [WORKER])
                 run = json.loads(path.read_text())
                 cell = run["cells"][0]
                 self.assertEqual(cell["status"], case["status"])
@@ -557,7 +573,7 @@ class RunSuiteTest(unittest.TestCase):
         for case in RUN_CELLS_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 boxes = FakeBoxes(replies({}))
-                path, _ = bench(boxes, Path(tmp), [WORKER], rounds=case["rounds"])
+                path = bench(boxes, Path(tmp), [WORKER], rounds=case["rounds"])
                 run = json.loads(path.read_text())
                 got = []
                 for cell, cmds in zip(run["cells"], cell_calls(boxes.calls)):
@@ -575,7 +591,7 @@ class RunSuiteTest(unittest.TestCase):
         for case in SKEW_CELL_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 boxes = FakeBoxes(replies(case["overrides"]))
-                path, _ = bench(boxes, Path(tmp), case["targets"])
+                path = bench(boxes, Path(tmp), case["targets"])
                 cells = json.loads(path.read_text())["cells"]
                 self.assertEqual({cell["key"]: cell["flags"].get("loader_skew") for cell in cells}, case["skew"])
                 for cell in cells:
@@ -588,7 +604,7 @@ class RunSuiteTest(unittest.TestCase):
                 # Attempt 1 of r1-base-rate skews; attempt 2 is even; remaining cells are even.
                 ("loader-2", LOAD): [load_reply(calibration_ms=SKEWED_MS), load_reply(calibration_ms=EVEN_MS)],
             }))
-            path, _ = bench(boxes, Path(tmp), [WORKER])
+            path = bench(boxes, Path(tmp), [WORKER])
             run = json.loads(path.read_text())
             first = run["cells"][0]
             self.assertEqual(first["status"], "ok")
@@ -616,7 +632,7 @@ class RunSuiteTest(unittest.TestCase):
                     return result_line("wrk2", HELD_WRK2, status=_err if is_cap else 0)
 
                 boxes = FakeBoxes(replies({("*", LOAD): load_for_stage}))
-                path, _ = bench(boxes, Path(tmp), [WORKER])
+                path = bench(boxes, Path(tmp), [WORKER])
                 cap = json.loads(path.read_text())["cells"][2]
                 self.assertEqual(cap["status"], case["cell_status"])
                 self.assertEqual(cap["flags"].get("status_errors"), case["flag"])
@@ -624,7 +640,7 @@ class RunSuiteTest(unittest.TestCase):
     def test_clock_offset_shifts_load_epoch(self):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({
-                ("server", FACTS): "kernel=6.17.1\ninstance_id=i-0abc\naz=eu-central-1a\nplacement_group=rapira-bench\nnow=1010.000\n",
+                ("server", FACTS): "kernel=6.17.1\ninstance_id=1234567890123456789\nzone=europe-west4-a\nnow=1010.000\n",
             }))
             with mock.patch("rig.bench.time.time", return_value=1000.0):
                 bench(boxes, Path(tmp), [WORKER])
@@ -635,8 +651,19 @@ class RunSuiteTest(unittest.TestCase):
     def test_ok_cell_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({}))
-            path, _ = bench(boxes, Path(tmp), [WORKER])
-            cell = json.loads(path.read_text())["cells"][0]
+            path = bench(boxes, Path(tmp), [WORKER])
+            run = json.loads(path.read_text())
+            self.assertEqual(run["rig"], {
+                "server_type": "c3d-highcpu-16",
+                "loader_type": "c3d-highcpu-8",
+                "loader_count": 2,
+                "zone": "europe-west4-a",
+                "image": "fedora-cloud/fedora-cloud-44-20261115-0-x86-64",
+                "kernel": "6.17.1",
+                "placement_policy": "rapira-bench",
+                "server_instance_id": "1234567890123456789",
+            })
+            cell = run["cells"][0]
             # 2 x 8750000 requests with no status errors over 70 s: 17500000 / 70 = 250000 successful req/s.
             # Both loaders print the same percentiles, so each maximum is that value as a float.
             # The fake counters step 50 of 100 on the server and 60 of 100 on the loaders: 50% and 60% busy.
@@ -654,7 +681,7 @@ class RunSuiteTest(unittest.TestCase):
     def test_grpc_cell_counts_the_measured_window(self):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({}))
-            path, _ = bench(boxes, Path(tmp), [GRPC])
+            path = bench(boxes, Path(tmp), [GRPC])
             cell = json.loads(path.read_text())["cells"][0]
             # 2 x 3000000 requests over the 60 s window of the rate stage.
             self.assertEqual((cell["status"], cell["held"], cell["achieved_rps"], cell["rate"]), ("ok", True, 100000.0, 100000))
@@ -665,7 +692,7 @@ class RunSuiteTest(unittest.TestCase):
     def test_command_order_and_raw_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({}))
-            path, ttl = bench(boxes, Path(tmp), [WORKER])
+            path = bench(boxes, Path(tmp), [WORKER])
             expected = ["facts"] * 3 + CELL * 4
             self.assertEqual([label(cmd) for _, cmd in boxes.calls], expected)
             self.assertEqual(boxes.calls[3], ("server", "bash bench-rig/box/target.sh start r1-base-rate-hello-rapira-worker 8 /opt/bench/rapira/base-0f0f0f0 worker @RIG@/apps/hello/worker.php"))
@@ -681,8 +708,6 @@ class RunSuiteTest(unittest.TestCase):
                 ("server", "/opt/bench/run/r1-base-cap-hello-rapira-worker.toml"),
                 ("server", "/opt/bench/run/r1-new-cap-hello-rapira-worker.toml"),
             ])
-            # 2 rate cells x (10 + 60 + 20) + 2 cap cells x (5 + 15 + 20) + 300 = 560 seconds.
-            ttl.assert_called_once_with([SERVER, *LOADERS], 560)
 
     def test_interrupt_stops_the_target_and_writes_an_incomplete_run(self):
         for case in INTERRUPT_CASES:
@@ -748,24 +773,6 @@ COUNTED_CASES = [
     {"name": "h2load counts the window only", "target": GRPC, "stage": RATE_STAGE, "expected": 60},
     {"name": "wrk2 counts the warm-up and the window of the cap stage", "target": WORKER, "stage": CAP_STAGE, "expected": 20},
     {"name": "h2load counts the window of the cap stage only", "target": GRPC, "stage": CAP_STAGE, "expected": 15},
-]
-
-CI_SUITE = load_suite(SUITE_FILE, load_targets(ROOT / "suites" / "targets.toml"), len(LOADERS))
-
-TTL_CASES = [
-    {
-        # 3 rounds x 5 targets x 2 builds = 30 cells per stage kind.
-        # 30 x (11 + 15 + 20) + 30 x (5 + 15 + 20) + 300 = 1380 + 1200 + 300 = 2880 seconds.
-        "name": "the ci suite",
-        "suite": CI_SUITE,
-        "expected": 2880,
-    },
-    {
-        # 2 rate cells x (10 + 60 + 20) + 2 cap cells x (5 + 15 + 20) + 300 = 560 seconds.
-        "name": "one round of one target",
-        "suite": suite([WORKER]),
-        "expected": 560,
-    },
 ]
 
 SAMPLE_JOBS_CASES = [
@@ -843,11 +850,6 @@ class LoadCmdTest(unittest.TestCase):
         for case in COUNTED_CASES:
             with self.subTest(name=case["name"]):
                 self.assertEqual(counted_s(case["target"], case["stage"]), case["expected"])
-
-    def test_ttl_needed_s(self):
-        for case in TTL_CASES:
-            with self.subTest(name=case["name"]):
-                self.assertEqual(ttl_needed_s(case["suite"], plan_cells(case["suite"])), case["expected"])
 
 
 class SampleJobsTest(unittest.TestCase):

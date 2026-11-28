@@ -73,13 +73,24 @@ def _fetch_github_json(url: str) -> dict:
         return json.load(response)
 
 
-def find_asset(slug: str, tag: str, sha7: str, *, fetch_json=_fetch_github_json) -> tuple[str, str, str]:
+def find_asset(
+    slug: str,
+    tag: str,
+    sha7: str,
+    php_minor: str = "",
+    *,
+    fetch_json=_fetch_github_json,
+) -> tuple[str, str, str]:
     doc = fetch_json(f"https://api.github.com/repos/{slug}/releases/tags/{tag}")
     names = [asset["name"] for asset in doc["assets"]]
-    tarball = re.compile(r"rapira-v(.+-nightly\." + re.escape(sha7) + r")-php8\.5-linux-x86_64\.tar\.gz")
+    minor_pat = re.escape(php_minor) if php_minor else r"[0-9]+\.[0-9]+"
+    tarball = re.compile(
+        r"rapira-v(.+-nightly\." + re.escape(sha7) + r")-php(?:" + minor_pat + r")-linux-x86_64\.tar\.gz"
+    )
     found = [match for match in map(tarball.fullmatch, names) if match]
     if len(found) != 1:
-        raise ValueError(f"expected one php8.5 linux x86_64 tarball for {sha7} on the {tag} release, found {len(found)}")
+        wanted = f"php{php_minor}" if php_minor else "php"
+        raise ValueError(f"expected one {wanted} linux x86_64 tarball for {sha7} on the {tag} release, found {len(found)}")
     version = found[0].group(1)
     sums = f"rapira-v{version}-SHA256SUMS.txt"
     if sums not in names:
@@ -140,7 +151,7 @@ def main(argv: list[str]) -> int:
         elif cmd == "write-meta":
             write_meta(Path(args[0]), *args[1:9])
         elif cmd == "find-asset":
-            print(*find_asset(args[0], args[1], args[2]))
+            print(*find_asset(args[0], args[1], args[2], args[3] if len(args) > 3 else ""))
         elif cmd == "read-capture":
             print(*read_capture(Path(args[0])))
         elif cmd == "json-get":

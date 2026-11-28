@@ -1,19 +1,13 @@
-"""The rig from the terraform outputs, TTL handling, and provisioning."""
+"""The rig from the terraform outputs and provisioning."""
 
 import json
-import os
 import shlex
 import subprocess
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from rig import ssh
 from rig.ssh import Host, SshError
-
-DEADLINE_FILE = "/etc/rapira-bench-deadline"
-TTL_ARM = "/usr/local/sbin/rapira-bench-ttl-arm"
-TTL_MARGIN_MIN = 15
 
 
 @dataclass(frozen=True)
@@ -22,8 +16,10 @@ class Rig:
     loaders: tuple[Host, ...]
     server_type: str
     loader_type: str
-    ami_id: str
+    image: str
     key_file: Path
+    placement_policy: str = ""
+    zone: str = ""
 
     @property
     def hosts(self) -> list[Host]:
@@ -48,46 +44,18 @@ def from_terraform(tf_dir: Path) -> Rig:
     return Rig(
         server=Host("server", value["server_public_ip"], value["server_private_ip"]),
         loaders=loaders,
-        server_type=value["server_instance_type"],
-        loader_type=value["loader_instance_type"],
-        ami_id=value["ami_id"],
+        server_type=value["server_machine_type"],
+        loader_type=value["loader_machine_type"],
+        image=value["image"],
         key_file=key_file,
+        placement_policy=value.get("placement_policy", ""),
+        zone=value.get("zone", ""),
     )
-
-
-def remaining_ttl_s(host: Host) -> int:
-    """Seconds until the TTL shutdown of host. 0 when the deadline is unreadable."""
-    try:
-        deadline = int(ssh.run(host, f"cat {DEADLINE_FILE}").strip())
-    except (SshError, ValueError):
-        return 0
-    return deadline - int(time.time())
-
-
-def arm_ttl(hosts: list[Host], minutes: int) -> None:
-    """Set the TTL of every host to minutes from now."""
-    for result in ssh.run_many([(host, f"sudo {TTL_ARM} {minutes}") for host in hosts]):
-        if isinstance(result, SshError):
-            raise result
-
-
-def ensure_ttl(hosts: list[Host], needed_s: int) -> None:
-    """Extend the TTL of each host that expires before needed_s. AUTO_EXTEND=0 makes a short TTL an error."""
-    for host in hosts:
-        left = remaining_ttl_s(host)
-        if left >= needed_s:
-            continue
-        if os.environ.get("AUTO_EXTEND", "1") != "1":
-            raise RuntimeError(f"TTL on {host.name} expires in {left} s, the run needs about {needed_s} s; run 'make extend TTL=<minutes>'")
-        minutes = needed_s // 60 + TTL_MARGIN_MIN
-        print(f"==> TTL on {host.name} has {left} s left, the run needs about {needed_s} s; extending to {minutes} min")
-        arm_ttl([host], minutes)
 
 
 def provision(
     rig: Rig,
     *,
-    ttl_min: int,
     server_env: dict[str, str],
     nightly_dir: Path | None = None,
     base_dir: Path | None = None,
@@ -95,10 +63,10 @@ def provision(
     """Prepare every box, stage the tree, and run the provisioning scripts in parallel."""
     for host in rig.hosts:
         ssh.wait_ssh(host)
-    for result in ssh.run_many([(host, "sudo cloud-init status --wait >/dev/null") for host in rig.hosts]):
+    wait_boot = "if command -v cloud-init >/dev/null; then sudo cloud-init status --wait >/dev/null; fi"
+    for result in ssh.run_many([(host, wait_boot) for host in rig.hosts]):
         if isinstance(result, SshError):
             raise result
-    arm_ttl(rig.hosts, ttl_min)
     ssh.stage_tree(rig.hosts)
     if nightly_dir is not None:
         ssh.run(rig.server, "rm -rf nightly")

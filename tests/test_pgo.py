@@ -2,7 +2,6 @@ import shlex
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from rig.pgo import run_pgo
 from rig.ssh import SshError
@@ -121,18 +120,10 @@ class RunPgoTest(unittest.TestCase):
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 boxes = FakeBoxes(replies({**PGO_REPLIES, **case["overrides"]}))
                 out = Path(tmp)
-                with mock.patch("rig.pgo.ensure_ttl"):
-                    if case["error"]:
-                        with self.assertRaisesRegex((RuntimeError, ValueError), case["error"]):
-                            run_pgo(RIG, suite([WORKER, GRPC]), boxes, out, server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
-                    else:
+                if case["error"]:
+                    with self.assertRaisesRegex((RuntimeError, ValueError), case["error"]):
                         run_pgo(RIG, suite([WORKER, GRPC]), boxes, out, server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
+                else:
+                    run_pgo(RIG, suite([WORKER, GRPC]), boxes, out, server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
                 self.assertEqual([call(cmd) for _, cmd in boxes.calls], case["calls"])
                 self.assertEqual([remote for _, remote in boxes.copies], case["copies"])
-
-    def test_ttl_covers_the_build_and_every_target(self):
-        # The build budget of 900 s, then 10 s warm-up + 60 s window + 20 s overhead per target, then the 300 s margin.
-        boxes = FakeBoxes(replies(PGO_REPLIES))
-        with tempfile.TemporaryDirectory() as tmp, mock.patch("rig.pgo.ensure_ttl") as ttl:
-            run_pgo(RIG, suite([WORKER, GRPC]), boxes, Path(tmp), server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
-        ttl.assert_called_once_with(RIG.hosts, 900 + 2 * (10 + 60 + 20) + 300)

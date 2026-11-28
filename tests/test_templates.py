@@ -15,9 +15,9 @@ LIB = REPO / "box/lib.sh"
 
 TOML_CASES = [
     {
-        "name": "rapira http worker",
+        "name": "rapira http worker NTS",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "processes", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -27,9 +27,21 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira http dispatcher",
+        "name": "rapira http worker ZTS",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "workers", "PROCS": "32"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "pool": {"entrypoint": RIG + "/apps/hello/worker.php", "mode": "worker", "workers": 32},
+            },
+            "log": {"level": "warn"},
+        },
+    },
+    {
+        "name": "rapira http dispatcher NTS",
+        "path": "servers/rapira/http.toml.tpl",
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -39,9 +51,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira static middleware in front of the hello dispatcher",
+        "name": "rapira static middleware in front of the hello dispatcher NTS",
         "path": "servers/rapira/static.toml.tpl",
-        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -53,15 +65,43 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira grpc",
+        "name": "rapira static middleware in front of the hello dispatcher ZTS",
+        "path": "servers/rapira/static.toml.tpl",
+        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "middleware": ["static"],
+                "static": {"root": RIG + "/apps/hello"},
+                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "workers": 32},
+            },
+            "log": {"level": "warn"},
+        },
+    },
+    {
+        "name": "rapira grpc NTS",
         "path": "servers/rapira/grpc.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "processes", "PROCS": "32"},
         "expected": {
             "grpc": {
                 "listen": ":8080",
                 "descriptor_set": RIG + "/apps/grpc/bench.binpb",
                 "services": ["bench.v1.EchoService"],
                 "pool": {"entrypoint": RIG + "/apps/grpc/php/dispatcher.php", "mode": "dispatcher", "processes": 32},
+            },
+            "log": {"level": "warn"},
+        },
+    },
+    {
+        "name": "rapira grpc ZTS",
+        "path": "servers/rapira/grpc.toml.tpl",
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "32"},
+        "expected": {
+            "grpc": {
+                "listen": ":8080",
+                "descriptor_set": RIG + "/apps/grpc/bench.binpb",
+                "services": ["bench.v1.EchoService"],
+                "pool": {"entrypoint": RIG + "/apps/grpc/php/dispatcher.php", "mode": "dispatcher", "workers": 32},
             },
             "log": {"level": "warn"},
         },

@@ -48,11 +48,9 @@ fedora hard nofile 1048576
 CONF
 }
 
-# instance_id prints the EC2 instance id from the IMDSv2 endpoint.
+# instance_id prints the GCE numeric instance id from the metadata server.
 instance_id() {
-  local token
-  token=$(curl -fsS -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" http://169.254.169.254/latest/api/token)
-  curl -fsS -H "X-aws-ec2-metadata-token: $token" http://169.254.169.254/latest/meta-data/instance-id
+  curl -fsS -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/id
 }
 
 write_record() {

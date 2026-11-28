@@ -1,0 +1,3 @@
+# GCS backend settings of the rig stack for TF_BACKEND=gcs. The bucket name
+# comes from -backend-config=bucket=<name>.
+prefix = "rig"

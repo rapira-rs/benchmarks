@@ -65,13 +65,59 @@ rapira_rustflags() {
   printf '%s\n' "$flags"
 }
 
+# Temporary PHP-8.6 ZTS embed build containing the OPcache thread-locking fix
+# (https://github.com/php/php-src/commit/36c6d1f500f7ec477f6eae0b0f5c46b041d82347)
+# until PHP 8.6.1 releases (tracked in rapira-rs/rapira#341).
+PHP_ZTS_PREFIX=$BENCH/php-8.6-zts
+PHP_SRC_COMMIT=c3ea3176a22e17410ce10fd8aa3e99b88ebd4a23
+
+# ensure_php_zts builds minimal ZTS PHP 8.6 embed into $PHP_ZTS_PREFIX when not already cached.
+ensure_php_zts() {
+  local marker=$PHP_ZTS_PREFIX/build.marker src=$HOME/php-src-build
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$PHP_SRC_COMMIT" ] &&
+    [ -x "$PHP_ZTS_PREFIX/bin/php-config" ] && [ -f "$PHP_ZTS_PREFIX/lib/libphp.so" ]; then
+    return 0
+  fi
+  echo "==> build PHP 8.6 ZTS ($PHP_SRC_COMMIT)"
+  sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git
+  rm -rf "$src" "$PHP_ZTS_PREFIX"
+  install -d "$src" "$PHP_ZTS_PREFIX"
+  git -C "$src" init -q
+  git -C "$src" fetch --depth 1 https://github.com/php/php-src.git "$PHP_SRC_COMMIT"
+  git -C "$src" checkout -q FETCH_HEAD
+  (
+    cd "$src" || exit 1
+    ./buildconf --force
+    CFLAGS="-O2" ./configure \
+      --prefix="$PHP_ZTS_PREFIX" \
+      --enable-embed=shared \
+      --enable-zts \
+      --disable-zend-signals \
+      --disable-all \
+      --disable-cgi \
+      --disable-phpdbg \
+      --without-pear \
+      --enable-session \
+      --with-pcre-jit
+    make -j"$(nproc)"
+    make install
+  )
+  rm -rf "$src"
+  "$PHP_ZTS_PREFIX/bin/php" -d opcache.enable=1 -d opcache.enable_cli=1 -r \
+    'exit((bool) PHP_ZTS && extension_loaded("Zend OPcache") && PHP_VERSION_ID >= 80601 ? 0 : 1);' ||
+    die "built ZTS PHP in $PHP_ZTS_PREFIX failed verification"
+  echo "$PHP_SRC_COMMIT" >"$marker"
+}
+
 # build_rapira SRC DEST RUSTFLAGS builds rapira from SRC into DEST/bin/rapira.
 build_rapira() {
   local src=$1 dest=$2 rustflags=$3
+  ensure_php_zts
+  rustflags="$rustflags -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib"
   (cd "$src" && env \
     RUSTFLAGS="$rustflags" \
     CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-    PHP_CONFIG=/usr/bin/php-config \
+    PHP_CONFIG="$PHP_ZTS_PREFIX/bin/php-config" \
     CARGO_TARGET_DIR="$HOME/core-target" \
     cargo build --release --locked --bin rapira)
   install -d "$dest/bin"
@@ -200,12 +246,37 @@ wait_grpc_answer() {
   fail "$tag" "no gRPC answer on :$PORT"
 }
 
-# verify_children TAG PARENT COUNT WHAT waits up to 30 s until PARENT has COUNT children, and fails
-# the start when the count differs.
-verify_children() {
-  local tag=$1 parent=$2 want=$3 what=$4 have=0
+# rapira_is_zts BIN returns 0 when BIN links TSRM (ZTS worker threads) and 1 for NTS worker processes.
+rapira_is_zts() {
+  grep -aFq 'php_tsrm_startup' "$1"
+}
+
+# worker_tids PID prints the sorted Linux thread IDs of Rapira PHP worker threads of PID.
+# Thread names are rapira-<plugin>-<index>, for example rapira-http-0 and rapira-grpc-0.
+worker_tids() {
+  local pid=$1 comm tid
+  for comm in "/proc/$pid"/task/*/comm; do
+    [ -r "$comm" ] || continue
+    case "$(cat "$comm" 2>/dev/null || true)" in
+    rapira-http-[0-9]* | rapira-grpc-[0-9]*)
+      tid=${comm%/comm}
+      printf '%s\n' "${tid##*/}"
+      ;;
+    esac
+  done | sort -n
+}
+
+# verify_workers TAG PARENT COUNT WHAT MODE waits up to 30 s until PARENT has COUNT workers
+# (worker threads when MODE is workers, child processes when MODE is processes).
+verify_workers() {
+  local tag=$1 parent=$2 want=$3 what=$4 mode=${5:-processes} have=0
   for _ in $(seq 1 60); do
-    have=$(pgrep -c -P "$parent" || true)
+    kill -0 "$parent" 2>/dev/null || break
+    if [ "$mode" = workers ]; then
+      have=$(worker_tids "$parent" | wc -l)
+    else
+      have=$(pgrep -c -P "$parent" || true)
+    fi
     [ "$have" -ge "$want" ] && break
     sleep 0.5
   done

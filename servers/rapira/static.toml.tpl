@@ -11,7 +11,7 @@ root = "@@ROOT@@"
 [http.pool]
 entrypoint = "@@ENTRY@@"
 mode = "@@MODE@@"
-processes = @@PROCS@@
+@@POOL_KEY@@ = @@PROCS@@
 
 [log]
 level = "warn"

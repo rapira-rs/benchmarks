@@ -17,7 +17,7 @@ __pycache__/
 
 # Local run output of `make bench`.
 runs/
-# Copied from backend.tf.s3 by `make up TF_BACKEND=s3`.
+# Copied from backend.tf.gcs by `make up TF_BACKEND=gcs`.
 terraform/backend.tf
 
 # The bootstrap stack keeps its state on the owner machine.
