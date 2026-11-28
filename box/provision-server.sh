@@ -214,7 +214,8 @@ install_grpc_runtime() {
   rm -rf "$dir"
   install -d "$dir"
   install -m 0644 "$RIG/apps/grpc/composer.json" "$RIG/apps/grpc/composer.lock" "$dir/"
-  composer --working-dir="$dir" install --no-dev --no-progress
+  # Composer runs on system PHP and requires extensions from /etc/php.d.
+  env -u PHPRC -u PHP_INI_SCAN_DIR composer --working-dir="$dir" install --no-dev --no-progress
   record_version protobuf "$(python3 "$HELPER" protobuf-version "$dir/composer.lock")"
 }
 
