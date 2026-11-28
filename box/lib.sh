@@ -200,12 +200,37 @@ wait_grpc_answer() {
   fail "$tag" "no gRPC answer on :$PORT"
 }
 
-# verify_children TAG PARENT COUNT WHAT waits up to 30 s until PARENT has COUNT children, and fails
-# the start when the count differs.
-verify_children() {
-  local tag=$1 parent=$2 want=$3 what=$4 have=0
+# rapira_is_zts BIN returns 0 when BIN links TSRM (ZTS worker threads) and 1 for NTS worker processes.
+rapira_is_zts() {
+  grep -aFq 'php_tsrm_startup' "$1"
+}
+
+# worker_tids PID prints the sorted Linux thread IDs of Rapira PHP worker threads of PID.
+# Thread names are rapira-<plugin>-<index>, for example rapira-http-0 and rapira-grpc-0.
+worker_tids() {
+  local pid=$1 comm tid
+  for comm in "/proc/$pid"/task/*/comm; do
+    [ -r "$comm" ] || continue
+    case "$(cat "$comm" 2>/dev/null || true)" in
+    rapira-http-[0-9]* | rapira-grpc-[0-9]*)
+      tid=${comm%/comm}
+      printf '%s\n' "${tid##*/}"
+      ;;
+    esac
+  done | sort -n
+}
+
+# verify_workers TAG PARENT COUNT WHAT MODE waits up to 30 s until PARENT has COUNT workers
+# (worker threads when MODE is workers, child processes when MODE is processes).
+verify_workers() {
+  local tag=$1 parent=$2 want=$3 what=$4 mode=${5:-processes} have=0
   for _ in $(seq 1 60); do
-    have=$(pgrep -c -P "$parent" || true)
+    kill -0 "$parent" 2>/dev/null || break
+    if [ "$mode" = workers ]; then
+      have=$(worker_tids "$parent" | wc -l)
+    else
+      have=$(pgrep -c -P "$parent" || true)
+    fi
     [ "$have" -ge "$want" ] && break
     sleep 0.5
   done

@@ -10,7 +10,7 @@ services = ["bench.v1.EchoService"]
 [grpc.pool]
 entrypoint = "@@ENTRY@@"
 mode = "dispatcher"
-processes = @@PROCS@@
+@@POOL_KEY@@ = @@PROCS@@
 
 [log]
 level = "warn"

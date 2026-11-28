@@ -41,23 +41,28 @@ HELLO = {"path": "/?name=you", "expect": "apps/hello/expect.txt"}
 # The stub of "rapira serve CONFIG". A copy of python3 named rapira runs this file from its
 # working directory, $BENCH/run, so /proc/<pid>/exe is the copy.
 STUB = r'''
+import ctypes
 import os
 import signal
 import socketserver
 import struct
 import sys
+import threading
 import tomllib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+PR_SET_NAME = 15
 config = tomllib.loads(Path(sys.argv[-1]).read_text())
 grpc = "grpc" in config
 section = config["grpc"] if grpc else config["http"]
 listen = section["listen"]
-processes = section["pool"]["processes"]
+pool = section["pool"]
+zts = "workers" in pool
+workers = pool["workers"] if zts else pool["processes"]
 if os.environ.get("BOX_STUB_SHORT") == "1":
-    processes -= 1
+    workers -= 1
 host, port = listen.rsplit(":", 1)
 
 
@@ -103,6 +108,27 @@ class GrpcHandler(socketserver.BaseRequestHandler):
 
 server = HTTPServer((host or "0.0.0.0", int(port)), GrpcHandler if grpc else Handler)
 Path("/opt/bench/run/stub-started").touch()
+
+if zts:
+    libc = ctypes.CDLL("libc.so.6")
+    stop_event = threading.Event()
+    prefix = "rapira-grpc" if grpc else "rapira-http"
+
+    def run_worker(index):
+        libc.prctl(PR_SET_NAME, f"{prefix}-{index}".encode(), 0, 0, 0)
+        stop_event.wait()
+
+    for index in range(workers):
+        threading.Thread(target=run_worker, args=(index,), daemon=True).start()
+
+    def stop_zts(_signum, _frame):
+        stop_event.set()
+        os._exit(0)
+
+    signal.signal(signal.SIGINT, stop_zts)
+    signal.signal(signal.SIGTERM, stop_zts)
+    server.serve_forever()
+
 children = []
 
 
@@ -124,7 +150,7 @@ def stop_master(_signum, _frame):
     raise SystemExit(0)
 
 
-for _ in range(processes):
+for _ in range(workers):
     pid = os.fork()
     if pid == 0:
         signal.signal(signal.SIGINT, stop_child)
@@ -140,72 +166,86 @@ while True:
 
 LIFECYCLE_CASES = [
     {
-        "name": "rapira worker",
+        "name": "rapira ZTS worker",
         "bindir": "abc1234",
+        "zts": True,
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "processes = 2"]},
+        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "workers = 2"]},
         "probe": HELLO,
-        # The rapira master forks PROCS workers.
         "workers": PROCS,
         "stub_only": False,
     },
     {
-        "name": "rapira classic",
+        "name": "rapira ZTS classic",
         "bindir": "abc1234",
+        "zts": True,
         "args": ["classic", "@RIG@/apps/hello/classic.php"],
-        "configs": {"toml": ['mode = "classic"', f'entrypoint = "{RIG}/apps/hello/classic.php"']},
+        "configs": {"toml": ['mode = "classic"', f'entrypoint = "{RIG}/apps/hello/classic.php"', "workers = 2"]},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
     },
     {
-        "name": "rapira dispatcher",
+        "name": "rapira ZTS dispatcher",
         "bindir": "abc1234",
+        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php"],
-        "configs": {"toml": ['mode = "dispatcher"', f'entrypoint = "{RIG}/apps/hello/dispatcher.php"']},
+        "configs": {"toml": ['mode = "dispatcher"', f'entrypoint = "{RIG}/apps/hello/dispatcher.php"', "workers = 2"]},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
     },
     {
-        "name": "rapira dispatcher with the static middleware misses the root and reaches PHP",
+        "name": "rapira ZTS dispatcher with the static middleware misses the root and reaches PHP",
         "bindir": "abc1234",
+        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "servers/rapira/static.toml.tpl"],
-        "configs": {"toml": ['middleware = ["static"]', f'root = "{RIG}/apps/hello"', 'mode = "dispatcher"']},
+        "configs": {"toml": ['middleware = ["static"]', f'root = "{RIG}/apps/hello"', 'mode = "dispatcher"', "workers = 2"]},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
     },
     {
-        "name": "rapira grpc",
+        "name": "rapira ZTS grpc",
         "bindir": "abc1234",
+        "zts": True,
         "args": ["grpc", "@RIG@/apps/grpc/php/dispatcher.php"],
-        "configs": {"toml": ["[grpc]", f'descriptor_set = "{RIG}/apps/grpc/bench.binpb"', f'entrypoint = "{RIG}/apps/grpc/php/dispatcher.php"']},
+        "configs": {"toml": ["[grpc]", f'descriptor_set = "{RIG}/apps/grpc/bench.binpb"', f'entrypoint = "{RIG}/apps/grpc/php/dispatcher.php"', "workers = 2"]},
         "probe": None,
         "workers": PROCS,
         # The real gRPC dispatcher needs the protobuf runtime that provisioning installs.
         "stub_only": True,
     },
     {
-        # The base build of an A/A run has the sha of the new build and its own dir.
-        "name": "rapira worker from the base build dir",
+        # The NTS baseline build runs forked worker processes with processes = 2.
+        "name": "rapira NTS worker from the base build dir",
         "bindir": "base-abc1234",
+        "zts": False,
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
         "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "processes = 2"]},
         "probe": HELLO,
         "workers": PROCS,
-        "stub_only": False,
+        "stub_only": True,
     },
 ]
 
 FAIL_CASES = [
     {
-        "name": "rapira worker count differs",
+        "name": "rapira ZTS worker thread count differs",
         "bindir": "abc1234",
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
         "env": {"BOX_STUB_SHORT": "1"},
         "hold_before": None,
-        # The stub forks PROCS - 1 workers.
+        "error": "rapira has 1 workers, expected 2",
+        "stub_started": True,
+        "stub_only": True,
+    },
+    {
+        "name": "rapira NTS worker process count differs",
+        "bindir": "base-abc1234",
+        "args": ["worker", "@RIG@/apps/hello/worker.php"],
+        "env": {"BOX_STUB_SHORT": "1"},
+        "hold_before": None,
         "error": "rapira has 1 workers, expected 2",
         "stub_started": True,
         "stub_only": True,
@@ -288,7 +328,12 @@ class BoxLifecycleTests(unittest.TestCase):
                 (BENCH / "rapira" / name).symlink_to(asset_dir)
             else:
                 (BENCH / "rapira" / name / "bin").mkdir(parents=True)
-                shutil.copy2(os.path.realpath("/usr/bin/python3"), BENCH / "rapira" / name / "bin/rapira")
+                binary = BENCH / "rapira" / name / "bin/rapira"
+                shutil.copy2(os.path.realpath("/usr/bin/python3"), binary)
+                if not name.startswith("base-"):
+                    # Mark the non-base stub as ZTS so target.sh selects workers and worker thread checks.
+                    with binary.open("ab") as handle:
+                        handle.write(b"\x00php_tsrm_startup_ex\x00")
         (BENCH / "apps/grpc/vendor").mkdir(parents=True)
         (BENCH / "apps/grpc/vendor/autoload.php").write_text("<?php\n")
 
@@ -359,6 +404,13 @@ class BoxLifecycleTests(unittest.TestCase):
                 self.assert_success(inspected)
                 workers = [int(value) for value in inspected.stdout.splitlines()[0].split()]
                 self.assertEqual(case["workers"], len(workers))
+                children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False).stdout.split()
+                if case["zts"]:
+                    self.assertEqual([], children)
+                    for tid in workers:
+                        self.assertTrue(Path(f"/proc/{pid}/task/{tid}/comm").is_file())
+                else:
+                    self.assertEqual(sorted(int(value) for value in children), sorted(workers))
                 log_bytes = sum(path.stat().st_size for path in (BENCH / "log").glob(f"{TAG}.*.log"))
                 self.assertEqual(log_bytes, int(inspected.stdout.splitlines()[1]))
                 memory = self.target("mem", TAG)
