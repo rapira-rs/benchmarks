@@ -36,6 +36,18 @@ PARSE_CASES = [
         "ena": {},
         "conns": (0, 0),
     },
+    {
+        "name": "blank lines are ignored",
+        "text": "\ncpu 7 9\n\nconns 1 2\n",
+        "cpu": (7, 9),
+        "ena": {},
+        "conns": (1, 2),
+    },
+]
+
+PARSE_ERROR_CASES = [
+    {"name": "missing cpu line", "text": "conns 0 0\n", "message": "cpu"},
+    {"name": "empty snapshot", "text": "", "message": "cpu"},
 ]
 
 CPU_CASES = [
@@ -64,6 +76,12 @@ ENA_CASES = [
         "before": {},
         "after": {"conntrack_allowance_exceeded": 7},
         "delta": {"conntrack_allowance_exceeded": 7},
+    },
+    {
+        "name": "counter reset (negative delta) is ignored",
+        "before": {"pps_allowance_exceeded": 10},
+        "after": {"pps_allowance_exceeded": 2},
+        "delta": {},
     },
 ]
 
@@ -310,12 +328,27 @@ class TestFlags(unittest.TestCase):
                 snap = parse_snapshot(case["text"])
                 self.assertEqual(snap, Snapshot(cpu=case["cpu"], ena=case["ena"], conns=case["conns"]))
 
+    def test_parse_snapshot_invalid(self):
+        for case in PARSE_ERROR_CASES:
+            with self.subTest(name=case["name"]), self.assertRaisesRegex(ValueError, case["message"]):
+                parse_snapshot(case["text"])
+
     def test_cpu_pct(self):
         for case in CPU_CASES:
             with self.subTest(name=case["name"]):
                 before = Snapshot(cpu=case["before"], ena={}, conns=None)
                 after = Snapshot(cpu=case["after"], ena={}, conns=None)
                 self.assertEqual(cpu_pct(before, after), case["pct"])
+
+    def test_cpu_pct_zero_window_raises(self):
+        snap = Snapshot(cpu=(10, 20), ena={}, conns=None)
+        with self.assertRaisesRegex(ValueError, "cpu"):
+            cpu_pct(snap, snap)
+
+    def test_keepalive_missing_conns_raises(self):
+        snap = Snapshot(cpu=(0, 0), ena={}, conns=None)
+        with self.assertRaisesRegex(ValueError, "conns"):
+            keepalive_flag(snap, snap, 100)
 
     def test_ena_delta(self):
         for case in ENA_CASES:

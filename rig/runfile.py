@@ -28,11 +28,15 @@ def run_status(plan: list[str], cells: list[dict]) -> tuple[str, list[str]]:
     if reasons:
         return "incomplete", reasons
     new_void = {}
+    base_void = {}
     for cell in cells:
+        name = cell["target"]["name"]
         if cell["build"] == "new":
-            name = cell["target"]["name"]
             new_void[name] = new_void.get(name, True) and cell["status"] == "void"
-    reasons = [f"{name}: every new cell is void" for name, void in new_void.items() if void]
+        elif cell["build"] == "base":
+            base_void[name] = base_void.get(name, True) and cell["status"] == "void"
+    reasons = [f"{name}: every base cell is void" for name, void in base_void.items() if void]
+    reasons += [f"{name}: every new cell is void" for name, void in new_void.items() if void]
     if reasons:
         return "broken", reasons
     return "complete", []

@@ -48,9 +48,11 @@ def parse_result(text: str, loader: str) -> LoaderRecord | None:
         return None
     doc = json.loads(lines[-1][len(_RESULT_PREFIX):])
     try:
+        if not hasattr(doc, "get"):
+            raise ValueError("not a JSON object")
         return LoaderRecord(
             loader=loader,
-            tool=doc["tool"],
+            tool=str(doc["tool"]),
             late_ms=int(doc["late_ms"]),
             requests=int(doc["requests"]),
             bytes=int(doc["bytes"]),
@@ -58,8 +60,8 @@ def parse_result(text: str, loader: str) -> LoaderRecord | None:
             latency_us={key: float(doc["latency_us"][key]) for key in ("mean", *PERCENTILE_KEYS)},
             requests_per_sec=float(doc["requests_per_sec"]),
         )
-    except KeyError as exc:
-        raise ValueError(f"{loader}: RESULT line has no key {exc}") from None
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{loader}: invalid RESULT line: {exc}") from None
 
 
 def parse_calibration(text: str) -> list[float]:
@@ -81,7 +83,7 @@ def merge(records: dict[str, LoaderRecord | None], window_s: int) -> Merged:
         present.append(record)
     requests = sum(r.requests for r in present)
     errors = {key: sum(r.errors[key] for r in present) for key in ERROR_KEYS}
-    successful = requests - errors["status"]
+    successful = max(0, requests - errors["status"])
     return Merged(
         errors=errors,
         achieved_rps=requests / window_s,

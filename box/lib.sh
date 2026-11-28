@@ -95,6 +95,15 @@ rss_kb() {
   done | awk '/^VmRSS:/ { kb += $2 } END { print kb + 0 }'
 }
 
+# pss_kb TAG prints the sum of the proportional set size in KiB of the processes of TAG.
+# https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories
+pss_kb() {
+  local pid
+  for pid in $(pids_of "$1"); do
+    cat "/proc/$pid/smaps_rollup" 2>/dev/null || true
+  done | awk '/^Pss:/ { kb += $2 } END { print kb + 0 }'
+}
+
 # fail TAG MESSAGE prints the last log lines of TAG and then the error, kills the processes of TAG,
 # removes its pid files, and exits 1.
 fail() {

@@ -29,27 +29,35 @@ def percentile(sorted_values, pct):
 
 
 def report(lines, duration_s):
-    times = []
+    if duration_s <= 0:
+        raise ValueError("duration_s must be positive")
+    total = 0
+    ok_times = []
     status_errors = 0
     for line in lines:
         if not line.strip():
             continue
-        _, status, response_us = line.split("\t")
-        if int(status) != 200:
+        parts = line.split("\t")
+        if len(parts) != 3:
+            raise ValueError(f"malformed h2load log line: {line!r}")
+        _, status, response_us = parts
+        total += 1
+        if int(status) == 200:
+            ok_times.append(int(response_us))
+        else:
             status_errors += 1
-        times.append(int(response_us))
-    times.sort()
-    n = len(times)
-    latency = {"mean": sum(times) / n if n else 0}
+    ok_times.sort()
+    ok = len(ok_times)
+    latency = {"mean": sum(ok_times) / ok if ok else 0}
     for name, pct in PERCENTILES:
-        latency[name] = percentile(times, pct) if n else 0
-    latency["max"] = times[-1] if n else 0
+        latency[name] = percentile(ok_times, pct) if ok else 0
+    latency["max"] = ok_times[-1] if ok else 0
     return {
-        "requests": n,
+        "requests": total,
         "bytes": 0,
         "errors": {"connect": 0, "read": 0, "write": 0, "status": status_errors, "timeout": 0, "dropped": 0},
         "latency_us": latency,
-        "requests_per_sec": round(n / duration_s, 3),
+        "requests_per_sec": round(total / duration_s, 3),
     }
 
 

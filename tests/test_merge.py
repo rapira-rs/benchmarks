@@ -107,6 +107,8 @@ CALIBRATION_CASES = [
 
 PARSE_ERROR_CASES = [
     {"name": "invalid JSON", "text": "RESULT {\"tool\": \"wrk2\",\n", "message": "Expecting property name"},
+    {"name": "non-object JSON", "text": "RESULT [1, 2, 3]\n", "message": "loader-1"},
+    {"name": "null errors object", "text": CONTRACT_LINE.replace('"errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0}', '"errors": null'), "message": "loader-1"},
     {"name": "no requests key", "text": CONTRACT_LINE.replace('"requests": 39989, ', ""), "message": "'requests'"},
     {"name": "no dropped counter", "text": CONTRACT_LINE.replace(', "dropped": 0', ""), "message": "'dropped'"},
     {"name": "no p999 percentile", "text": CONTRACT_LINE.replace('"p999": 1351, ', ""), "message": "'p999'"},

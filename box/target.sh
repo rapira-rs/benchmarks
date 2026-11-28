@@ -59,7 +59,7 @@ probe)
   log_bytes "$tag"
   ;;
 mem)
-  rss_kb "$tag"
+  printf '%s %s\n' "$(rss_kb "$tag")" "$(pss_kb "$tag")"
   ;;
 log)
   { cat "$BENCH/log/$tag".*.log 2>/dev/null || true; } | { grep -E 'WARN|ERROR' || true; }

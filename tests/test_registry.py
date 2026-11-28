@@ -174,6 +174,28 @@ SUITE_ERROR_CASES = [
         "loaders": 2,
         "message": "suite.toml: stages.rate: rate 60001 of target hello-a is not a multiple of 2 loaders",
     },
+    # 150 / 2 = 75 req/s per loader over 100 / 2 = 50 gRPC connections does not divide evenly.
+    {
+        "name": "grpc rate not a multiple of grpc connections",
+        "fields": {
+            "targets": '["grpc-a"]',
+            "stages": "[stages.rate]\nwarmup_s = 11\nduration_s = 15\n[stages.rate.rates]\ngrpc-a = 150\n\n"
+                      "[stages.cap]\nwarmup_s = 5\nduration_s = 15\nprocesses = 2\n[stages.cap.rates]\ngrpc-a = 200\n",
+        },
+        "loaders": 2,
+        "message": "rate 150 of gRPC target grpc-a is not a positive multiple of 100 gRPC connections",
+    },
+    # 50 < 100 connections would pass --rps 0 to h2load.
+    {
+        "name": "grpc rate below grpc connections",
+        "fields": {
+            "targets": '["grpc-a"]',
+            "stages": "[stages.rate]\nwarmup_s = 11\nduration_s = 15\n[stages.rate.rates]\ngrpc-a = 50\n\n"
+                      "[stages.cap]\nwarmup_s = 5\nduration_s = 15\nprocesses = 2\n[stages.cap.rates]\ngrpc-a = 200\n",
+        },
+        "loaders": 2,
+        "message": "rate 50 of gRPC target grpc-a is not a positive multiple of 100 gRPC connections",
+    },
 ]
 
 SUITE_OK_CASES = [

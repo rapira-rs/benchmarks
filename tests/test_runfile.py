@@ -47,16 +47,16 @@ STATUS_CASES = [
         "reasons": [],
     },
     {
-        # A base build that cannot start voids every base cell. The run publishes with gaps.
-        "name": "every base cell void is complete",
+        # Every base cell void leaves zero comparison pairs, so the run is broken.
+        "name": "every base cell void is broken",
         "cells": [
             cell(1, "base", "rate", HELLO, "void", "server log: 1 warn or error lines"), cell(1, "new", "rate", HELLO),
             cell(1, "base", "cap", HELLO, "void", "server log: 1 warn or error lines"), cell(1, "new", "cap", HELLO),
             cell(1, "base", "rate", GRPC, "void", "server log: 1 warn or error lines"), cell(1, "new", "rate", GRPC),
             cell(1, "base", "cap", GRPC, "void", "server log: 1 warn or error lines"), cell(1, "new", "cap", GRPC),
         ],
-        "status": "complete",
-        "reasons": [],
+        "status": "broken",
+        "reasons": ["hello-rapira-worker: every base cell is void", "grpc-rapira: every base cell is void"],
     },
     {
         "name": "every new cell of a target void is broken",
@@ -116,7 +116,7 @@ TOP_KEYS = [
 ]
 
 
-def run_cell(build, stage, *, achieved, p99, rss_kb, flags=None):
+def run_cell(build, stage, *, achieved, p99, rss_kb, pss_kb=None, flags=None):
     """An ok round 1 cell of hello-rapira-worker with numbers."""
     return {
         "key": f"r1-{build}-{stage}-{HELLO}",
@@ -133,6 +133,7 @@ def run_cell(build, stage, *, achieved, p99, rss_kb, flags=None):
         "errors": {"connect": 0, "read": 0, "write": 0, "status": 0, "timeout": 0, "dropped": 0},
         "latency_us": {"p50": p99 // 2, "p90": p99, "p99": p99, "p999": p99, "max": p99},
         "rss_kb": rss_kb,
+        "pss_kb": rss_kb // 2 if pss_kb is None else pss_kb,
         "held": stage == "rate",
         "cpu": {"server_busy": 50, "loader_busy": 40},
         "loaders": [],
@@ -146,12 +147,13 @@ CELLS = [
     run_cell("new", "cap", achieved=110000.0, p99=1700000, rss_kb=102400, flags={"loader_busy": 72}),
 ]
 
-# capacity: 100 * 10000 / 100000 = 10.0. p99: 100 * -100 / 1000 = -10.0. rss: 100 * 10240 / 204800 = 5.0.
+# capacity: 100 * 10000 / 100000 = 10.0. p99: 100 * -100 / 1000 = -10.0. rss/pss: 100 * 10240 / 204800 = 5.0.
 # One pair per measure, so the band is the delta. The flags are names, without the values.
 SUMMARY = {HELLO: {
     "capacity": {"pairs": 1, "delta_pct": 10.0, "min_pct": 10.0, "max_pct": 10.0, "base": 100000.0, "new": 110000.0, "flags": ["loader_busy"]},
     "p99": {"pairs": 1, "delta_pct": -10.0, "min_pct": -10.0, "max_pct": -10.0, "base": 1000, "new": 900, "flags": []},
     "rss": {"pairs": 1, "delta_pct": 5.0, "min_pct": 5.0, "max_pct": 5.0, "base": 204800, "new": 215040, "flags": []},
+    "pss": {"pairs": 1, "delta_pct": 5.0, "min_pct": 5.0, "max_pct": 5.0, "base": 102400, "new": 107520, "flags": []},
 }}
 
 PR = {"number": 59, "url": "https://github.com/rapira-rs/rapira/pull/59", "title": "Faster hello"}

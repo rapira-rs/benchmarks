@@ -363,7 +363,9 @@ class BoxLifecycleTests(unittest.TestCase):
                 self.assertEqual(log_bytes, int(inspected.stdout.splitlines()[1]))
                 memory = self.target("mem", TAG, "rapira")
                 self.assert_success(memory)
-                self.assertGreater(int(memory.stdout), 0)
+                rss, pss = (int(value) for value in memory.stdout.split())
+                self.assertGreater(rss, 0)
+                self.assertGreater(pss, 0)
                 self.assert_success(self.target("stop", TAG, "rapira"))
                 self.assert_stopped(masters + workers)
 

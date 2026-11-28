@@ -27,12 +27,22 @@ def parse_snapshot(text: str) -> Snapshot:
     conns = None
     for line in text.splitlines():
         parts = line.split()
+        if not parts:
+            continue
         if parts[0] == "cpu":
+            if len(parts) < 3:
+                raise ValueError(f"malformed cpu line: {line!r}")
             cpu = (int(parts[1]), int(parts[2]))
         elif parts[0] == "ena":
+            if len(parts) < 3:
+                raise ValueError(f"malformed ena line: {line!r}")
             ena[parts[1]] = int(parts[2])
         elif parts[0] == "conns":
+            if len(parts) < 3:
+                raise ValueError(f"malformed conns line: {line!r}")
             conns = (int(parts[1]), int(parts[2]))
+    if cpu is None:
+        raise ValueError("snapshot has no cpu line")
     return Snapshot(cpu=cpu, ena=ena, conns=conns)
 
 
@@ -40,15 +50,17 @@ def cpu_pct(before: Snapshot, after: Snapshot) -> int:
     """Busy percent over the window. Integer division drops the fraction."""
     busy = after.cpu[0] - before.cpu[0]
     total = after.cpu[1] - before.cpu[1]
+    if total <= 0:
+        raise ValueError("snapshot cpu total delta is not positive")
     return 100 * busy // total
 
 
 def ena_delta(before: Snapshot, after: Snapshot) -> dict[str, int]:
-    """The counters that changed during the window, with the change."""
+    """The counters that increased during the window, with the positive change."""
     delta = {}
     for name, value in after.ena.items():
         change = value - before.ena.get(name, 0)
-        if change:
+        if change > 0:
             delta[name] = change
     return delta
 
@@ -99,6 +111,8 @@ def stage_void(loader_ena: dict[str, dict[str, int]]) -> str | None:
 
 def keepalive_flag(before: Snapshot, after: Snapshot, connections: int) -> dict:
     """Flag a server TIME-WAIT growth above the total connection count."""
+    if before.conns is None or after.conns is None:
+        raise ValueError("snapshot has no conns line")
     delta = after.conns[1] - before.conns[1]
     if delta > connections:
         return {"keepalive_broken": {"time_wait_delta": delta, "connections": connections}}

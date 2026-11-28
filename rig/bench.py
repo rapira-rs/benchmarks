@@ -24,6 +24,7 @@ from rig.registry import PlannedCell, Stage, Suite, SuiteError, Target, plan_cel
 from rig.rig import Rig, ensure_ttl
 from rig.runfile import RunFile
 from rig.ssh import Host, SshError
+from rig.summary import CAP_STATUS_ERROR_RATIO, TRANSPORT_ERROR_KEYS
 
 PORT = 8080
 LEAD_S = 3
@@ -45,7 +46,8 @@ FACTS_CMD = (
     "t=$(curl -s -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token); "
     "m=http://169.254.169.254/latest/meta-data/placement; "
     "echo az=$(curl -s -H \"X-aws-ec2-metadata-token: $t\" $m/availability-zone); "
-    "echo placement_group=$(curl -s -H \"X-aws-ec2-metadata-token: $t\" $m/group-name)"
+    "echo placement_group=$(curl -s -H \"X-aws-ec2-metadata-token: $t\" $m/group-name); "
+    "echo now=$(python3 -c 'import time; print(f\"{time.time():.3f}\")')"
 )
 # Provisioning writes the wrk2 commit and the h2load version to loader.json.
 TOOLS_CMD = (
@@ -54,7 +56,7 @@ TOOLS_CMD = (
     f"{BENCH_DIR}/loader.json"
 )
 # The measured fields of a cell. A cell that is not ok has null values here.
-NUMBER_KEYS = ("rate", "achieved_rps", "successful_rps", "errors", "latency_us", "rss_kb", "held", "cpu")
+NUMBER_KEYS = ("rate", "achieved_rps", "successful_rps", "errors", "latency_us", "rss_kb", "pss_kb", "held", "cpu")
 
 
 class Boxes(Protocol):
@@ -207,13 +209,15 @@ def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[str, Host
     return jobs
 
 
-def run_stage(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path) -> None:
-    """Run the load of the cell stage from every loader, read the RSS, and fill the numbers of the cell."""
+def run_stage(
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, *, clock_offset: float = 0.0,
+) -> None:
+    """Run the load of the cell stage from every loader, read RSS and PSS, and fill the numbers of the cell."""
     server = rig.server
     target = planned.target
     stage = suite.stages[planned.stage]
     rate = stage.rates[target.name]
-    epoch = time.time() + LEAD_S
+    epoch = time.time() + clock_offset + LEAD_S
     loads = load_jobs(rig, target, plan, suite, stage, epoch)
     samples = sample_jobs(rig, epoch + stage.warmup_s, stage.duration_s)
     timeout = LEAD_S + stage.warmup_s + stage.duration_s + LOAD_SLACK_S
@@ -229,8 +233,11 @@ def run_stage(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: Planned
     for out in taken.values():
         if isinstance(out, SshError):
             raise out
-    before = {host.name: parse_snapshot(taken["begin", host.name]) for host in rig.hosts}
-    after = {host.name: parse_snapshot(taken["end", host.name]) for host in rig.hosts}
+    try:
+        before = {host.name: parse_snapshot(taken["begin", host.name]) for host in rig.hosts}
+        after = {host.name: parse_snapshot(taken["end", host.name]) for host in rig.hosts}
+    except (ValueError, IndexError) as exc:
+        raise CellVoid(f"snapshot: {exc}") from exc
 
     records = {}
     calibration_ms = {}
@@ -245,23 +252,44 @@ def run_stage(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: Planned
         merged = merge(records, counted_s(target, stage))
     except ValueError as exc:
         raise CellVoid(str(exc)) from exc
+    for key in TRANSPORT_ERROR_KEYS:
+        if merged.errors[key] > 0:
+            raise CellVoid(f"load errors: {key}={merged.errors[key]}")
+    status_err = merged.errors["status"]
+    total_requests = sum(record.requests for record in records.values())
+    if status_err > 0:
+        if planned.stage == "rate":
+            raise CellVoid(f"status errors: {status_err}")
+        if total_requests == 0 or status_err / total_requests > CAP_STATUS_ERROR_RATIO:
+            raise CellVoid(f"status error rate: {status_err}/{total_requests}")
     loader_ena = {loader.name: ena_delta(before[loader.name], after[loader.name]) for loader in rig.loaders}
     throttled = stage_void(loader_ena)
     if throttled:
         raise CellVoid(throttled)
 
-    rss_kb = int(boxes.run(server, box_cmd("target.sh", "mem", cell["key"], target.server), timeout=SNAPSHOT_TIMEOUT_S))
-    held = merged.achieved_rps >= HELD_TOLERANCE * rate and not any(merged.errors.values())
-    server_busy = cpu_pct(before[server.name], after[server.name])
-    loader_busy = {loader.name: cpu_pct(before[loader.name], after[loader.name]) for loader in rig.loaders}
+    try:
+        mem_parts = boxes.run(server, box_cmd("target.sh", "mem", cell["key"], target.server), timeout=SNAPSHOT_TIMEOUT_S).split()
+        rss_kb = int(mem_parts[0])
+        pss_kb = int(mem_parts[1]) if len(mem_parts) > 1 else None
+    except (ValueError, IndexError) as exc:
+        raise CellVoid(f"mem: {exc}") from exc
+    held = merged.successful_rps >= HELD_TOLERANCE * rate and not any(merged.errors.values())
+    try:
+        server_busy = cpu_pct(before[server.name], after[server.name])
+        loader_busy = {loader.name: cpu_pct(before[loader.name], after[loader.name]) for loader in rig.loaders}
+        keepalive = keepalive_flag(before[server.name], after[server.name], suite.connections[target.proto])
+    except ValueError as exc:
+        raise CellVoid(f"snapshot: {exc}") from exc
     flags = stage_flags(planned.stage, server_busy, loader_busy, held)
+    if planned.stage == "cap" and status_err > 0:
+        flags["status_errors"] = status_err
     # A slow wrk2 thread moves only the latency, and only the rate cells report the latency.
     if target.proto == "http1" and planned.stage == "rate":
         flags.update(skew_flag(calibration_ms))
     server_ena = ena_delta(before[server.name], after[server.name])
     if server_ena:
         flags["ena_throttled"] = server_ena
-    flags.update(keepalive_flag(before[server.name], after[server.name], suite.connections[target.proto]))
+    flags.update(keepalive)
     cell.update({
         "rate": rate,
         "achieved_rps": merged.achieved_rps,
@@ -269,6 +297,7 @@ def run_stage(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: Planned
         "errors": dict(merged.errors),
         "latency_us": dict(merged.latency_us),
         "rss_kb": rss_kb,
+        "pss_kb": pss_kb,
         "held": held,
         "cpu": {"server_busy": server_busy, "loader_busy": max(loader_busy.values())},
         "loaders": [
@@ -294,7 +323,10 @@ def run_stage(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: Planned
 def worker_probe(boxes: Boxes, rig: Rig, cell: dict, target: Target) -> tuple[list[int], int]:
     """The sorted worker pids and the log bytes of the target."""
     lines = boxes.run(rig.server, box_cmd("target.sh", "probe", cell["key"], target.server)).splitlines()
-    return [int(pid) for pid in lines[0].split()], int(lines[1])
+    try:
+        return [int(pid) for pid in lines[0].split()], int(lines[1])
+    except (ValueError, IndexError) as exc:
+        raise CellVoid(f"worker probe: {exc}") from exc
 
 
 def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path, processes: int, binary_dir: str) -> None:
@@ -313,7 +345,9 @@ def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: P
             boxes.copy_from(rig.server, remote, cell_dir / f"config.{suffix}")
 
 
-def measure(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str) -> None:
+def measure(
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float = 0.0,
+) -> None:
     """Run the cell sequence of METHOD.md from the start of the target to the probe after the stage."""
     target = planned.target
     start_target(boxes, rig, target, cell, cell_dir, cell["processes"], binary_dir)
@@ -323,11 +357,11 @@ def measure(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCe
     for loader, out in zip(rig.loaders, results):
         if isinstance(out, SshError):
             raise CellVoid(f"probe mismatch on {loader.name}: {str(out).splitlines()[-1]}")
-    run_stage(boxes, rig, suite, plan, planned, cell, cell_dir)
+    run_stage(boxes, rig, suite, plan, planned, cell, cell_dir, clock_offset=clock_offset)
     try:
         boxes.run(rig.loaders[0], probe_cmd(target, url), timeout=SNAPSHOT_TIMEOUT_S)
-    except SshError:
-        cell["flags"]["died"] = True
+    except SshError as exc:
+        raise CellVoid("post-stage probe failed") from exc
     pids_after, log_after = worker_probe(boxes, rig, cell, target)
     cell["flags"].update(cell_flags(pids_before, pids_after, log_before, log_after))
 
@@ -342,6 +376,8 @@ def void(cell: dict, reason: str) -> None:
         cell["status"] = "void"
         cell["reason"] = reason
         clear_numbers(cell)
+        cell["loaders"] = []
+        cell["flags"] = {}
 
 
 def stop_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path) -> None:
@@ -358,10 +394,12 @@ def stop_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Pa
         void(cell, f"server log: {count} warn or error lines")
 
 
-def run_cell(boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str) -> None:
+def run_cell(
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float = 0.0,
+) -> None:
     cell_dir.mkdir(parents=True)
     try:
-        measure(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir)
+        measure(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir, clock_offset=clock_offset)
     except CellVoid as exc:
         void(cell, str(exc))
     except SshError as exc:
@@ -397,8 +435,11 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
     ensure_ttl(rig.hosts, ttl_needed_s(suite, plan["cells"]))
     run_dir = out_dir / run_id
     (run_dir / "raw").mkdir(parents=True)
+    t0 = time.time()
     facts = host_facts(boxes, rig)
+    t1 = time.time()
     server_facts = facts[rig.server.name]
+    clock_offset = float(server_facts["now"]) - (t0 + t1) / 2 if "now" in server_facts else 0.0
     run_file = RunFile(
         run_id=run_id,
         suite=suite_record(suite, suite_path),
@@ -437,9 +478,18 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
     try:
         for planned in plan["cells"]:
             print(f"==> {planned.key}")
+            cell_dir = run_dir / "raw" / planned.key
+            binary_dir = builds[planned.build]["dir"]
             cell = new_cell(planned, plan["processes"][planned.stage])
             try:
-                run_cell(boxes, rig, suite, plan, planned, cell, run_dir / "raw" / planned.key, builds[planned.build]["dir"])
+                run_cell(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir, clock_offset=clock_offset)
+                # Retry a skewed rate cell once so wrk2 calibration jitter rarely drops a p99 pair.
+                if planned.stage == "rate" and cell["status"] == "ok" and "loader_skew" in cell["flags"]:
+                    print(f"==> {planned.key} (retry after loader_skew)")
+                    cell_dir.rename(run_dir / "raw" / f"{planned.key}-attempt1")
+                    cell = new_cell(planned, plan["processes"][planned.stage])
+                    cell["retried"] = True
+                    run_cell(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir, clock_offset=clock_offset)
             except BaseException:
                 if cell["status"] == "ok":
                     cell["status"] = "incomplete"

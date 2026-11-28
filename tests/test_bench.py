@@ -87,18 +87,18 @@ def suite(targets, connections=1000, rounds=1):
     )
 
 
-def result_line(tool, requests, late_ms=0, status=0):
+def result_line(tool, requests, late_ms=0, status=0, **extra_errors):
     body = {
         "tool": tool, "late_ms": late_ms,
         "requests": requests, "bytes": requests * 126 if tool == "wrk2" else 0,
-        "errors": {key: 0 for key in ERROR_KEYS} | {"status": status},
+        "errors": {key: 0 for key in ERROR_KEYS} | {"status": status, **extra_errors},
         "latency_us": {"mean": 700.0, "p50": 690, "p90": 1100, "p95": 1170, "p99": 1260, "p999": 1350, "max": 2800},
         "requests_per_sec": requests / 70,
     }
     return f"Running test\nRESULT {json.dumps(body)}\n"
 
 
-def load_reply(requests=None, late_ms=0, status=0, calibration_ms=()):
+def load_reply(requests=None, late_ms=0, status=0, calibration_ms=(), **extra_errors):
     """A loader that holds its share of the rate, or answers `requests` requests.
 
     wrk2 prints one calibration line per mean of `calibration_ms` before the result.
@@ -108,7 +108,7 @@ def load_reply(requests=None, late_ms=0, status=0, calibration_ms=()):
         tool = shlex.split(cmd)[2]
         count = requests if requests is not None else (HELD_H2LOAD if tool == "h2load" else HELD_WRK2)
         lines = "".join(f"  Thread calibration: mean lat.: {mean:.3f}ms, rate sampling interval: 10ms\n" for mean in calibration_ms)
-        return lines + result_line(tool, count, late_ms, status)
+        return lines + result_line(tool, count, late_ms, status, **extra_errors)
 
     return reply
 
@@ -133,7 +133,7 @@ def replies(overrides):
         ("server", STOP): "",
         ("server", LOG): "",
         ("*", WAIT): "",
-        ("server", MEM): "204800\n",
+        ("server", MEM): "204800 61440\n",
         # The server is 50% busy in every window.
         ("server", "bash bench-rig/box/snapshot.sh"): counter(50, 100, "conns 1000 0\n"),
         ("*", PROBE): "",
@@ -202,7 +202,10 @@ STAGE = ["load"] * 2 + ["snapshot"] * 6 + ["mem"]
 # The calls of one cell from the start of the target to the log read.
 CELL = ["start", "pids"] + ["probe"] * 2 + STAGE + ["probe", "pids", "stop", "log"]
 
-NO_NUMBERS = {"rate": None, "achieved_rps": None, "successful_rps": None, "errors": None, "latency_us": None, "rss_kb": None, "held": None, "cpu": None}
+NO_NUMBERS = {
+    "rate": None, "achieved_rps": None, "successful_rps": None, "errors": None,
+    "latency_us": None, "rss_kb": None, "pss_kb": None, "held": None, "cpu": None,
+}
 
 # One target and one round give 4 cells. The checks read the first cell, r1-base-rate-hello-rapira-worker.
 # "loads" counts the load calls of all 4 cells: 2 loaders x 4 cells = 8 when every cell reaches its stage.
@@ -239,15 +242,40 @@ CELL_CASES = [
         "loads": 8,
     },
     {
-        # The server is at 50% and every loader at 60%, under GENERATOR_BUSY.
-        "name": "status errors at the full rate do not hold",
+        # Any status error on a rate cell voids the cell; cap cells stay ok under the 0.1% cap tolerance.
+        "name": "status errors on a rate cell void it",
         "overrides": {("*", LOAD): load_reply(status=5)},
-        "status": "ok",
-        "reason": None,
-        "held": False,
-        "achieved_rps": 250000.0,
-        "rss_kb": 204800,
-        "flags": {"server_unsaturated": True},
+        "status": "void",
+        "reason": "status errors: 10",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
+        "loads": 8,
+        "run_status": "complete",
+    },
+    {
+        # Any transport error (connect, read, write, timeout) voids the cell.
+        "name": "transport read errors void the cell",
+        "overrides": {("*", LOAD): load_reply(read=3)},
+        "status": "void",
+        "reason": "load errors: read=6",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
+        "loads": 8,
+    },
+    {
+        # Malformed snapshot output voids only the cell instead of crashing the suite.
+        "name": "malformed snapshot voids the cell",
+        "overrides": {("server", "bash bench-rig/box/snapshot.sh"): "not-a-snapshot\n"},
+        "status": "void",
+        "reason": "snapshot",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
         "loads": 8,
     },
     {
@@ -285,16 +313,17 @@ CELL_CASES = [
         "loads": 8,
     },
     {
-        # The first cell fails only its probe after the stage. The other cells probe without an error.
-        "name": "failed probe after the stage sets died",
+        # A failed probe after the stage voids the cell so a crashed server never reports numbers.
+        "name": "failed probe after the stage voids the cell",
         "overrides": {("loader-1", PROBE): ["", SshError("loader-1: exit 1: probe"), ""]},
-        "status": "ok",
-        "reason": None,
-        "held": True,
-        "achieved_rps": 250000.0,
-        "rss_kb": 204800,
-        "flags": {"died": True},
+        "status": "void",
+        "reason": "post-stage probe failed",
+        "held": None,
+        "achieved_rps": None,
+        "rss_kb": None,
+        "flags": {},
         "loads": 8,
+        "run_status": "complete",
     },
     {
         # The stage completes; the void at the stop clears the numbers.
@@ -513,13 +542,14 @@ class RunSuiteTest(unittest.TestCase):
                 self.assertEqual(cell["rss_kb"], case["rss_kb"])
                 if case["status"] != "ok":
                     self.assertEqual({key: cell[key] for key in NO_NUMBERS}, NO_NUMBERS)
+                    self.assertEqual(cell["loaders"], [])
                 self.assertEqual(cell["flags"], case["flags"])
                 if "cap_cell" in case:
                     self.assertEqual((run["cells"][2]["key"], run["cells"][2]["flags"]), case["cap_cell"])
                 self.assertEqual(sum(1 for _, cmd in boxes.calls if label(cmd) == "load"), case["loads"])
                 self.assertEqual([label(cmd) for _, cmd in boxes.calls][-2:], ["stop", "log"])
-                # A void row overrides the reply of every cell, so every new cell of the target is void.
-                self.assertEqual(run["status"], "complete" if case["status"] == "ok" else "broken")
+                want_run_status = case.get("run_status", "complete" if case["status"] == "ok" else "broken")
+                self.assertEqual(run["status"], want_run_status)
 
     def test_cell_plan(self):
         for case in RUN_CELLS_CASES:
@@ -549,6 +579,57 @@ class RunSuiteTest(unittest.TestCase):
                 for cell in cells:
                     self.assertEqual([entry["calibration_ms"] for entry in cell["loaders"]], case["calibration_ms"])
 
+    def test_loader_skew_retries_rate_cell_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boxes = FakeBoxes(replies({
+                ("loader-1", LOAD): load_reply(calibration_ms=EVEN_MS),
+                # Attempt 1 of r1-base-rate skews; attempt 2 is even; remaining cells are even.
+                ("loader-2", LOAD): [load_reply(calibration_ms=SKEWED_MS), load_reply(calibration_ms=EVEN_MS)],
+            }))
+            path, _ = bench(boxes, Path(tmp), [WORKER])
+            run = json.loads(path.read_text())
+            first = run["cells"][0]
+            self.assertEqual(first["status"], "ok")
+            self.assertNotIn("loader_skew", first["flags"])
+            self.assertTrue(first["retried"])
+            self.assertTrue((path.parent / "raw" / f"{first['key']}-attempt1" / "load-loader-2.txt").is_file())
+            self.assertTrue((path.parent / "raw" / first["key"] / "load-loader-2.txt").is_file())
+            # 4 planned cells + 1 retried rate cell = 5 cells x 2 loaders = 10 load calls.
+            self.assertEqual(sum(1 for _, cmd in boxes.calls if label(cmd) == "load"), 10)
+
+    def test_cap_status_error_tolerance(self):
+        cases = [
+            # 1 error in 17.5M requests is well under 0.1%: cell stays ok with status_errors flag.
+            {"name": "tiny cap status error count stays ok", "status_errors": 1, "cell_status": "ok", "flag": 2},
+            # 10000 errors per loader in 17.5M requests (~0.114%) exceeds 0.1%: cell voids.
+            {"name": "high cap status error rate voids", "status_errors": 10000, "cell_status": "void", "flag": None},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                # Rate cells succeed with 0 errors; cap cells get status_errors per loader.
+                def load_for_stage(cmd, *, _err=case["status_errors"]):
+                    tokens = shlex.split(cmd)
+                    # Rate stage warmup is 10 s, cap stage warmup is 5 s.
+                    is_cap = tokens[7] == "5"
+                    return result_line("wrk2", HELD_WRK2, status=_err if is_cap else 0)
+
+                boxes = FakeBoxes(replies({("*", LOAD): load_for_stage}))
+                path, _ = bench(boxes, Path(tmp), [WORKER])
+                cap = json.loads(path.read_text())["cells"][2]
+                self.assertEqual(cap["status"], case["cell_status"])
+                self.assertEqual(cap["flags"].get("status_errors"), case["flag"])
+
+    def test_clock_offset_shifts_load_epoch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            boxes = FakeBoxes(replies({
+                ("server", FACTS): "kernel=6.17.1\ninstance_id=i-0abc\naz=eu-central-1a\nplacement_group=rapira-bench\nnow=1010.000\n",
+            }))
+            with mock.patch("rig.bench.time.time", return_value=1000.0):
+                bench(boxes, Path(tmp), [WORKER])
+            load = next(cmd for _, cmd in boxes.calls if label(cmd) == "load")
+            # Server clock is +10 s ahead of controller 1000.0, plus LEAD_S (3 s) = 1013.000.
+            self.assertEqual(shlex.split(load)[3], "1013.000")
+
     def test_ok_cell_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({}))
@@ -558,6 +639,8 @@ class RunSuiteTest(unittest.TestCase):
             # Both loaders print the same percentiles, so each maximum is that value as a float.
             # The fake counters step 50 of 100 on the server and 60 of 100 on the loaders: 50% and 60% busy.
             self.assertEqual(cell["successful_rps"], 250000.0)
+            self.assertEqual(cell["rss_kb"], 204800)
+            self.assertEqual(cell["pss_kb"], 61440)
             self.assertEqual(cell["errors"], {key: 0 for key in ERROR_KEYS})
             self.assertEqual(cell["latency_us"], {"p50": 690.0, "p90": 1100.0, "p99": 1260.0, "p999": 1350.0, "max": 2800.0})
             self.assertEqual(cell["cpu"], {"server_busy": 50, "loader_busy": 60})
