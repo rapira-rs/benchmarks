@@ -299,7 +299,7 @@ class BoxLifecycleTests(unittest.TestCase):
             time.sleep(0.05)
 
     def leftovers(self):
-        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "opt/bench"], capture_output=True, text=True).stdout.split()
+        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "opt/bench"], capture_output=True, text=True, check=False).stdout.split()
 
     def target(self, *arguments, env=None):
         return subprocess.run(
@@ -308,6 +308,7 @@ class BoxLifecycleTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
 
     def start_arguments(self, case):
@@ -342,13 +343,14 @@ class BoxLifecycleTests(unittest.TestCase):
                     text = (BENCH / f"run/{TAG}.{suffix}").read_text()
                     for part in parts:
                         self.assertIn(part, text)
-                ss = subprocess.run(["ss", "-Hltnp", "sport = :8080"], capture_output=True, text=True).stdout
+                ss = subprocess.run(["ss", "-Hltnp", "sport = :8080"], capture_output=True, text=True, check=False).stdout
                 self.assertIn(f"pid={pid},", ss)
                 if case["probe"]:
                     probe = subprocess.run(
                         [str(RIG / "box/probe.sh"), "http://127.0.0.1:8080" + case["probe"]["path"], case["probe"]["expect"], "http1"],
                         capture_output=True,
                         text=True,
+                        check=False,
                     )
                     self.assert_success(probe)
                 masters = [int(path.read_text()) for path in (BENCH / "run").glob(f"{TAG}.*.pid")]
@@ -576,6 +578,7 @@ class ProbeTests(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=20,
+            check=False,
         )
 
     def test_probe(self):

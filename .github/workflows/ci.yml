@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install lint and test tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends luajit shellcheck php-cli
+          python3 -m pip install --user --quiet ruff
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Check Python lint
+        run: ruff check rig loader apps tests
+
+      - name: Check shell scripts
+        run: |
+          set -euo pipefail
+          bash -n box/*.sh terraform/*.sh terraform/cloud-init/*.sh
+          shellcheck -x box/*.sh terraform/*.sh terraform/cloud-init/*.sh
+
+      - name: Check PHP syntax
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' file; do
+            php -l "$file"
+          done < <(find apps -name '*.php' -print0)
+
+      - name: Check JavaScript syntax
+        run: node --check board/app.js
+
+      - name: Run Python and board unit tests
+        run: make test
+
+  board-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Playwright Core and Chromium
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/pw
+          npm --prefix /tmp/pw install --no-save playwright-core
+          /tmp/pw/node_modules/.bin/playwright-core install --with-deps chromium
+
+      - name: Run browser tests
+        env:
+          PLAYWRIGHT_CORE: /tmp/pw/node_modules/playwright-core
+        run: node --test tests/test_board_browser.cjs
+
+  box-container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and run box lifecycle tests
+        run: |
+          set -euo pipefail
+          docker build -t rapira-bench-box -f tests/box.Dockerfile tests
+          docker run --rm --init -v "$PWD:/repo:ro" rapira-bench-box
+
+  terraform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.16.4
+          terraform_wrapper: false
+
+      - name: Check Terraform format and validation
+        run: |
+          set -euo pipefail
+          terraform fmt -check -recursive terraform
+          terraform -chdir=terraform init -backend=false -input=false
+          terraform -chdir=terraform validate
+          terraform -chdir=terraform/ci init -backend=false -input=false
+          terraform -chdir=terraform/ci validate

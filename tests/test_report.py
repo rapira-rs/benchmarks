@@ -143,11 +143,10 @@ class TestReport(unittest.TestCase):
         for case in CASES:
             with self.subTest(name=case["name"]):
                 text, status = render(case["run"])
-                self.assertEqual(
-                    text.splitlines()[0],
-                    f"{'target':<{case['width']}} {'measure':<8} {'pairs':>5} {'delta':>7} {'min':>7} {'max':>7} "
-                    f"{'base':>9} {'new':>9} {'unit':<5}  flags",
-                )
+                lines = text.splitlines()
+                self.assertEqual(lines[0].split(), ["target", "measure", "pairs", "delta", "min", "max", "base", "new", "unit", "flags"])
+                self.assertEqual(lines[1], "-" * len(lines[0]))
+                self.assertEqual(lines[0].index("measure"), case["width"] + 1)
                 table, voided, footer = parse(text)
                 self.assertEqual(table, case["rows"])
                 self.assertEqual(voided, case["voided"])

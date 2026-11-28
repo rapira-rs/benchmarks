@@ -6,7 +6,17 @@ https://doc.rust-lang.org/rustc/profile-guided-optimization.html
 import time
 from pathlib import Path
 
-from rig.bench import BENCH_DIR, CELL_OVERHEAD_S, LEAD_S, LOAD_SLACK_S, TTL_MARGIN_S, Boxes, box_cmd, load_jobs, plan_run
+from rig.bench import (
+    BENCH_DIR,
+    CELL_OVERHEAD_S,
+    LEAD_S,
+    LOAD_SLACK_S,
+    TTL_MARGIN_S,
+    Boxes,
+    box_cmd,
+    load_jobs,
+    plan_run,
+)
 from rig.registry import Suite
 from rig.rig import Rig, ensure_ttl
 from rig.ssh import SshError

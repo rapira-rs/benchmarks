@@ -9,7 +9,16 @@ from pathlib import Path
 from typing import Protocol
 
 from rig import ssh
-from rig.flags import cell_flags, cpu_pct, ena_delta, keepalive_flag, parse_snapshot, skew_flag, stage_flags, stage_void
+from rig.flags import (
+    cell_flags,
+    cpu_pct,
+    ena_delta,
+    keepalive_flag,
+    parse_snapshot,
+    skew_flag,
+    stage_flags,
+    stage_void,
+)
 from rig.merge import merge, parse_calibration, parse_result
 from rig.registry import PlannedCell, Stage, Suite, SuiteError, Target, plan_cells
 from rig.rig import Rig, ensure_ttl

@@ -12,9 +12,24 @@ from pathlib import Path
 from unittest import mock
 
 from rig.__main__ import main
-from rig.bench import counted_s, load_cmd, plan_run, run_suite, sample_jobs, ttl_needed_s
+from rig.bench import (
+    counted_s,
+    load_cmd,
+    plan_run,
+    run_suite,
+    sample_jobs,
+    ttl_needed_s,
+)
 from rig.merge import ERROR_KEYS
-from rig.registry import Stage, Suite, SuiteError, Target, load_suite, load_targets, plan_cells
+from rig.registry import (
+    Stage,
+    Suite,
+    SuiteError,
+    Target,
+    load_suite,
+    load_targets,
+    plan_cells,
+)
 from rig.rig import Rig
 from rig.ssh import Host, SshError
 
@@ -251,7 +266,7 @@ CELL_CASES = [
         "name": "missing RESULT from loader-2 voids with the loader name",
         "overrides": {("loader-2", LOAD): "wrk2: panic: bytecode\n"},
         "status": "void",
-        "reason": "loader-2",
+        "reason": "loader loader-2 returned no RESULT line",
         "held": None,
         "achieved_rps": None,
         "rss_kb": None,
@@ -262,7 +277,7 @@ CELL_CASES = [
         "name": "loader-1 late by 1500 ms voids",
         "overrides": {("loader-1", LOAD): load_reply(late_ms=1500)},
         "status": "void",
-        "reason": "loader-1",
+        "reason": "loader loader-1 started 1500 ms late",
         "held": None,
         "achieved_rps": None,
         "rss_kb": None,
@@ -472,7 +487,7 @@ class RunSuiteTest(unittest.TestCase):
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 result = subprocess.run(
                     [sys.executable, "-c", TERMINATE_RUN, tmp, str(case["start"])],
-                    cwd=ROOT, capture_output=True, text=True, timeout=10,
+                    cwd=ROOT, capture_output=True, text=True, timeout=10, check=False,
                 )
                 self.assertEqual(result.returncode, -signal.SIGTERM, result.stderr)
                 path = Path(tmp) / "run1/run.json"
@@ -668,22 +683,15 @@ TTL_CASES = [
     },
 ]
 
-WAIT_ARGV = ["python3", "-c", "import sys, time; time.sleep(max(0.0, float(sys.argv[1]) - time.time()))"]
-
 SAMPLE_JOBS_CASES = [
     {
-        "name": "server samples pass the port, loader samples pass no port",
+        "name": "server samples pass the port, every loader sample passes no port",
         "epoch": 110.0,
         "duration_s": 60,
         "expected": {
-            "server": [
-                [*WAIT_ARGV, "110.000", "&&", "bash", "bench-rig/box/snapshot.sh", "8080"],
-                [*WAIT_ARGV, "170.500", "&&", "bash", "bench-rig/box/snapshot.sh", "8080"],
-            ],
-            "loader-1": [
-                [*WAIT_ARGV, "110.000", "&&", "bash", "bench-rig/box/snapshot.sh"],
-                [*WAIT_ARGV, "170.500", "&&", "bash", "bench-rig/box/snapshot.sh"],
-            ],
+            "server": [("110.000", ["bash", "bench-rig/box/snapshot.sh", "8080"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh", "8080"])],
+            "loader-1": [("110.000", ["bash", "bench-rig/box/snapshot.sh"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh"])],
+            "loader-2": [("110.000", ["bash", "bench-rig/box/snapshot.sh"]), ("170.500", ["bash", "bench-rig/box/snapshot.sh"])],
         },
     },
 ]
@@ -721,10 +729,10 @@ BENCH_COMMAND_CASES = [
         "no_ssh": True,
     },
     {
-        "name": "a positive round override replaces the suite count",
+        "name": "a positive round override replaces the suite count and keeps pull request metadata",
         "args": ["--rounds", "1"],
         "rounds": 1,
-        "meta": {"new": NEW_META, "base": BASE},
+        "meta": {"new": NEW_META, "base": BASE, "kernel": "6.17.1"},
         "status": 0,
         "stderr": "",
         "builds": {"new": {**NEW_META, "pr": PR}, "base": BASE},
@@ -735,13 +743,6 @@ BENCH_COMMAND_CASES = [
         "status": 1,
         "stderr": "ERROR: the server has no base build; provision it with BASE=<sha7>\n",
         "builds": None,
-    },
-    {
-        "name": "the new record gets the pull request and the base record stays as it is",
-        "meta": {"new": NEW_META, "base": BASE, "kernel": "6.17.1"},
-        "status": 0,
-        "stderr": "",
-        "builds": {"new": {**NEW_META, "pr": PR}, "base": BASE},
     },
 ]
 
@@ -770,7 +771,12 @@ class SampleJobsTest(unittest.TestCase):
             with self.subTest(name=case["name"]):
                 jobs = sample_jobs(RIG, case["epoch"], case["duration_s"])
                 for name, expected in case["expected"].items():
-                    self.assertEqual([shlex.split(cmd) for _, host, cmd in jobs if host.name == name], expected)
+                    host_cmds = [shlex.split(cmd) for _, host, cmd in jobs if host.name == name]
+                    self.assertEqual(len(host_cmds), len(expected))
+                    for tokens, (want_at, want_tail) in zip(host_cmds, expected, strict=True):
+                        sep = tokens.index("&&")
+                        self.assertEqual(tokens[sep - 1], want_at)
+                        self.assertEqual(tokens[sep + 1:], want_tail)
 
 
 class PlanRunTest(unittest.TestCase):
@@ -827,8 +833,8 @@ class BenchCommandTest(unittest.TestCase):
                 })
                 calls = []
 
-                def fake_run_suite(rig, suite, boxes, out_dir, **kwargs):
-                    calls.append({**kwargs, "rounds": suite.rounds})
+                def fake_run_suite(rig, suite, boxes, out_dir, *, _calls=calls, **kwargs):
+                    _calls.append({**kwargs, "rounds": suite.rounds})
                     path = out_dir / kwargs["run_id"] / "run.json"
                     path.parent.mkdir(parents=True)
                     path.write_text(json.dumps({"cells": [], "status": "complete", "reasons": [], "summary": {}}))

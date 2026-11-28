@@ -81,7 +81,7 @@ class SnapshotScriptTest(unittest.TestCase):
         args = ["bash", str(SNAPSHOT)]
         if port is not None:
             args.append(str(port))
-        proc = subprocess.run(args, env=dict(self.env, FAKE_ROUTE=route), capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(args, env=dict(self.env, FAKE_ROUTE=route), capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout.splitlines()
 

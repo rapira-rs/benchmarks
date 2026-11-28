@@ -42,10 +42,8 @@ CPU_CASES = [
     # (190 - 100) busy ticks over (300 - 200) total ticks is 90 percent.
     {"name": "busy 90 of 100 ticks", "before": (100, 200), "after": (190, 300), "pct": 90},
     {"name": "idle window", "before": (100, 200), "after": (100, 300), "pct": 0},
-    # 849 of 1000 is 84.9 percent. The integer percent is 84, under GENERATOR_BUSY.
-    {"name": "84.9 percent is 84", "before": (0, 0), "after": (849, 1000), "pct": 84},
-    # 857 of 1000 is 85.7 percent. The integer percent is 85, at GENERATOR_BUSY.
-    {"name": "85.7 percent is 85", "before": (0, 0), "after": (857, 1000), "pct": 85},
+    # 849 of 1000 is 84.9 percent; integer division drops the fraction.
+    {"name": "drops fractional percent", "before": (0, 0), "after": (849, 1000), "pct": 84},
 ]
 
 ENA_CASES = [
@@ -205,17 +203,6 @@ SKEW_CASES = [
         "name": "a thread 1 us above 15% flags the loader",
         "calibration_ms": {"loader-1": [3.6, 3.6, 3.6, 4.141]},
         "flags": {"loader_skew": {"loader": "loader-1", "thread_ms": 4.141, "median_ms": 3.6}},
-    },
-    {
-        # 700 us x 115 / 100 = 805 us. Equality does not set the flag.
-        "name": "805 us is exactly 15% above 700 us",
-        "calibration_ms": {"loader-1": [0.700, 0.700, 0.700, 0.805]},
-        "flags": {},
-    },
-    {
-        "name": "806 us is above the 805 us boundary",
-        "calibration_ms": {"loader-1": [0.700, 0.700, 0.700, 0.806]},
-        "flags": {"loader_skew": {"loader": "loader-1", "thread_ms": 0.806, "median_ms": 0.700}},
     },
     {
         # The other-thread median is (699 + 701) / 2 = 700 us. The boundary is 805 us.

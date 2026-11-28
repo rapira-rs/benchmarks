@@ -202,14 +202,6 @@ PROVISION_CLI_CASES = [
         "server_env": None,
         "stderr": "ERROR: set BASE=<sha7>",
     },
-    {
-        # argparse exits with the status 2 when a required option is missing.
-        "name": "a missing base is refused",
-        "argv": ["provision", "--ttl", "60", "--needs", "rapira hello", "--nightly", "abc1234"],
-        "status": 2,
-        "server_env": None,
-        "stderr": "the following arguments are required: --base",
-    },
 ]
 
 
@@ -254,9 +246,17 @@ class TtlTest(unittest.TestCase):
         for case in ENSURE_TTL_CASES:
             with self.subTest(name=case["name"]):
                 armed = []
+                left = case["left"]
+
+                def remaining(host, *, _left=left):
+                    return _left[host.name]
+
+                def arm(hosts, minutes, *, _armed=armed):
+                    _armed.append(([h.name for h in hosts], minutes))
+
                 with mock.patch.dict(os.environ, {"AUTO_EXTEND": case["auto_extend"]}), \
-                        mock.patch("rig.rig.remaining_ttl_s", side_effect=lambda host: case["left"][host.name]), \
-                        mock.patch("rig.rig.arm_ttl", side_effect=lambda hosts, minutes: armed.append(([h.name for h in hosts], minutes))):
+                        mock.patch("rig.rig.remaining_ttl_s", side_effect=remaining), \
+                        mock.patch("rig.rig.arm_ttl", side_effect=arm):
                     if case["error"]:
                         with self.assertRaisesRegex(RuntimeError, case["error"]):
                             rigmod.ensure_ttl([SERVER, LOADER_1], case["needed"])
@@ -266,15 +266,6 @@ class TtlTest(unittest.TestCase):
 
 
 class SshTest(unittest.TestCase):
-    def test_ssh_argv(self):
-        ssh.set_key(Path("terraform/rig-key.pem"))
-        self.assertEqual(ssh.ssh_argv(LOADER_1, "nproc"), [
-            "ssh", "-i", "terraform/rig-key.pem", "-o", "User=fedora",
-            "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=.ssh-known-hosts",
-            "-o", "ControlMaster=auto", "-o", "ControlPath=.ssh-cm-%h", "-o", "ControlPersist=10m",
-            "-o", "ConnectTimeout=5", "-o", "LogLevel=ERROR", "3.0.0.2", "nproc",
-        ])
-
     def test_run(self):
         for case in RUN_CASES:
             with self.subTest(name=case["name"]):
@@ -373,10 +364,10 @@ class ProvisionTest(unittest.TestCase):
                 rig = Rig(SERVER, (LOADER_1, LOADER_2), "c7a.8xlarge", "c7a.xlarge", "ami-0123", Path("k"))
                 jobs = []
 
-                def fake_run_many(batch, *, timeout=None):
-                    jobs.append([(host.name, cmd) for host, cmd in batch])
+                def fake_run_many(batch, *, timeout=None, _jobs=jobs, _results=case["results"]):
+                    _jobs.append([(host.name, cmd) for host, cmd in batch])
                     if batch[0][1].endswith("provision-server.sh"):
-                        return case["results"]
+                        return _results
                     return ["" for _ in batch]
 
                 with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \

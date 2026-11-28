@@ -6,7 +6,19 @@ from unittest import mock
 
 from rig.pgo import run_pgo
 from rig.ssh import SshError
-from tests.test_bench import BOX, GRPC, LOAD, RIG, SERVER_VCPUS, STOP, THREADS, WORKER, FakeBoxes, replies, suite
+from tests.test_bench import (
+    BOX,
+    GRPC,
+    LOAD,
+    RIG,
+    SERVER_VCPUS,
+    STOP,
+    THREADS,
+    WORKER,
+    FakeBoxes,
+    replies,
+    suite,
+)
 
 BUILD = BOX + "pgo.sh build"
 TRAIN = BOX + "pgo.sh start"

@@ -159,7 +159,7 @@ class LoadScriptTest(unittest.TestCase):
     def load(self, args, output, exit_code):
         self.output.write_text(output)
         env = dict(self.env, FAKE_EXIT=str(exit_code))
-        return subprocess.run(["bash", str(LOAD)] + args, env=env, capture_output=True, text=True, timeout=30)
+        return subprocess.run(["bash", str(LOAD)] + args, env=env, capture_output=True, text=True, timeout=30, check=False)
 
     def test_rewrites_result(self):
         for case in LOAD_CASES:
@@ -319,7 +319,7 @@ class Wrk2ReportTest(unittest.TestCase):
         harness.write_text(source)
         clean = {k: v for k, v in os.environ.items() if not k.startswith("WRK_")}
         proc = subprocess.run(["luajit", str(harness), str(REPORT)], env=dict(clean, **env),
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return proc.stdout
 

@@ -64,7 +64,7 @@ def run(host: Host, cmd: str, *, timeout: float | None = None, stdin: bytes | No
     # Without input the remote command reads /dev/null, so parallel calls do not read the terminal.
     feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
     try:
-        proc = subprocess.run(ssh_argv(host, cmd), capture_output=True, timeout=timeout, **feed)
+        proc = subprocess.run(ssh_argv(host, cmd), capture_output=True, timeout=timeout, check=False, **feed)
     except subprocess.TimeoutExpired as exc:
         raise SshError(f"{host.name}: timeout after {timeout} s: {cmd}") from exc
     out = proc.stdout.decode(errors="replace")
@@ -146,6 +146,6 @@ def copy_to(host: Host, local: Path, remote: str) -> None:
 def copy_from(host: Host, remote: str, local: Path) -> None:
     """Copy one remote file to local with scp."""
     local.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["scp", "-q", *_options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True)
+    proc = subprocess.run(["scp", "-q", *_options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True, check=False)
     if proc.returncode != 0:
         raise SshError(f"{host.name}: scp {remote} failed\n{_tail(proc.stderr.decode(errors='replace'))}")

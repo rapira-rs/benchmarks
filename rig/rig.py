@@ -32,7 +32,7 @@ class Rig:
 
 def from_terraform(tf_dir: Path) -> Rig:
     """Read the rig from `terraform output -json` and select its key for ssh."""
-    proc = subprocess.run(["terraform", f"-chdir={tf_dir}", "output", "-json"], capture_output=True, text=True)
+    proc = subprocess.run(["terraform", f"-chdir={tf_dir}", "output", "-json"], capture_output=True, text=True, check=False)
     outputs = json.loads(proc.stdout or "{}") if proc.returncode == 0 else {}
     if "server_public_ip" not in outputs:
         raise RuntimeError("no rig: terraform has no outputs; run 'make up' first")

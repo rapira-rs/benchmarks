@@ -112,6 +112,7 @@ nuke: preflight
 
 test:
 	python3 -m unittest discover -s tests -t .
+	node --test tests/test_board_data.cjs
 
 # Local only: needs Go and network access to the buf remote plugins.
 grpc_fixtures:

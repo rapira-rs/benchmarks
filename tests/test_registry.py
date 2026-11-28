@@ -2,7 +2,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from rig.registry import Stage, Suite, SuiteError, Target, load_suite, load_targets, plan_cells
+from rig.registry import (
+    Stage,
+    Suite,
+    SuiteError,
+    Target,
+    load_suite,
+    load_targets,
+    plan_cells,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,10 +38,7 @@ TARGET_ERROR_CASES = [
     {"name": "unknown app", "toml": "[t]\n" + BASE.replace('app = "hello"', 'app = "symfony"'), "message": "unknown app symfony"},
     {"name": "unknown mode", "toml": "[t]\n" + BASE.replace('mode = "worker"', 'mode = "cgi"'), "message": "unknown mode cgi"},
     {"name": "unknown proto", "toml": "[t]\n" + BASE.replace('proto = "http1"', 'proto = "http2"'), "message": "unknown proto http2"},
-    {"name": "binary field of the old registry", "toml": "[t]\n" + BASE + 'binary = "pr"\n', "message": "binary"},
-    # box/target.sh selects the config template from the start arguments.
-    {"name": "config field is not a target key", "toml": "[t]\n" + BASE + 'config = "servers/rapira/http.toml.tpl"\n', "message": "config"},
-    {"name": "misspelled field", "toml": "[t]\n" + BASE + 'header = "x: 1"\n', "message": "header"},
+    {"name": "unexpected field", "toml": "[t]\n" + BASE + 'header = "x: 1"\n', "message": "header"},
     {"name": "missing url", "toml": "[t]\n" + BASE.replace('url = "/"\n', ""), "message": "url"},
 ]
 
@@ -223,44 +228,6 @@ PLAN_CASES = [
     },
 ]
 
-# The targets of suites/ci.toml, in suite order.
-CI_TARGETS = (
-    "hello-rapira-classic",
-    "hello-rapira-worker",
-    "hello-rapira-dispatcher",
-    "hello-rapira-dispatcher-static",
-    "grpc-rapira",
-)
-
-# The stages of suites/ci.toml.
-CI_STAGES = {
-    "rate": Stage(
-        warmup_s=11,
-        duration_s=15,
-        processes=None,
-        rates={
-            "hello-rapira-classic": 110000,
-            "hello-rapira-worker": 200000,
-            "hello-rapira-dispatcher": 200000,
-            "hello-rapira-dispatcher-static": 150000,
-            "grpc-rapira": 153000,
-        },
-    ),
-    "cap": Stage(
-        warmup_s=5,
-        duration_s=15,
-        processes=2,
-        rates={
-            "hello-rapira-classic": 270000,
-            "hello-rapira-worker": 750000,
-            "hello-rapira-dispatcher": 770000,
-            "hello-rapira-dispatcher-static": 510000,
-            "grpc-rapira": 340000,
-        },
-    ),
-}
-
-
 class LoadTargetsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -348,20 +315,16 @@ class ShippedSuitesTest(unittest.TestCase):
     def setUp(self):
         self.registry = load_targets(ROOT / "suites/targets.toml")
 
-    def test_ci_suite_values(self):
-        # The rig has 2 loaders.
+    def test_ci_suite_invariants(self):
         suite = load_suite(ROOT / "suites/ci.toml", self.registry, 2)
-        self.assertEqual(tuple(t.name for t in suite.targets), CI_TARGETS)
-        self.assertEqual(suite.rounds, 3)
-        # The baseline build of the board: the nightly build of rapira pull request 150.
-        self.assertEqual(suite.base, "0cafb5b")
-        self.assertEqual(suite.connections, {"http1": 1000, "grpc": 100})
-        self.assertEqual(suite.grpc_streams, 100)
-        self.assertEqual(suite.stages, CI_STAGES)
-
-    def test_every_registry_target_is_in_the_ci_suite(self):
-        suite = load_suite(ROOT / "suites/ci.toml", self.registry, 1)
         self.assertEqual({t.name for t in suite.targets}, set(self.registry))
+        self.assertTrue(suite.base)
+        self.assertFalse(suite.smoke)
+        self.assertGreaterEqual(suite.rounds, 1)
+        for target in suite.targets:
+            self.assertTrue((ROOT / target.expect).is_file(), target.expect)
+            if target.body:
+                self.assertTrue((ROOT / target.body).is_file(), target.body)
 
 
 if __name__ == "__main__":

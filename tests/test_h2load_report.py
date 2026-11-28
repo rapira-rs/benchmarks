@@ -97,7 +97,7 @@ class H2loadReportTest(unittest.TestCase):
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 log = Path(tmp) / "h2load.log"
                 log.write_text(case["log"])
-                proc = subprocess.run([sys.executable, str(REPORT), str(log), str(case["duration_s"])], capture_output=True, text=True, timeout=30)
+                proc = subprocess.run([sys.executable, str(REPORT), str(log), str(case["duration_s"])], capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = proc.stdout.splitlines()
                 self.assertEqual(len(lines), 1)

@@ -1,6 +1,14 @@
 import unittest
 
-from rig.merge import LateLoader, LoaderRecord, Merged, MissingLoader, merge, parse_calibration, parse_result
+from rig.merge import (
+    LateLoader,
+    LoaderRecord,
+    Merged,
+    MissingLoader,
+    merge,
+    parse_calibration,
+    parse_result,
+)
 
 # The RESULT line of the contract.
 CONTRACT_LINE = (
@@ -98,10 +106,10 @@ CALIBRATION_CASES = [
 ]
 
 PARSE_ERROR_CASES = [
-    {"name": "invalid JSON", "text": "RESULT {\"tool\": \"wrk2\",\n"},
-    {"name": "no requests key", "text": CONTRACT_LINE.replace('"requests": 39989, ', "")},
-    {"name": "no dropped counter", "text": CONTRACT_LINE.replace(', "dropped": 0', "")},
-    {"name": "no p999 percentile", "text": CONTRACT_LINE.replace('"p999": 1351, ', "")},
+    {"name": "invalid JSON", "text": "RESULT {\"tool\": \"wrk2\",\n", "message": "Expecting property name"},
+    {"name": "no requests key", "text": CONTRACT_LINE.replace('"requests": 39989, ', ""), "message": "'requests'"},
+    {"name": "no dropped counter", "text": CONTRACT_LINE.replace(', "dropped": 0', ""), "message": "'dropped'"},
+    {"name": "no p999 percentile", "text": CONTRACT_LINE.replace('"p999": 1351, ', ""), "message": "'p999'"},
 ]
 
 LOADER_1 = CONTRACT_RECORD
@@ -180,9 +188,8 @@ class ParseResultTest(unittest.TestCase):
 
     def test_invalid_line(self):
         for case in PARSE_ERROR_CASES:
-            with self.subTest(name=case["name"]):
-                with self.assertRaises(ValueError):
-                    parse_result(case["text"], "loader-1")
+            with self.subTest(name=case["name"]), self.assertRaisesRegex(ValueError, case["message"]):
+                parse_result(case["text"], "loader-1")
 
 
 class ParseCalibrationTest(unittest.TestCase):
