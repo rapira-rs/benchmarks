@@ -35,8 +35,8 @@ jobs:
       - name: Check shell scripts
         run: |
           set -euo pipefail
-          bash -n box/*.sh terraform/*.sh terraform/cloud-init/*.sh
-          shellcheck -x box/*.sh terraform/*.sh terraform/cloud-init/*.sh
+          bash -n box/*.sh terraform/*.sh
+          shellcheck -x box/*.sh terraform/*.sh
 
       - name: Check PHP syntax
         run: |

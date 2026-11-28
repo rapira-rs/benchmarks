@@ -169,7 +169,7 @@ def new_run_file():
                 "cap": {"warmup_s": 5, "duration_s": 15, "processes": 2, "rates": {HELLO: 300000}},
             },
         },
-        rig={"server_type": "c7a.2xlarge", "loader_type": "c7a.xlarge", "loader_count": 2, "az": "eu-central-1a"},
+        rig={"server_type": "c3d-highcpu-16", "loader_type": "c3d-highcpu-8", "loader_count": 2, "zone": "europe-west4-a"},
         rapira={"ref": "nightly", "sha": "0a1b2c3d", "version": "0.9.0", "build": "nightly", "pr": PR},
         base={"ref": "cache", "sha": "ac56141e", "version": "0.8.1", "build": "cache"},
         servers={"php": "PHP 8.5.10 (cli)"},

@@ -32,9 +32,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      TF_BACKEND: s3
-      # Every terraform init of the Makefile gets the S3 backend settings.
-      TF_CLI_ARGS_init: -backend-config=s3.tfbackend -backend-config=bucket=${{ secrets.TF_STATE_BUCKET }}
+      TF_BACKEND: gcs
+      # Every terraform init of the Makefile gets the GCS backend settings.
+      TF_CLI_ARGS_init: -backend-config=gcs.tfbackend -backend-config=bucket=${{ secrets.TF_STATE_BUCKET }}
+      PROJECT: ${{ secrets.GCP_PROJECT }}
     outputs:
       ready: ${{ steps.suite.outcome == 'success' && steps.binary.outcome == 'success' && steps.run.outcome == 'success' && steps.raw.outcome == 'success' && (steps.down.outcome == 'success' || steps.nuke.outcome == 'success') }}
     steps:
@@ -87,7 +88,7 @@ jobs:
           base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
           echo "base $base7, asset $base_asset"
           echo "base7=$base7" >> "$GITHUB_OUTPUT"
-          # Download both tarballs with GH_TOKEN on the runner so the EC2 server makes no unauthenticated GitHub API calls.
+          # Download both tarballs with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
           version=${version%-php8.5-linux-x86_64.tar.gz}
           gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
@@ -126,15 +127,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Assume the CI role
+      # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 120 minute job.
+      - name: Authenticate to Google Cloud
         if: steps.resolve.outputs.skip == 'false'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
-          aws-region: eu-central-1
-          mask-aws-account-id: true
-          # The credentials must last for the whole 120 minute job, the destroy included.
-          role-duration-seconds: 7200
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        if: steps.resolve.outputs.skip == 'false'
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Install terraform
         if: steps.resolve.outputs.skip == 'false'
@@ -150,20 +153,21 @@ jobs:
         env:
           SHA7: ${{ steps.resolve.outputs.sha7 }}
           BASE7: ${{ steps.resolve.outputs.base7 }}
-          # One image for every run. Fedora builds a new image each day, and a new image can have another kernel.
-          AMI: ami-0269bcce7e5ed6268
+          # One image for every run. Fedora publishes new images regularly, and a new image can have another kernel.
+          IMAGE: fedora-cloud/fedora-cloud-44-20261115-0-x86-64
+          TTL: "120"
         run: |
           set -euo pipefail
-          if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" AMI="$AMI" AZ=eu-central-1a 2>&1 | tee up.log; then
+          if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" IMAGE="$IMAGE" ZONE=europe-west4-a TTL="$TTL" 2>&1 | tee up.log; then
             exit 0
           fi
-          # A capacity error retries once in the next AZ. Other errors stop the job.
-          # The AWS error text is "api error InsufficientInstanceCapacity: ...".
-          if ! grep -q 'api error InsufficientInstanceCapacity' up.log; then
+          # A capacity error retries once in the next zone. Other errors stop the job.
+          # The GCE error code is "ZONE_RESOURCE_POOL_EXHAUSTED".
+          if ! grep -q 'ZONE_RESOURCE_POOL_EXHAUSTED' up.log; then
             exit 1
           fi
           make down
-          make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" AMI="$AMI" AZ=eu-central-1b
+          make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" IMAGE="$IMAGE" ZONE=europe-west4-b TTL="$TTL"
 
       - name: Run the ci suite
         id: suite
@@ -223,8 +227,8 @@ jobs:
         if: always() && steps.resolve.outputs.skip == 'false'
         run: make down
 
-      # make nuke deletes every resource with the Project tag, a local rig included, so it runs only after a failed destroy.
-      - name: Remove tagged leftovers
+      # make nuke deletes every resource with the project label, so it runs only after a failed destroy.
+      - name: Remove labeled leftovers
         id: nuke
         if: always() && steps.resolve.outputs.skip == 'false' && steps.down.outcome == 'failure'
         run: make nuke

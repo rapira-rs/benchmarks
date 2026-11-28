@@ -27,7 +27,7 @@ def run_doc(run_id, started, status="complete", pr=None, *, smoke=False, schema=
         "suite": {"name": "ci", "file_sha256": "ab" * 32, "rounds": 3},
         "smoke": smoke,
         "started": started,
-        "rig": {"server_type": "c7a.2xlarge"},
+        "rig": {"server_type": "c3d-highcpu-16"},
         "rapira": {"ref": "nightly", "sha": sha, "version": "0.9.0", "build": "nightly", "pr": pr},
         "base": {"ref": "cache", "sha": "ac56141e2f3a", "version": "0.8.1", "build": "cache"},
         "servers": {"php": "PHP 8.5.13"},

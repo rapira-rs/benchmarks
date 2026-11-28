@@ -1,6 +1,6 @@
 # Operations
 
-This document covers operator prerequisites, `make` targets, knobs, PGO profile collection, baseline rotation, CI jobs, and AWS setup. See [README.md](../README.md) for the overview and [METHOD.md](../METHOD.md) for the measurement method.
+This document covers operator prerequisites, `make` targets, knobs, PGO profile collection, baseline rotation, CI jobs, and Google Cloud setup. See [README.md](../README.md) for the overview and [METHOD.md](../METHOD.md) for the measurement method.
 
 ## Operator prerequisites
 
@@ -8,7 +8,7 @@ This document covers operator prerequisites, `make` targets, knobs, PGO profile 
 - Python 3.11 or later (standard library only; no third-party Python packages)
 - Node.js 20 or later (for board unit tests)
 - Terraform 1.10 or later
-- AWS CLI v2 with an active session (`aws sso login`)
+- Google Cloud CLI (`gcloud`) with active user credentials and Application Default Credentials (`gcloud auth login && gcloud auth application-default login`)
 
 ## Standard workflow
 
@@ -30,9 +30,9 @@ make down
 
 Note that `REF` and `make sync` builds link Fedora `php-embedded`, while `BASE` loads `libphp` from its nightly tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` for clean Rapira A/B comparisons.
 
-`make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks vCPU quota `L-1216C47A`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
+`make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks available regional `CPUS` quota in `REGION`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 
-Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate the EC2 `Project` tag, key pair, security group, placement group, and `make nuke` scope so local rigs do not collide with CI.
+Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate the GCE `project` label, network tag, firewall rules, placement policy, and `make nuke` scope so local rigs do not collide with CI.
 
 ## PGO profile collection
 
@@ -47,18 +47,19 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 
 ## Settings
 
-- `RIG_NAME`: resource name prefix and `Project` tag. Defaults to `rapira-bench`.
+- `PROJECT`: GCP project ID. Defaults to `rustatian`.
+- `RIG_NAME`: resource name prefix, network tag, and `project` label. Defaults to `rapira-bench`.
 - `SUITE`: selects `suites/<name>.toml`. Defaults to `ci`. Use the same `SUITE` on `make up` and `make bench`.
 - `NIGHTLY`: 7-character commit SHA of a `nightly` release asset in `rapira-rs/rapira`. Takes precedence over `REF`.
 - `NIGHTLY_DIR`: optional local directory holding a captured nightly tarball, `SHA256SUMS.txt`, and `nightly.json`. Requires `NIGHTLY`.
 - `REF`: Git ref (`branch`, `tag`, `sha`, or `pr/N`) to build from source on the server.
 - `BASE`: required 7-character commit SHA of a tarball in the `binaries` release of this repository. Set `BASE` equal to `NIGHTLY` for an A/A noise run.
-- `BASE_DIR`: optional local directory holding a captured base tarball, `SHA256SUMS.txt`, and `base.json`. CI captures both `NIGHTLY_DIR` and `BASE_DIR` with `GH_TOKEN` so the EC2 server makes no unauthenticated GitHub API calls.
+- `BASE_DIR`: optional local directory holding a captured base tarball, `SHA256SUMS.txt`, and `base.json`. CI captures both `NIGHTLY_DIR` and `BASE_DIR` with `GH_TOKEN` so the GCE server makes no unauthenticated GitHub API calls.
 - `ROUNDS`: overrides the round count of the suite (must be at least 1).
-- `SERVER_TYPE` (`c7a.2xlarge`), `LOADER_TYPE` (`c7a.xlarge`), `LOADER_COUNT` (`2`): default rig needs 16 vCPUs.
-- `REGION` (`eu-central-1`), `AZ` (`eu-central-1a`), `AMI` (optional pinned Fedora 44 AMI; when set, Terraform skips the `aws_ami` lookup).
-- `TTL`: box lifetime in minutes. Defaults to `60`. `AUTO_EXTEND=0` disables automatic TTL extension before long runs.
-- `TF_BACKEND`: `local` (default) or `s3`.
+- `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`): default rig uses 32 billed vCPUs with `threads_per_core = 1` (8 physical cores on the server and 4 physical cores per loader).
+- `REGION` (`europe-west4`), `ZONE` (`europe-west4-a`), `IMAGE` (optional pinned Fedora 44 GCE image such as `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`; when unset, Terraform resolves the newest `fedora-cloud-44-x86-64` image).
+- `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `90` locally (`120` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
+- `TF_BACKEND`: `local` (default) or `gcs`.
 - `FRAME_POINTERS=1`: adds `-C force-frame-pointers=yes` to server builds for `perf` profiling.
 - `RUN`: run directory for `make report` (defaults to the newest run in `runs/`).
 - `PAGES`: local pages directory for `make board` (defaults to `runs/pages`).
@@ -66,28 +67,27 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 ## Make targets and CLI commands
 
 - `make provision`: re-runs provisioning (`python3 -m rig provision --suite $(SUITE) ...`) on an existing rig. Passes `WITH_GRPC=1` only when the suite includes a gRPC target.
-- `make status`: prints Terraform outputs, EC2 instances filtered by `Project=$(RIG_NAME)`, and remaining TTL per box.
-- `make extend TTL=<minutes>`: resets the shutdown deadline on every box.
+- `make status`: prints Terraform outputs and GCE instances filtered by `labels.project=$(RIG_NAME)`.
 - `make sync`: stages `../core` to the server, builds it with `box/build-local.sh` (`cargo build --release --locked --bin rapira`), and updates `meta.json` `new` while keeping `base`. Needs a `REF` rig.
 - `make report`: prints the summary table (`capacity`, `p99`, `rss`, `pss`) and exits 1 if the run is not `complete`.
 - `make board`: copies `board/` into `PAGES` and serves `127.0.0.1:8000`.
 - `make lock`: regenerates `apps/grpc/composer.lock` locally (needs PHP 8.5 and Composer).
 - `make grpc_fixtures`: regenerates `apps/grpc/bench.binpb`, generated PHP classes, and `echo.grpc`/`expect.grpc` frames (needs Go and `buf`).
 - `make test`: runs Python unit tests (`python3 -m unittest discover -s tests -t .`) and board data tests (`node --test tests/test_board_data.cjs`).
-- `make nuke`: runs `terraform/nuke.sh` to delete AWS resources tagged `Project=$(RIG_NAME)` when Terraform state is lost.
+- `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost.
 - `python3 -m rig check --suite <name> --loaders <n>`: validates a suite file against `suites/targets.toml` and the loader count.
 - `python3 -m rig base --suite <name>`: prints the `base` SHA of a suite.
 - `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board]`: writes `data/<id>.json`, updates `data/index.json`, and updates or backfills compact `data/board.json`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
 
-## Software on the EC2 boxes
+## Software on the GCE VMs
 
-| Box | Condition | Software |
+| VM | Condition | Software |
 | --- | --- | --- |
 | Server | All runs | `php-cli`, `php-opcache`, runtime libraries (`libpq`, `openssl-libs`, `libcurl`, `libxml2`, `sqlite-libs`, `oniguruma`, `zlib`), `/opt/bench/php.ini`, `box/helper.py`, and the `new` and `base` Rapira binaries |
 | Server | `WITH_GRPC=1` | Composer and pure PHP `google/protobuf` runtime under `/opt/bench/apps/grpc/vendor` |
 | Loader | All runs | `wrk2` at commit `44a94c1`, `h2load` from Fedora `nghttp2`, and chrony clock sync verification |
 
-`rig/ssh.py` stages only the runtime directories (`box/`, `loader/`, `servers/`, `apps/`) onto all boxes in parallel. `box/lib.sh` sets `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` without writing to `/etc/php.d/`.
+`rig/ssh.py` stages only the runtime directories (`box/`, `loader/`, `servers/`, `apps/`) onto all VMs in parallel. `box/lib.sh` sets `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` without writing to `/etc/php.d/`.
 
 ## Suites and validation
 
@@ -127,32 +127,33 @@ Rotate `base` in `suites/ci.toml` only when a deliberate change makes the old ba
 
 If you need to rebuild the original `0cafb5b` baseline tarball with PHP 8.5.11, run `build-binaries.yml` on a temporary branch at `0cafb5bc963ff2405c9c68eb756c750bcd586816`, compute `SHA256SUMS.txt` with `sha256sum`, upload both assets to `binaries`, and delete the branch.
 
-List the 3 newest Fedora 44 AMIs when updating the pinned `AMI` in `.github/workflows/bench.yml`:
+List the 3 newest Fedora 44 GCE images when updating the pinned `IMAGE` in `.github/workflows/bench.yml`:
 
 ```bash
-aws ec2 describe-images --region eu-central-1 --owners 125523088429 --filters 'Name=name,Values=Fedora-Cloud-Base-AmazonEC2.x86_64-44-*' --query 'sort_by(Images,&CreationDate)[-3:].[ImageId,Name]' --output text
+gcloud compute images list --project=fedora-cloud --filter="family=fedora-cloud-44-x86-64" --sort-by=~creationTimestamp --limit=3 --format="table(name,creationTimestamp)"
 ```
 
 ## Remote state, cost, and teardown
 
-Use `TF_BACKEND=s3` with `TF_CLI_ARGS_init='-backend-config=s3.tfbackend -backend-config=bucket=<bucket>'` for shared state (keep both set for `make down`).
+Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket>'` for shared state (keep both set for `make down`).
 
-In `eu-central-1`, the default rig costs 0.937 USD/hour (0.46852 USD/h server + 2 x 0.23426 USD/h loaders). A full CI run (60 cells + 2 min rig lifecycle + ~5 min PGO pass) takes about 36 minutes and costs about 0.58 USD (plus ~0.02 USD for EBS and IPv4). Every box boots with a 75-minute outer shutdown timer that terminates the instance if teardown fails.
+In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) costs about 1.20 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~36 minutes including PGO) costs about 0.72 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
 
 ## CI workflows and bootstrap
 
 Two workflows run in GitHub Actions:
 
 - `.github/workflows/ci.yml`: runs on every pull request and push to `main`. Four jobs run in parallel: `tests` (`ruff`, `bash -n`, `shellcheck -x`, `php -l`, `node --check`, `make test`), `board-browser` (Playwright Chromium tests), `box-container` (`tests/box.Dockerfile` run with `--init`), and `terraform` (`fmt` and `validate` on `terraform/` and `terraform/ci/`).
-- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 120-minute timeout (matching the 7200-second IAM role session) with step timeouts of 30 min (rig up/provision), 55 min (ci suite), and 25 min (PGO pass). It fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `InsufficientInstanceCapacity` once in `eu-central-1b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
+- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 120-minute timeout with step timeouts of 30 min (rig up/provision), 55 min (ci suite), and 25 min (PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
 
-Bootstrap AWS once with `terraform/ci/`:
+Bootstrap Google Cloud once with `terraform/ci/` (after enabling `compute.googleapis.com`, `iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `storage.googleapis.com`):
 
 ```bash
-aws sso login
+gcloud auth login
+gcloud auth application-default login
 terraform -chdir=terraform/ci init
 terraform -chdir=terraform/ci apply
 terraform -chdir=terraform/ci output
 ```
 
-Store `role_arn` as repository secret `AWS_ROLE_ARN` and `bucket` as `TF_STATE_BUCKET`. Store a fine-grained token with `Actions: Read and write` on `rapira-rs/benchmarks` as `BENCH_DISPATCH_TOKEN` in `rapira-rs/rapira`, and keep the `gh-pages` branch and `binaries` release initialized. If an AWS account already has the GitHub OIDC provider, import it with `terraform -chdir=terraform/ci import aws_iam_openid_connect_provider.github arn:aws:iam::<account id>:oidc-provider/token.actions.githubusercontent.com`.
+Store the four outputs as repository secrets in `rapira-rs/benchmarks`: `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_SERVICE_ACCOUNT`, `TF_STATE_BUCKET`, and `GCP_PROJECT`. Store a fine-grained token with `Actions: Read and write` on `rapira-rs/benchmarks` as `BENCH_DISPATCH_TOKEN` in `rapira-rs/rapira`, and keep the `gh-pages` branch and `binaries` release initialized.
