@@ -46,17 +46,20 @@ probe_one() {
     opts+=(-H "Content-Type: $content_type")
   fi
   if [ -n "$encoding" ]; then
-    opts+=(--compressed -H "Accept-Encoding: $encoding")
+    opts+=(-H "Accept-Encoding: $encoding")
   fi
   if [ -n "$body" ]; then
     opts+=(--data-binary "@$(rig_path "$body")")
   fi
-  rm -f "$tmp/headers" "$tmp/body"
+  rm -f "$tmp/headers" "$tmp/body" "$tmp/plain"
   curl "${opts[@]}" --dump-header "$tmp/headers" -o "$tmp/body" "$url" || die "curl failed for $url"
+  local actual=$tmp/body
   if [ -n "$encoding" ]; then
     check_content_encoding "$tmp/headers" "$encoding" "$url"
+    python3 "$HELPER" decompress "$encoding" "$tmp/body" "$tmp/plain" || die "decompress $encoding failed for $url"
+    actual=$tmp/plain
   fi
-  cmp "$expect" "$tmp/body" >&2 || exit 1
+  cmp "$expect" "$actual" >&2 || exit 1
   if [ "$proto" = grpc ]; then
     # gRPC requires status in trailers: https://raw.githubusercontent.com/grpc/grpc/master/doc/PROTOCOL-HTTP2.md
     awk '

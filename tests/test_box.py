@@ -638,6 +638,13 @@ MANIFEST_PROBE_CASES = [
         "stderr": "differ",
     },
     {
+        "name": "corrupt zstd payload fails decompression",
+        "manifest": '[[probe]]\nurl = "/zstd"\nencoding = "zstd"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/zstd"): (b"not-valid-zstd", [("Content-Encoding", "zstd")])},
+        "status": 1,
+        "stderr": "decompress zstd failed",
+    },
+    {
         "name": "unknown field in manifest fails validation",
         "manifest": '[[probe]]\nurl = "/plain"\nexpect = "apps/hello/expect.txt"\nextra = "bad"\n',
         "routes": {},

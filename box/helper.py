@@ -1,10 +1,13 @@
 """Shared stdlib helper for remote box scripts: templates, JSON records, waiting, and release lookups."""
 
+import gzip
 import hashlib
+import importlib
 import json
 import os
 import platform
 import re
+import subprocess
 import sys
 import time
 import tomllib
@@ -180,6 +183,28 @@ def load_probes(path: Path) -> list[dict[str, str]]:
     return probes
 
 
+def decompress(encoding: str, src: Path, dst: Path) -> None:
+    raw = src.read_bytes()
+    if encoding == "gzip":
+        dst.write_bytes(gzip.decompress(raw))
+        return
+    if encoding == "zstd":
+        try:
+            zstd = importlib.import_module("compression.zstd")
+        except ModuleNotFoundError:
+            proc = subprocess.run(["zstd", "-dc", str(src)], capture_output=True, check=False)
+            if proc.returncode != 0:
+                raise ValueError(f"zstd decompression failed: {proc.stderr.decode(errors='replace').strip()}") from None
+            dst.write_bytes(proc.stdout)
+            return
+        try:
+            dst.write_bytes(zstd.decompress(raw))
+        except zstd.ZstdError as exc:
+            raise ValueError(f"zstd decompression failed: {exc}") from None
+        return
+    raise ValueError(f"unknown encoding {encoding}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("ERROR: missing helper command", file=sys.stderr)
@@ -220,6 +245,8 @@ def main(argv: list[str]) -> int:
                         probe["body"], probe["content_type"], probe["encoding"],
                     ]) + "\0"
                 )
+        elif cmd == "decompress":
+            decompress(args[0], Path(args[1]), Path(args[2]))
         else:
             raise ValueError(f"unknown helper command {cmd}")
     except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
