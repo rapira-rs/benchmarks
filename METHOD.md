@@ -151,12 +151,13 @@ Each point is the percent change of the `new` build against the active baseline 
 - Cross-rig point: historical runs that used a one-off previous `base` build compare `100 x (new / start_new - 1)` against the first run with a positive value. Cross-rig points are always gray.
 - Baseline epochs: all historical runs up through the last `0cafb5b` run use `0cafb5b` as the baseline. After a baseline rotation in `suites/ci.toml`, 2 or more consecutive runs sharing the new `base` start a new paired epoch. The board marks the boundary with a dashed vertical line (`base <sha7>`), breaks the connecting line across the boundary so there is no artificial jump, updates the baseline header, and never chains deltas across epochs or hides history.
 
-A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity, `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, and `2.0%` for RSS.
+A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity, `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, `2.0%` for RSS (`11.0%` for `web-rapira-dispatcher` RSS, `3.5%` for `web-rapira-worker` RSS).
 
-The baseline `0cafb5b` tarball in `binaries` uses PHP 8.5.11 (NTS worker processes), while current nightly builds use PHP 8.6 (ZTS worker threads). Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
+The active baseline `2aa0751` in `suites/ci.toml` and current nightly builds both use PHP 8.6 (ZTS worker threads). Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
 
 ## Server facts
 
 - Targets listen on port 8080.
 - `hello-rapira-dispatcher-static` sets `apps/hello` as static root; requests miss the root and fall through to PHP to measure middleware overhead against `hello-rapira-dispatcher`.
 - `grpc-rapira` uses the pure PHP protobuf runtime installed from `apps/grpc/composer.lock`.
+- `web-rapira-dispatcher` and `web-rapira-worker` run `apps/web/` behind `[http.compress]` and `[http.static]` middleware with a deterministic 20-slot `wrk2` Lua route cycle (`apps/web/load.lua`): JSON `GET`, JSON `POST`, 32 KiB multipart upload, `/fortunes` HTML with `gzip`, 59 KiB JSON feed with `zstd`, and static CSS hits (plain and `gzip`). Pre-stage and post-stage probes check every route in `apps/web/probes.toml`, including `Content-Encoding` headers and decompressed bodies.

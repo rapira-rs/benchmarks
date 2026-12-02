@@ -18,9 +18,13 @@ const TIP_OFFSET = 10;
 // run of 2026-09-27, rounded up to 0.5%. The p99 floor leaves out grpc-rapira, which has its own floor. NOTES.md
 // holds the A/A results.
 const NOISE_FLOOR_PCT = { capacity: 2.5, p99: 3, rss: 2 };
-// The floors of one target that replace the floor of the measure: the largest |paired delta| of the target in the
-// same A/A run, rounded up to 0.5%.
-const TARGET_NOISE_FLOOR_PCT = { "grpc-rapira": { p99: 19.5 } };
+// The floors of one target that replace the floor of the measure: the largest |paired delta| of the target in its
+// A/A calibration run, rounded up to 0.5%.
+const TARGET_NOISE_FLOOR_PCT = {
+  "grpc-rapira": { p99: 19.5 },
+  "web-rapira-dispatcher": { rss: 11.0 },
+  "web-rapira-worker": { rss: 3.5 },
+};
 // Each chart shows the change of the new build from the baseline build. Tooltip medians use the given scale and digits.
 const MEASURES = [
   { key: "capacity", name: "capacity", axis: "capacity change vs baseline build (%)", unit: "req/s", scale: 1, digits: 0, higherIsBetter: true },

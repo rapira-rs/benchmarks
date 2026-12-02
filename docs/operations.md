@@ -91,7 +91,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 
 ## Suites and validation
 
-`suites/targets.toml` defines each target (`app`, `mode`, `proto`, `start`, `url`, `expect`, and optional `body`). A suite file defines `name`, `rounds`, `smoke`, `targets`, optional `base`, `[connections]`, `[grpc]`, `[stages.rate]`, and `[stages.cap]`.
+`suites/targets.toml` defines each target (`app`, `mode`, `proto`, `start`, `url`, `expect`, and optional `body`, `script`, and `probes`). A suite file defines `name`, `rounds`, `smoke`, `targets`, optional `base`, `[connections]`, `[grpc]`, `[stages.rate]`, and `[stages.cap]`.
 
 The driver rejects a suite before creating instances or a run directory if:
 
@@ -144,7 +144,7 @@ In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) co
 Two workflows run in GitHub Actions:
 
 - `.github/workflows/ci.yml`: runs on every pull request and push to `main`. Four jobs run in parallel: `tests` (`ruff`, `bash -n`, `shellcheck -x`, `php -l`, `node --check`, `make test`), `board-browser` (Playwright Chromium tests), `box-container` (`tests/box.Dockerfile` run with `--init`), and `terraform` (`fmt` and `validate` on `terraform/` and `terraform/ci/`).
-- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 120-minute timeout with step timeouts of 30 min (rig up/provision), 55 min (ci suite), and 25 min (PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
+- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 150-minute timeout with step timeouts of 30 min (rig up/provision), 80 min (ci suite), and 25 min (PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
 
 Bootstrap Google Cloud once with `terraform/ci/` (after enabling `compute.googleapis.com`, `iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `storage.googleapis.com`):
 

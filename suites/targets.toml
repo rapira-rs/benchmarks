@@ -46,3 +46,24 @@ start = ["grpc", "@RIG@/apps/grpc/php/dispatcher.php"]
 url = "/bench.v1.EchoService/Echo"
 expect = "apps/grpc/expect.grpc"
 body = "apps/grpc/echo.grpc"
+
+# Mixed HTTP web targets: 6 routes behind compress and static middleware under apps/web/load.lua.
+[web-rapira-dispatcher]
+app = "web"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+script = "apps/web/load.lua"
+probes = "apps/web/probes.toml"
+
+[web-rapira-worker]
+app = "web"
+mode = "worker"
+proto = "http1"
+start = ["worker", "@RIG@/apps/web/worker.php", "@RIG@/servers/rapira/web.toml.tpl"]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+script = "apps/web/load.lua"
+probes = "apps/web/probes.toml"

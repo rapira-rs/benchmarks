@@ -370,6 +370,10 @@ class ShippedSuitesTest(unittest.TestCase):
             self.assertTrue((ROOT / target.expect).is_file(), target.expect)
             if target.body:
                 self.assertTrue((ROOT / target.body).is_file(), target.body)
+            if target.script:
+                self.assertTrue((ROOT / target.script).is_file(), target.script)
+            if target.probes:
+                self.assertTrue((ROOT / target.probes).is_file(), target.probes)
 
 
 if __name__ == "__main__":
