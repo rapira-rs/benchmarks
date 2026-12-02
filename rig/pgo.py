@@ -48,10 +48,10 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
     for target in suite.targets:
         print(f"==> pgo {target.name}")
         tag = f"pgo-{target.name}"
-        url = f"http://{rig.server.private_ip}:{PORT}{target.url}"
+        base_url = f"http://{rig.server.private_ip}:{PORT}"
         boxes.run(rig.server, box_cmd("pgo.sh", "start", tag, server_vcpus, *target.start))
         try:
-            probes = boxes.run_many([(loader, probe_cmd(target, url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
+            probes = boxes.run_many([(loader, probe_cmd(target, base_url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
             for loader, out in zip(rig.loaders, probes):
                 if isinstance(out, SshError):
                     raise SshError(f"pgo {target.name}: probe mismatch on {loader.name}: {str(out).splitlines()[-1]}") from out

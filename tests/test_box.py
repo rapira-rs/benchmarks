@@ -11,6 +11,8 @@ The probe tests run on every host with bash, curl, and cmp.
 The gRPC probe tests need curl with HTTP/2 support.
 """
 
+import gzip
+import importlib.util
 import os
 import shutil
 import socket
@@ -206,6 +208,16 @@ LIFECYCLE_CASES = [
         "stub_only": False,
     },
     {
+        "name": "rapira ZTS web dispatcher renders compress and static middleware",
+        "bindir": "abc1234",
+        "zts": True,
+        "args": ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"],
+        "configs": {"toml": ['middleware = ["compress", "static"]', f'root = "{RIG}/apps/web/public"', 'mode = "dispatcher"', "workers = 2"]},
+        "probe": None,
+        "workers": PROCS,
+        "stub_only": True,
+    },
+    {
         "name": "rapira ZTS grpc",
         "bindir": "abc1234",
         "zts": True,
@@ -317,7 +329,7 @@ class BoxLifecycleTests(unittest.TestCase):
             else:
                 path.unlink()
         shutil.rmtree(RIG, ignore_errors=True)
-        for directory in ("box", "servers", "apps/hello", "apps/grpc"):
+        for directory in ("box", "servers", "apps/hello", "apps/grpc", "apps/web"):
             shutil.copytree(REPO / directory, RIG / directory)
         for directory in ("run", "log", "rapira"):
             (BENCH / directory).mkdir()
@@ -536,6 +548,113 @@ PROBE_CASES = [
 ]
 
 
+HELLO_BYTES = b"Hello from worker, you!\n"
+HELLO_GZIP = gzip.compress(HELLO_BYTES)
+# Precomputed zstd frame of HELLO_BYTES so tests run on Python versions without stdlib compression.zstd.
+HELLO_ZSTD = b"(\xb5/\xfd\x04X\xc1\x00\x00Hello from worker, you!\nN\xe6h\xcd"
+
+
+class ManifestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def handle_req(self):
+        length = int(self.headers.get("Content-Length", 0))
+        req_body = self.rfile.read(length)
+        self.server.seen.append({
+            "method": self.command,
+            "path": self.path,
+            "body": req_body,
+            "headers": {name.lower(): value for name, value in self.headers.items()},
+        })
+        reply, headers = self.server.routes[(self.command, self.path)]
+        self.send_response(200)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(reply)))
+        self.end_headers()
+        self.wfile.write(reply)
+
+    do_GET = handle_req
+    do_POST = handle_req
+
+    def log_message(self, _format, *_args):
+        pass
+
+
+MANIFEST_VALID = """
+[[probe]]
+url = "/plain"
+expect = "apps/hello/expect.txt"
+
+[[probe]]
+method = "POST"
+url = "/post"
+body = "apps/hello/expect.txt"
+content_type = "application/json"
+expect = "apps/hello/expect.txt"
+
+[[probe]]
+url = "/gzip"
+encoding = "gzip"
+expect = "apps/hello/expect.txt"
+
+[[probe]]
+url = "/zstd"
+encoding = "zstd"
+expect = "apps/hello/expect.txt"
+"""
+
+MANIFEST_PROBE_CASES = [
+    {
+        "name": "valid manifest checks GET, POST, gzip, and zstd",
+        "manifest": MANIFEST_VALID,
+        "routes": {
+            ("GET", "/plain"): (HELLO_BYTES, []),
+            ("POST", "/post"): (HELLO_BYTES, []),
+            ("GET", "/gzip"): (HELLO_GZIP, [("Content-Encoding", "gzip")]),
+            ("GET", "/zstd"): (HELLO_ZSTD, [("Content-Encoding", "zstd")]),
+        },
+        "status": 0,
+        "stderr": "",
+    },
+    {
+        "name": "missing content-encoding header fails gzip probe",
+        "manifest": '[[probe]]\nurl = "/gzip"\nencoding = "gzip"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/gzip"): (HELLO_BYTES, [])},
+        "status": 1,
+        "stderr": "content-encoding",
+    },
+    {
+        "name": "wrong content-encoding header fails zstd probe",
+        "manifest": '[[probe]]\nurl = "/zstd"\nencoding = "zstd"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/zstd"): (HELLO_GZIP, [("Content-Encoding", "gzip")])},
+        "status": 1,
+        "stderr": "content-encoding",
+    },
+    {
+        "name": "wrong body under gzip fails comparison",
+        "manifest": '[[probe]]\nurl = "/gzip"\nencoding = "gzip"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/gzip"): (gzip.compress(b"Hello from worker, You!\n"), [("Content-Encoding", "gzip")])},
+        "status": 1,
+        "stderr": "differ",
+    },
+    {
+        "name": "corrupt zstd payload fails decompression",
+        "manifest": '[[probe]]\nurl = "/zstd"\nencoding = "zstd"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/zstd"): (b"not-valid-zstd", [("Content-Encoding", "zstd")])},
+        "status": 1,
+        "stderr": "decompress zstd failed",
+    },
+    {
+        "name": "unknown field in manifest fails validation",
+        "manifest": '[[probe]]\nurl = "/plain"\nexpect = "apps/hello/expect.txt"\nextra = "bad"\n',
+        "routes": {},
+        "status": 1,
+        "stderr": "extra",
+    },
+]
+
+
 GRPC_REPLY = (REPO / "apps/grpc/expect.grpc").read_bytes()
 # A response body requires a final status trailer: https://raw.githubusercontent.com/grpc/grpc/master/doc/PROTOCOL-HTTP2.md
 GRPC_PROBE_CASES = [
@@ -673,6 +792,43 @@ class ProbeTests(unittest.TestCase):
                         thread.join(timeout=5)
                 self.assertEqual(case["status"], result.returncode, result.stderr)
                 self.assertIn(case["stderr"], result.stderr)
+
+    def test_manifest_probe(self):
+        has_zstd = importlib.util.find_spec("compression.zstd") is not None or shutil.which("zstd") is not None
+        for case in MANIFEST_PROBE_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                if 'encoding = "zstd"' in case["manifest"] and not has_zstd:
+                    self.skipTest("zstd decoder needs Python 3.14+ or zstd binary")
+                manifest = Path(tmp) / "probes.toml"
+                manifest.write_text(case["manifest"])
+                server = HTTPServer(("127.0.0.1", 0), ManifestHandler)
+                server.routes = case["routes"]
+                server.seen = []
+                port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    result = subprocess.run(
+                        [str(REPO / "box/probe.sh"), "manifest", f"http://127.0.0.1:{port}", str(manifest)],
+                        env=self.env,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                        check=False,
+                    )
+                finally:
+                    server.shutdown()
+                    thread.join(timeout=5)
+                    server.server_close()
+                self.assertEqual(case["status"], result.returncode, result.stderr)
+                self.assertIn(case["stderr"], result.stderr)
+                if case["status"] == 0:
+                    self.assertEqual(len(server.seen), 4)
+                    self.assertEqual(server.seen[1]["method"], "POST")
+                    self.assertEqual(server.seen[1]["body"], HELLO_BYTES)
+                    self.assertEqual(server.seen[1]["headers"]["content-type"], "application/json")
+                    self.assertEqual(server.seen[2]["headers"]["accept-encoding"], "gzip")
+                    self.assertEqual(server.seen[3]["headers"]["accept-encoding"], "zstd")
 
 
 if __name__ == "__main__":

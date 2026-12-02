@@ -4,7 +4,7 @@ This repository runs paired benchmarks and PGO profile collection for [rapira](h
 
 ## What is tested
 
-Five targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, and a gRPC echo service. Each target runs two stages for each build:
+Seven targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, a gRPC echo service, and mixed multi-route HTTP web workloads (`web-rapira-dispatcher` and `web-rapira-worker`) behind `[http.compress]` and `[http.static]` middleware. Each target runs two stages for each build:
 
 - Rate stage (`rate`): one worker process per server vCPU at a constant request rate near 50% server CPU. It reports p99 latency, RSS, and PSS.
 - Capacity stage (`cap`): 2 worker processes above saturation. It reports successful req/s (`successful_rps`).

@@ -2,6 +2,19 @@
 
 Dated records and the decisions the code cannot show. Methodology lives in METHOD.md, operations in docs/operations.md. Numbers from different rigs or instance sizes never mix into one table.
 
+## Mixed HTTP web workloads and ZTS baseline rotation, 2026-12-02
+
+- Rotated `base` in `suites/ci.toml` from `0cafb5b` (NTS PHP 8.5.11) to `2aa0751` (ZTS PHP 8.6) so all paired deltas compare ZTS builds directly and targets can enable `[http.compress]`. `box/provision-server.sh` now applies the PHP 8.6.0 ZTS override to both `install_base()` and `install_nightly()` so `base` and `new` link the same `libphp.so`.
+- Added `web-rapira-dispatcher` and `web-rapira-worker` (`apps/web/`, `servers/rapira/web.toml.tpl`, `middleware = ["compress", "static"]`) driven by a deterministic 20-slot `wrk2` Lua cycle (`apps/web/load.lua`): 30% JSON `GET`, 20% JSON `POST`, 10% 32 KiB multipart upload, 15% `/fortunes` HTML (`gzip`), 5% 59 KiB JSON feed (`zstd`), and 20% static CSS hit (half plain, half `gzip`).
+- Live GCE calibration and 3-round A/A run on `dev-web-cal` (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`, `europe-west4-a`, `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`, `NIGHTLY=2aa0751 BASE=2aa0751`, run `20261202T222639Z-ci-2aa0751`, 84/84 ok cells, 0 voids, plus verified `make pgo` across all 7 targets):
+
+| target | rate (req/s) | cap (req/s) | capacity (base -> new, range) | p99 (base -> new, range) | RSS (base -> new, range) |
+| --- | ---: | ---: | --- | --- | --- |
+| `web-rapira-dispatcher` | 34000 | 190000 | 94177 -> 94344 (-0.4%..+0.5%) | 2.06 -> 2.05 ms (-0.8%..-0.1%) | 192.0 -> 192.0 MiB (-10.5%..+5.8%) |
+| `web-rapira-worker` | 34000 | 140000 | 68871 -> 68678 (-0.8%..+1.0%) | 2.04 -> 2.05 ms (-0.1%..+1.3%) | 117.1 -> 115.3 MiB (-3.2%..+0.9%) |
+
+- Added per-target RSS noise floors in `board/app.js` from the largest `|paired delta|` rounded up to 0.5%: `11.0%` for `web-rapira-dispatcher` RSS and `3.5%` for `web-rapira-worker` RSS.
+
 ## Redesign and measurement hardening, 2026-11-28
 
 - Audit of the 67 visible runs on `origin/gh-pages` (4,054 live cells) showed two important empirical patterns:

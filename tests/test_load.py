@@ -68,6 +68,9 @@ H2LOAD_ARGV = [
     "-H", "content-type: application/grpc", "-H", "te: trailers", "--log-file", "LOG", GRPC_URL,
 ]
 
+CUSTOM_SCRIPT = str(ROOT / "apps" / "web" / "load.lua")
+WRK2_CUSTOM_ARGV = ["-t", "8", "-c", "5000", "-d", "70s", "-R", "250000", "--latency", "-s", CUSTOM_SCRIPT, URL]
+
 # EPOCH in args is replaced with time.time() + epoch_offset. late_ms is the
 # inclusive range the script must report. A future epoch is 0.5 s ahead, which
 # is more than the start-up time of bash and python3, so late_ms is 0.
@@ -79,6 +82,26 @@ LOAD_CASES = [
         "output": TOOL_OUTPUT,
         "lines": HUMAN_LINES,
         "argv": WRK2_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "wrk2 with relative custom lua script",
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "apps/web/load.lua"],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK2_CUSTOM_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "wrk2 with absolute custom lua script",
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, CUSTOM_SCRIPT],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK2_CUSTOM_ARGV,
         "result": REPORTER_RESULT,
         "late_ms": (0, 0),
     },
@@ -124,7 +147,7 @@ MISSING_RESULT_CASES = [
 USAGE_CASES = [
     {"name": "unknown tool", "args": ["k6", "0", "1", "1", "1", "1", "1", URL]},
     {"name": "wrk2 without a url", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60"]},
-    {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "GET"]},
+    {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "loader/wrk2-report.lua", "GET"]},
     {"name": "h2load without a body file", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL]},
     {"name": "h2load with an extra argument", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL, BODY_FILE, "POST"]},
     {"name": "no arguments", "args": []},
@@ -272,6 +295,46 @@ class Wrk2ReportTest(unittest.TestCase):
                 out = self.luajit(DONE_HARNESS.format(**case["stats"]))
                 self.assertTrue(out.startswith("RESULT "))
                 self.assertEqual(json.loads(out[len("RESULT "):]), case["result"])
+
+    def test_web_script_cycles_twenty_requests_and_prints_result(self):
+        harness = textwrap.dedent("""\
+            wrk = {}
+            function wrk.format(method, path, headers, body)
+              local ct = headers and headers["Content-Type"] or ""
+              local ae = headers and headers["Accept-Encoding"] or ""
+              return table.concat({method, path, ct, ae, tostring(body and #body or 0)}, "|")
+            end
+            dofile(arg[1])
+            init({})
+            for i = 1, 21 do
+              io.write("REQ " .. request() .. "\\n")
+            end
+            local latency = { mean = 500, max = 1000 }
+            function latency:percentile(p) return 500 end
+            done({ duration = 10000000, requests = 2000, bytes = 100000,
+              errors = { connect = 0, read = 0, write = 0, status = 0, timeout = 0 } }, latency, nil)
+            """)
+        script = self.dir / "web_harness.lua"
+        script.write_text(harness)
+        proc = subprocess.run(["luajit", str(script), str(ROOT / "apps/web/load.lua")], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        reqs = [line[4:] for line in lines if line.startswith("REQ ")]
+        self.assertEqual(len(reqs), 21)
+        self.assertEqual(reqs[0], reqs[20])
+        echo_len = len((ROOT / "apps/web/echo.json").read_bytes())
+        upload_len = len((ROOT / "apps/web/upload.multipart").read_bytes())
+        cycle = reqs[:20]
+        self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/api/item?id=")), 6)
+        self.assertEqual(sum(1 for r in cycle if r == f"POST|/api/echo|application/json||{echo_len}"), 4)
+        self.assertEqual(sum(1 for r in cycle if r == f"POST|/api/upload|multipart/form-data; boundary=----RapiraBenchBoundary||{upload_len}"), 2)
+        self.assertEqual(sum(1 for r in cycle if r == "GET|/fortunes||gzip|0"), 3)
+        self.assertEqual(sum(1 for r in cycle if r == "GET|/api/feed||zstd|0"), 1)
+        self.assertEqual(sum(1 for r in cycle if r == "GET|/assets/app.css|||0"), 2)
+        self.assertEqual(sum(1 for r in cycle if r == "GET|/assets/app.css||gzip|0"), 2)
+        result_lines = [line for line in lines if line.startswith("RESULT ")]
+        self.assertEqual(len(result_lines), 1)
+        self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
 
 
 if __name__ == "__main__":

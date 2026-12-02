@@ -1,14 +1,23 @@
 """Shared stdlib helper for remote box scripts: templates, JSON records, waiting, and release lookups."""
 
+import gzip
 import hashlib
+import importlib
 import json
 import os
 import platform
 import re
+import subprocess
 import sys
 import time
+import tomllib
 import urllib.request
+import zlib
 from pathlib import Path
+
+PROBE_KEYS = frozenset({"url", "expect", "method", "body", "content_type", "encoding"})
+PROBE_METHODS = ("GET", "POST")
+PROBE_ENCODINGS = ("", "gzip", "zstd")
 
 
 def render(template: Path, output: Path, pairs: list[str]) -> None:
@@ -134,6 +143,75 @@ def write_pgo(
     })
 
 
+def load_probes(path: Path) -> list[dict[str, str]]:
+    with path.open("rb") as f:
+        doc = tomllib.load(f)
+    entries = doc.get("probe")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError(f"{path}: probe list is missing or empty")
+    probes = []
+    for index, raw in enumerate(entries, start=1):
+        if not isinstance(raw, dict):
+            raise TypeError(f"{path}: probe #{index} must be a table")
+        unknown = sorted(set(raw) - PROBE_KEYS)
+        if unknown:
+            raise ValueError(f"{path}: probe #{index} has unknown fields: {', '.join(unknown)}")
+        url = raw.get("url")
+        expect = raw.get("expect")
+        if not isinstance(url, str) or not url:
+            raise ValueError(f"{path}: probe #{index} requires url")
+        if not isinstance(expect, str) or not expect:
+            raise ValueError(f"{path}: probe #{index} requires expect")
+        method = raw.get("method", "GET")
+        if method not in PROBE_METHODS:
+            raise ValueError(f"{path}: probe #{index} has unknown method {method}")
+        encoding = raw.get("encoding", "")
+        if encoding not in PROBE_ENCODINGS:
+            raise ValueError(f"{path}: probe #{index} has unknown encoding {encoding}")
+        body = raw.get("body", "")
+        content_type = raw.get("content_type", "")
+        for field_name, value in (("body", body), ("content_type", content_type)):
+            if not isinstance(value, str):
+                raise TypeError(f"{path}: probe #{index} field {field_name} must be a string")
+        probes.append({
+            "method": method,
+            "url": url,
+            "expect": expect,
+            "body": body,
+            "content_type": content_type,
+            "encoding": encoding,
+        })
+    return probes
+
+
+def decompress(encoding: str, src: Path, dst: Path) -> None:
+    raw = src.read_bytes()
+    if encoding == "gzip":
+        try:
+            dst.write_bytes(gzip.decompress(raw))
+        except (EOFError, OSError, zlib.error) as exc:
+            raise ValueError(f"gzip decompression failed: {exc}") from None
+        return
+    if encoding == "zstd":
+        try:
+            zstd = importlib.import_module("compression.zstd")
+        except ModuleNotFoundError:
+            try:
+                proc = subprocess.run(["zstd", "-dc", str(src)], capture_output=True, check=False)
+            except FileNotFoundError:
+                raise ValueError("zstd decompression requires Python 3.14+ or the zstd binary") from None
+            if proc.returncode != 0:
+                raise ValueError(f"zstd decompression failed: {proc.stderr.decode(errors='replace').strip()}") from None
+            dst.write_bytes(proc.stdout)
+            return
+        try:
+            dst.write_bytes(zstd.decompress(raw))
+        except zstd.ZstdError as exc:
+            raise ValueError(f"zstd decompression failed: {exc}") from None
+        return
+    raise ValueError(f"unknown encoding {encoding}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("ERROR: missing helper command", file=sys.stderr)
@@ -166,9 +244,19 @@ def main(argv: list[str]) -> int:
             meta = json.loads(Path(args[0]).read_text())
             print(json.dumps(meta["new"]))
             print(json.dumps(meta["base"]))
+        elif cmd == "probe-list":
+            for probe in load_probes(Path(args[0])):
+                sys.stdout.write(
+                    "\0".join([
+                        probe["method"], probe["url"], probe["expect"],
+                        probe["body"], probe["content_type"], probe["encoding"],
+                    ]) + "\0"
+                )
+        elif cmd == "decompress":
+            decompress(args[0], Path(args[1]), Path(args[2]))
         else:
             raise ValueError(f"unknown helper command {cmd}")
-    except (ValueError, KeyError, IndexError, OSError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0

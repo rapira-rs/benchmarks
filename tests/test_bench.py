@@ -16,6 +16,7 @@ from rig.bench import (
     counted_s,
     load_cmd,
     plan_run,
+    probe_cmd,
     run_suite,
     sample_jobs,
 )
@@ -765,6 +766,32 @@ LOAD_CMD_CASES = [
         "stage": RATE_STAGE,
         "expected": ["bash", "bench-rig/box/load.sh", "h2load", "100.000", "4000", "4", "4", "100", "10", "60", GRPC_URL, "apps/grpc/echo.grpc"],
     },
+    {
+        "name": "wrk2 with custom lua script appends script path",
+        "target": replace(WORKER, script="apps/web/load.lua"),
+        "rate": 50000,
+        "plan": PLAN,
+        "stage": RATE_STAGE,
+        "expected": ["bash", "bench-rig/box/load.sh", "wrk2", "100.000", "50000", "4", "500", "10", "60", URL, "apps/web/load.lua"],
+    },
+]
+
+PROBE_CMD_CASES = [
+    {
+        "name": "single http1 target uses direct probe",
+        "target": WORKER,
+        "expected": ["bash", "bench-rig/box/probe.sh", URL, "apps/hello/expect.txt", "http1"],
+    },
+    {
+        "name": "grpc target passes request body",
+        "target": GRPC,
+        "expected": ["bash", "bench-rig/box/probe.sh", GRPC_URL, "apps/grpc/expect.grpc", "grpc", "apps/grpc/echo.grpc"],
+    },
+    {
+        "name": "multi-route target uses manifest mode with base url",
+        "target": replace(WORKER, probes="apps/web/probes.toml"),
+        "expected": ["bash", "bench-rig/box/probe.sh", "manifest", "http://10.0.0.1:8080", "apps/web/probes.toml"],
+    },
 ]
 
 COUNTED_CASES = [
@@ -850,6 +877,11 @@ class LoadCmdTest(unittest.TestCase):
         for case in COUNTED_CASES:
             with self.subTest(name=case["name"]):
                 self.assertEqual(counted_s(case["target"], case["stage"]), case["expected"])
+
+    def test_probe_cmd(self):
+        for case in PROBE_CMD_CASES:
+            with self.subTest(name=case["name"]):
+                self.assertEqual(shlex.split(probe_cmd(case["target"], "http://10.0.0.1:8080")), case["expected"])
 
 
 class SampleJobsTest(unittest.TestCase):

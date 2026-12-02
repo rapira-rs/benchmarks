@@ -27,7 +27,7 @@ defaults:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     permissions:
       contents: read
       id-token: write
@@ -129,7 +129,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 120 minute job.
+      # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 150 minute job.
       - name: Authenticate to Google Cloud
         if: steps.resolve.outputs.skip == 'false'
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -157,7 +157,7 @@ jobs:
           BASE7: ${{ steps.resolve.outputs.base7 }}
           # One image for every run. Fedora publishes new images regularly, and a new image can have another kernel.
           IMAGE: fedora-cloud/fedora-cloud-44-20261115-0-x86-64
-          TTL: "120"
+          TTL: "150"
         run: |
           set -euo pipefail
           if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" IMAGE="$IMAGE" ZONE=europe-west4-a TTL="$TTL" 2>&1 | tee up.log; then
@@ -174,7 +174,7 @@ jobs:
       - name: Run the ci suite
         id: suite
         if: steps.resolve.outputs.skip == 'false'
-        timeout-minutes: 55
+        timeout-minutes: 80
         env:
           PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
           PR_URL: ${{ steps.resolve.outputs.pr_url }}

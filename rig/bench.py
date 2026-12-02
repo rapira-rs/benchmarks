@@ -90,7 +90,10 @@ def box_cmd(script: str, *args: object) -> str:
     return " ".join([f"{BOX}/{script}", *(shlex.quote(str(arg)) for arg in args)])
 
 
-def probe_cmd(target: Target, url: str) -> str:
+def probe_cmd(target: Target, base_url: str) -> str:
+    if target.probes:
+        return box_cmd("probe.sh", "manifest", base_url, target.probes)
+    url = f"{base_url}{target.url}"
     if target.body:
         return box_cmd("probe.sh", url, target.expect, target.proto, target.body)
     return box_cmd("probe.sh", url, target.expect, target.proto)
@@ -106,9 +109,10 @@ def load_cmd(target: Target, url: str, epoch: float, rate: int, plan: dict, suit
             "load.sh", "h2load", f"{epoch:.3f}", rate, min(plan["loader_threads"], conns), conns, suite.grpc_streams,
             stage.warmup_s, stage.duration_s, url, target.body,
         )
-    return box_cmd(
-        "load.sh", "wrk2", f"{epoch:.3f}", rate, plan["loader_threads"], conns, stage.warmup_s, stage.duration_s, url,
-    )
+    args = ["load.sh", "wrk2", f"{epoch:.3f}", rate, plan["loader_threads"], conns, stage.warmup_s, stage.duration_s, url]
+    if target.script:
+        args.append(target.script)
+    return box_cmd(*args)
 
 
 def load_jobs(rig: Rig, target: Target, plan: dict, suite: Suite, stage: Stage, epoch: float) -> list[tuple[Host, str]]:
@@ -333,14 +337,14 @@ def measure(
     target = planned.target
     start_target(boxes, rig, target, cell, cell_dir, cell["processes"], binary_dir)
     pids_before, log_before = worker_probe(boxes, rig, cell)
-    url = f"http://{rig.server.private_ip}:{PORT}{target.url}"
-    results = boxes.run_many([(loader, probe_cmd(target, url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
+    base_url = f"http://{rig.server.private_ip}:{PORT}"
+    results = boxes.run_many([(loader, probe_cmd(target, base_url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
     for loader, out in zip(rig.loaders, results):
         if isinstance(out, SshError):
             raise CellVoid(f"probe mismatch on {loader.name}: {str(out).splitlines()[-1]}")
     run_stage(boxes, rig, suite, plan, planned, cell, cell_dir, clock_offset=clock_offset)
     try:
-        boxes.run(rig.loaders[0], probe_cmd(target, url), timeout=SNAPSHOT_TIMEOUT_S)
+        boxes.run(rig.loaders[0], probe_cmd(target, base_url), timeout=SNAPSHOT_TIMEOUT_S)
     except SshError as exc:
         raise CellVoid("post-stage probe failed") from exc
     pids_after, log_after = worker_probe(boxes, rig, cell)

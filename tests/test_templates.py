@@ -7,6 +7,8 @@ import unittest
 from pathlib import Path
 
 from apps.grpc import fixtures as grpc_fixtures
+from apps.web import fixtures as web_fixtures
+from box.helper import load_probes
 from rig.registry import load_targets
 
 REPO = Path(__file__).resolve().parents[1]
@@ -106,6 +108,21 @@ TOML_CASES = [
             "log": {"level": "warn"},
         },
     },
+    {
+        "name": "rapira web dispatcher ZTS with compress and static middleware",
+        "path": "servers/rapira/web.toml.tpl",
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "middleware": ["compress", "static"],
+                "compress": {"min_size": 1024, "gzip_level": 4, "zstd_level": 3},
+                "static": {"root": RIG + "/apps/web/public"},
+                "pool": {"entrypoint": RIG + "/apps/web/dispatcher.php", "mode": "dispatcher", "workers": 8},
+            },
+            "log": {"level": "warn"},
+        },
+    },
 ]
 
 BODY_CASES = [
@@ -163,6 +180,25 @@ class TemplateTests(unittest.TestCase):
         for case in BODY_CASES:
             with self.subTest(name=case["name"]):
                 self.assertEqual(case["expected"], (REPO / case["path"]).read_bytes())
+        for rel, expected in web_fixtures.all_files().items():
+            with self.subTest(name=f"apps/web/{rel}"):
+                self.assertEqual(expected, (REPO / "apps/web" / rel).read_bytes())
+
+    def test_web_php_handlers_match_expected_bodies(self):
+        php_code = (
+            'require "apps/web/common.php";'
+            'if (web_item(1) !== file_get_contents("apps/web/expect/item.json")) exit(11);'
+            'if (web_echo(file_get_contents("apps/web/echo.json")) !== file_get_contents("apps/web/expect/echo.json")) exit(12);'
+            'if (web_fortunes() !== file_get_contents("apps/web/expect/fortunes.html")) exit(13);'
+            'if (web_feed() !== file_get_contents("apps/web/expect/feed.json")) exit(14);'
+            '$tmp = tempnam(sys_get_temp_dir(), "webtest");'
+            'file_put_contents($tmp, str_repeat("0123456789abcdef", 2048));'
+            '$got = web_upload_summary(3, 1, filesize($tmp), hash_file("crc32b", $tmp));'
+            'unlink($tmp);'
+            'if ($got !== file_get_contents("apps/web/expect/upload.json")) exit(15);'
+        )
+        proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_php_ini_settings(self):
         lines = [
@@ -184,6 +220,15 @@ class TemplateTests(unittest.TestCase):
                 self.assertTrue((REPO / target.expect).is_file(), target.expect)
                 if target.body:
                     self.assertTrue((REPO / target.body).is_file(), target.body)
+                if target.script:
+                    self.assertTrue((REPO / target.script).is_file(), target.script)
+                if target.probes:
+                    probes_path = REPO / target.probes
+                    self.assertTrue(probes_path.is_file(), target.probes)
+                    for probe in load_probes(probes_path):
+                        self.assertTrue((REPO / probe["expect"]).is_file(), probe["expect"])
+                        if probe["body"]:
+                            self.assertTrue((REPO / probe["body"]).is_file(), probe["body"])
                 for arg in target.start[1:]:
                     rel = arg.removeprefix("@RIG@/")
                     self.assertTrue((REPO / rel).is_file(), rel)
