@@ -1,0 +1,39 @@
+# Route probes for web-rapira-dispatcher and web-rapira-worker.
+# box/probe.sh manifest verifies every route before and after each stage.
+
+[[probe]]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+
+[[probe]]
+method = "POST"
+url = "/api/echo"
+body = "apps/web/echo.json"
+content_type = "application/json"
+expect = "apps/web/expect/echo.json"
+
+[[probe]]
+method = "POST"
+url = "/api/upload"
+body = "apps/web/upload.multipart"
+content_type = "multipart/form-data; boundary=----RapiraBenchBoundary"
+expect = "apps/web/expect/upload.json"
+
+[[probe]]
+url = "/fortunes"
+encoding = "gzip"
+expect = "apps/web/expect/fortunes.html"
+
+[[probe]]
+url = "/api/feed"
+encoding = "zstd"
+expect = "apps/web/expect/feed.json"
+
+[[probe]]
+url = "/assets/app.css"
+expect = "apps/web/expect/app.css"
+
+[[probe]]
+url = "/assets/app.css"
+encoding = "gzip"
+expect = "apps/web/expect/app.css"

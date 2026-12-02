@@ -207,6 +207,16 @@ LIFECYCLE_CASES = [
         "stub_only": False,
     },
     {
+        "name": "rapira ZTS web dispatcher renders compress and static middleware",
+        "bindir": "abc1234",
+        "zts": True,
+        "args": ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"],
+        "configs": {"toml": ['middleware = ["compress", "static"]', f'root = "{RIG}/apps/web/public"', 'mode = "dispatcher"', "workers = 2"]},
+        "probe": None,
+        "workers": PROCS,
+        "stub_only": True,
+    },
+    {
         "name": "rapira ZTS grpc",
         "bindir": "abc1234",
         "zts": True,
@@ -318,7 +328,7 @@ class BoxLifecycleTests(unittest.TestCase):
             else:
                 path.unlink()
         shutil.rmtree(RIG, ignore_errors=True)
-        for directory in ("box", "servers", "apps/hello", "apps/grpc"):
+        for directory in ("box", "servers", "apps/hello", "apps/grpc", "apps/web"):
             shutil.copytree(REPO / directory, RIG / directory)
         for directory in ("run", "log", "rapira"):
             (BENCH / directory).mkdir()
