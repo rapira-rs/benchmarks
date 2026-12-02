@@ -215,3 +215,60 @@ resource "google_compute_instance" "loader" {
     ignore_changes = [boot_disk[0].initialize_params[0].image]
   }
 }
+
+resource "google_compute_instance" "db" {
+  count = var.enable_db ? 1 : 0
+
+  name         = "${var.rig_name}-db"
+  machine_type = var.db_machine_type
+  zone         = var.zone
+  tags         = [var.rig_name]
+
+  labels = {
+    project = var.rig_name
+    role    = "db"
+  }
+
+  boot_disk {
+    auto_delete = true
+    initialize_params {
+      image = local.image
+      size  = 40
+      type  = "pd-balanced"
+    }
+  }
+
+  network_interface {
+    network  = var.network
+    nic_type = "GVNIC"
+    access_config {}
+  }
+
+  advanced_machine_features {
+    threads_per_core = 1
+  }
+
+  resource_policies = [google_compute_resource_policy.rig.self_link]
+
+  scheduling {
+    automatic_restart           = false
+    on_host_maintenance         = "TERMINATE"
+    instance_termination_action = "DELETE"
+    max_run_duration {
+      seconds = local.max_run_seconds
+    }
+  }
+
+  metadata = local.common_metadata
+
+  depends_on = [
+    local_sensitive_file.key,
+    google_compute_firewall.ssh,
+    google_compute_firewall.internal,
+    google_compute_firewall.deny_ingress,
+  ]
+
+  lifecycle {
+    ignore_changes = [boot_disk[0].initialize_params[0].image]
+  }
+}

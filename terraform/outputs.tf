@@ -14,6 +14,18 @@ output "loader_private_ips" {
   value = google_compute_instance.loader[*].network_interface[0].network_ip
 }
 
+output "db_public_ip" {
+  value = var.enable_db ? google_compute_instance.db[0].network_interface[0].access_config[0].nat_ip : ""
+}
+
+output "db_private_ip" {
+  value = var.enable_db ? google_compute_instance.db[0].network_interface[0].network_ip : ""
+}
+
+output "db_machine_type" {
+  value = var.enable_db ? var.db_machine_type : ""
+}
+
 # The image the VMs actually boot, not the data source's newest family image.
 output "image" {
   value = google_compute_instance.server.boot_disk[0].initialize_params[0].image

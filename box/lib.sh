@@ -73,13 +73,13 @@ PHP_SRC_COMMIT=c3ea3176a22e17410ce10fd8aa3e99b88ebd4a23
 
 # ensure_php_zts builds minimal ZTS PHP 8.6 embed into $PHP_ZTS_PREFIX when not already cached.
 ensure_php_zts() {
-  local marker=$PHP_ZTS_PREFIX/build.marker src=$HOME/php-src-build
-  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$PHP_SRC_COMMIT" ] &&
+  local marker=$PHP_ZTS_PREFIX/build.marker marker_val="$PHP_SRC_COMMIT|pdo_pgsql" src=$HOME/php-src-build
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$marker_val" ] &&
     [ -x "$PHP_ZTS_PREFIX/bin/php-config" ] && [ -f "$PHP_ZTS_PREFIX/lib/libphp.so" ]; then
     return 0
   fi
   echo "==> build PHP 8.6 ZTS ($PHP_SRC_COMMIT)"
-  sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git
+  sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git libpq-devel
   rm -rf "$src" "$PHP_ZTS_PREFIX"
   install -d "$src" "$PHP_ZTS_PREFIX"
   git -C "$src" init -q
@@ -98,15 +98,17 @@ ensure_php_zts() {
       --disable-phpdbg \
       --without-pear \
       --enable-session \
+      --enable-pdo \
+      --with-pdo-pgsql \
       --with-pcre-jit
     make -j"$(nproc)"
     make install
   )
   rm -rf "$src"
   "$PHP_ZTS_PREFIX/bin/php" -d opcache.enable=1 -d opcache.enable_cli=1 -r \
-    'exit((bool) PHP_ZTS && extension_loaded("Zend OPcache") && PHP_VERSION_ID >= 80601 ? 0 : 1);' ||
+    'exit((bool) PHP_ZTS && extension_loaded("Zend OPcache") && extension_loaded("pdo_pgsql") && PHP_VERSION_ID >= 80601 ? 0 : 1);' ||
     die "built ZTS PHP in $PHP_ZTS_PREFIX failed verification"
-  echo "$PHP_SRC_COMMIT" >"$marker"
+  echo "$marker_val" >"$marker"
 }
 
 # build_rapira SRC DEST RUSTFLAGS builds rapira from SRC into DEST/bin/rapira.
