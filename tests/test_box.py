@@ -794,7 +794,10 @@ class ProbeTests(unittest.TestCase):
                 self.assertIn(case["stderr"], result.stderr)
 
     def test_manifest_probe(self):
-        has_zstd = importlib.util.find_spec("compression.zstd") is not None or shutil.which("zstd") is not None
+        has_zstd = (
+            (importlib.util.find_spec("compression") is not None and importlib.util.find_spec("compression.zstd") is not None)
+            or shutil.which("zstd") is not None
+        )
         for case in MANIFEST_PROBE_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 if 'encoding = "zstd"' in case["manifest"] and not has_zstd:
