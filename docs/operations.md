@@ -58,7 +58,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `ROUNDS`: overrides the round count of the suite (must be at least 1).
 - `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`): default rig uses 32 billed vCPUs with `threads_per_core = 1` (8 physical cores on the server and 4 physical cores per loader).
 - `REGION` (`europe-west4`), `ZONE` (`europe-west4-a`), `IMAGE` (optional pinned Fedora 44 GCE image such as `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`; when unset, Terraform resolves the newest `fedora-cloud-44-x86-64` image).
-- `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `90` locally (`120` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
+- `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `90` locally (`150` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
 - `TF_BACKEND`: `local` (default) or `gcs`.
 - `FRAME_POINTERS=1`: adds `-C force-frame-pointers=yes` to server builds for `perf` profiling.
 - `RUN`: run directory for `make report` (defaults to the newest run in `runs/`).
@@ -137,7 +137,7 @@ gcloud compute images list --project=fedora-cloud --filter="family=fedora-cloud-
 
 Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket> -backend-config=prefix=<rig>'` for shared state (keep both set for `make down`). CI uses `prefix = "rig"` from `terraform/gcs.tfbackend`; local rigs must not reuse `prefix=rig`.
 
-In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) costs about 1.20 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~36 minutes including PGO) costs about 0.72 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
+In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) costs about 1.20 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~52 minutes including PGO) costs about 1.04 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
 
 ## CI workflows and bootstrap
 

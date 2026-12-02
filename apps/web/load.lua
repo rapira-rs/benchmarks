@@ -41,7 +41,7 @@ function init(args)
   local r_css_gzip = wrk.format("GET", "/assets/app.css", { ["Accept-Encoding"] = "gzip" }, nil)
 
   -- 20 interleaved slots: 30% JSON GET, 20% JSON POST, 10% multipart upload,
-  -- 15% fortunes HTML (gzip), 5% 64 KiB feed (zstd), 20% static hit (half plain, half gzip).
+  -- 15% fortunes HTML (gzip), 5% 59 KiB feed (zstd), 20% static hit (half plain, half gzip).
   reqs = {
     r_item_1,
     r_css_plain,

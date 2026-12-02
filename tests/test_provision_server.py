@@ -216,18 +216,18 @@ class ProvisionServerTest(unittest.TestCase):
                 else:
                     self.assertFalse(installed.exists())
 
-    def test_nightly_php_860_override(self):
+    def _assert_php_860_override(self, *, fn_name, env_key, dir_env_key, capture_name, target_subdir, version_key):
         for case in PHP_OVERRIDE_CASES:
-            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(name=f"{fn_name}: {case['name']}"), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 bench = home / "installed"
                 bench.mkdir()
                 captured = home / "captured"
-                release(captured, b"nightly binary", php_version=case["php_version"])
-                (captured / "nightly.json").write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
-                commands = r'''
-ensure_php_zts() {
-  printf 'built\n' >> "$HOME/zts-built"
+                release(captured, b"rapira binary", php_version=case["php_version"])
+                (captured / capture_name).write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+                commands = f'''
+ensure_php_zts() {{
+  printf 'built\\n' >> "$HOME/zts-built"
   install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
   printf 'zts-libphp' > "$PHP_ZTS_PREFIX/lib/libphp.so"
   cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
@@ -235,15 +235,15 @@ ensure_php_zts() {
 echo "8.6.1-dev"
 EOF
   chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
-}
-install_nightly
+}}
+{fn_name}
 '''
-                env = dict(os.environ, HOME=tmp, BENCH=str(bench), NIGHTLY="abc1234", NIGHTLY_DIR=str(captured))
+                env = dict(os.environ, HOME=tmp, BENCH=str(bench), **{env_key: "abc1234", dir_env_key: str(captured)})
                 proc = run_provision_fn(commands, env)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 built = (home / "zts-built").exists()
                 self.assertEqual(built, case["expect_override"])
-                lib_dir = bench / "rapira/abc1234/lib/rapira"
+                lib_dir = bench / "rapira" / target_subdir / "lib/rapira"
                 libphp = lib_dir / "libphp.so"
                 if case["expect_override"]:
                     self.assertTrue(libphp.is_symlink())
@@ -254,47 +254,27 @@ install_nightly
                     self.assertEqual(libphp.read_bytes(), b"bundled-libphp")
                     self.assertTrue((lib_dir / "libextra.so").exists())
                 versions = json.loads((bench / "versions.json").read_text())
-                self.assertTrue(versions["php"].startswith(case["expected_version_prefix"]), versions["php"])
+                self.assertTrue(versions[version_key].startswith(case["expected_version_prefix"]), versions[version_key])
+
+    def test_nightly_php_860_override(self):
+        self._assert_php_860_override(
+            fn_name="install_nightly",
+            env_key="NIGHTLY",
+            dir_env_key="NIGHTLY_DIR",
+            capture_name="nightly.json",
+            target_subdir="abc1234",
+            version_key="php",
+        )
 
     def test_base_php_860_override(self):
-        for case in PHP_OVERRIDE_CASES:
-            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
-                home = Path(tmp)
-                bench = home / "installed"
-                bench.mkdir()
-                captured = home / "captured"
-                release(captured, b"base binary", php_version=case["php_version"])
-                (captured / "base.json").write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
-                commands = r'''
-ensure_php_zts() {
-  printf 'built\n' >> "$HOME/zts-built"
-  install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
-  printf 'zts-libphp' > "$PHP_ZTS_PREFIX/lib/libphp.so"
-  cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
-#!/usr/bin/env bash
-echo "8.6.1-dev"
-EOF
-  chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
-}
-install_base
-'''
-                env = dict(os.environ, HOME=tmp, BENCH=str(bench), BASE="abc1234", BASE_DIR=str(captured))
-                proc = run_provision_fn(commands, env)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                built = (home / "zts-built").exists()
-                self.assertEqual(built, case["expect_override"])
-                lib_dir = bench / "rapira/base-abc1234/lib/rapira"
-                libphp = lib_dir / "libphp.so"
-                if case["expect_override"]:
-                    self.assertTrue(libphp.is_symlink())
-                    self.assertEqual(libphp.resolve(), (bench / "php-8.6-zts/lib/libphp.so").resolve())
-                    self.assertFalse((lib_dir / "libextra.so").exists())
-                else:
-                    self.assertFalse(libphp.is_symlink())
-                    self.assertEqual(libphp.read_bytes(), b"bundled-libphp")
-                    self.assertTrue((lib_dir / "libextra.so").exists())
-                versions = json.loads((bench / "versions.json").read_text())
-                self.assertTrue(versions["php_base"].startswith(case["expected_version_prefix"]), versions["php_base"])
+        self._assert_php_860_override(
+            fn_name="install_base",
+            env_key="BASE",
+            dir_env_key="BASE_DIR",
+            capture_name="base.json",
+            target_subdir="base-abc1234",
+            version_key="php_base",
+        )
 
     def test_base_install_captured_and_remote(self):
         for case in BASE_CASES:

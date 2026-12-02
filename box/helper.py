@@ -12,6 +12,7 @@ import sys
 import time
 import tomllib
 import urllib.request
+import zlib
 from pathlib import Path
 
 PROBE_KEYS = frozenset({"url", "expect", "method", "body", "content_type", "encoding"})
@@ -186,7 +187,10 @@ def load_probes(path: Path) -> list[dict[str, str]]:
 def decompress(encoding: str, src: Path, dst: Path) -> None:
     raw = src.read_bytes()
     if encoding == "gzip":
-        dst.write_bytes(gzip.decompress(raw))
+        try:
+            dst.write_bytes(gzip.decompress(raw))
+        except (EOFError, OSError, zlib.error) as exc:
+            raise ValueError(f"gzip decompression failed: {exc}") from None
         return
     if encoding == "zstd":
         try:

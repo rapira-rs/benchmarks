@@ -129,7 +129,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 120 minute job.
+      # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 150 minute job.
       - name: Authenticate to Google Cloud
         if: steps.resolve.outputs.skip == 'false'
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
