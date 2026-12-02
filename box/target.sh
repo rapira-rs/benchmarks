@@ -27,7 +27,7 @@ start() {
     pool_key=workers
   fi
   ensure_port_free
-  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "POOL_KEY=$pool_key" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG"
+  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "POOL_KEY=$pool_key" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG" "DB_HOST=${DB_HOST:-127.0.0.1}"
   launch rapira "$tag" "$bin" serve "$toml"
   wait_listener "$tag" "$bin"
   if [ "$mode" = grpc ]; then

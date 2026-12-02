@@ -21,7 +21,15 @@ from rig.flags import (
     stage_void,
 )
 from rig.merge import merge, parse_calibration, parse_result
-from rig.registry import PlannedCell, Stage, Suite, SuiteError, Target, plan_cells
+from rig.registry import (
+    PlannedCell,
+    Stage,
+    Suite,
+    SuiteError,
+    Target,
+    plan_cells,
+    suite_has_db,
+)
 from rig.rig import Rig
 from rig.runfile import RunFile
 from rig.ssh import Host, SshError
@@ -66,6 +74,8 @@ class CellVoid(Exception):
 
 def plan_run(rig: Rig, suite: Suite, *, server_vcpus: int, loader_threads: int) -> dict:
     """Check the suite against the rig and return the cells, the keys, the load shape, and the processes per stage kind."""
+    if suite_has_db(suite) and rig.db is None:
+        raise SuiteError(f"suite {suite.name} includes a db target and requires a database host")
     loaders = len(rig.loaders)
     if any(target.proto == "http1" for target in suite.targets):
         http1 = suite.connections["http1"]
@@ -141,6 +151,8 @@ def parse_facts(text: str) -> dict:
 def host_facts(boxes: Boxes, rig: Rig) -> dict[str, dict]:
     """Kernel, instance id, zone, clock, and on loaders the tool versions."""
     jobs = [(rig.server, FACTS_CMD)] + [(loader, f"{FACTS_CMD}; {TOOLS_CMD}") for loader in rig.loaders]
+    if rig.db is not None:
+        jobs.append((rig.db, FACTS_CMD))
     facts = {}
     for (host, _), out in zip(jobs, boxes.run_many(jobs, timeout=SNAPSHOT_TIMEOUT_S)):
         if isinstance(out, SshError):
@@ -149,10 +161,12 @@ def host_facts(boxes: Boxes, rig: Rig) -> dict[str, dict]:
     return facts
 
 
-def server_versions(boxes: Boxes, server: Host) -> dict:
+def server_versions(boxes: Boxes, server: Host, *, db: Host | None = None) -> dict:
     """The version lines that provisioning recorded and the shared php.ini text."""
     versions = json.loads(boxes.run(server, f"cat {BENCH_DIR}/versions.json"))
     versions["php_ini"] = boxes.run(server, f"cat {BENCH_DIR}/php.ini")
+    if db is not None:
+        versions.update(json.loads(boxes.run(db, f"cat {BENCH_DIR}/db.json")))
     return versions
 
 
@@ -184,10 +198,13 @@ def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[Host, str
     """Window snapshot job of every box: takes begin at epoch and end 0.5 s after the window in one SSH call."""
     begin = f"{epoch:.3f}"
     end = f"{epoch + duration_s + 0.5:.3f}"
-    return [
+    jobs = [
         (rig.server, box_cmd("snapshot.sh", "window", begin, end, PORT)),
         *((loader, box_cmd("snapshot.sh", "window", begin, end)) for loader in rig.loaders),
     ]
+    if rig.db is not None:
+        jobs.append((rig.db, box_cmd("snapshot.sh", "window", begin, end)))
+    return jobs
 
 
 def run_stage(
@@ -262,6 +279,7 @@ def run_stage(
     try:
         server_busy = cpu_pct(before[server.name], after[server.name])
         loader_busy = {loader.name: cpu_pct(before[loader.name], after[loader.name]) for loader in rig.loaders}
+        db_busy = cpu_pct(before[rig.db.name], after[rig.db.name]) if rig.db is not None else None
         keepalive = keepalive_flag(before[server.name], after[server.name], suite.connections[target.proto])
     except ValueError as exc:
         raise CellVoid(f"snapshot: {exc}") from exc
@@ -275,6 +293,9 @@ def run_stage(
     if server_nic:
         flags["nic_drops"] = server_nic
     flags.update(keepalive)
+    cpu = {"server_busy": server_busy, "loader_busy": max(loader_busy.values())}
+    if db_busy is not None:
+        cpu["db_busy"] = db_busy
     cell.update({
         "rate": rate,
         "achieved_rps": merged.achieved_rps,
@@ -284,7 +305,7 @@ def run_stage(
         "rss_kb": rss_kb,
         "pss_kb": pss_kb,
         "held": held,
-        "cpu": {"server_busy": server_busy, "loader_busy": max(loader_busy.values())},
+        "cpu": cpu,
         "loaders": [
             {
                 "loader": record.loader,
@@ -317,6 +338,8 @@ def worker_probe(boxes: Boxes, rig: Rig, cell: dict) -> tuple[list[int], int]:
 def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path, processes: int, binary_dir: str) -> None:
     """Start the target from the rapira binary in binary_dir and copy its rendered configs."""
     cmd = box_cmd("target.sh", "start", cell["key"], processes, binary_dir, *target.start)
+    if rig.db is not None:
+        cmd = f"DB_HOST={shlex.quote(rig.db.private_ip)} {cmd}"
     try:
         out = boxes.run(rig.server, cmd)
     except SshError as exc:
@@ -424,19 +447,23 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
     t1 = time.time()
     server_facts = facts[rig.server.name]
     clock_offset = float(server_facts["now"]) - (t0 + t1) / 2 if "now" in server_facts else 0.0
+    rig_info = {
+        "server_type": rig.server_type,
+        "loader_type": rig.loader_type,
+        "loader_count": len(rig.loaders),
+        "zone": server_facts.get("zone") or rig.zone,
+        "image": rig.image,
+        "kernel": server_facts.get("kernel"),
+        "placement_policy": rig.placement_policy,
+        "server_instance_id": server_facts.get("instance_id"),
+    }
+    if rig.db is not None:
+        rig_info["db_type"] = rig.db_type
+        rig_info["db_instance_id"] = facts[rig.db.name].get("instance_id")
     run_file = RunFile(
         run_id=run_id,
         suite=suite_record(suite, suite_path),
-        rig={
-            "server_type": rig.server_type,
-            "loader_type": rig.loader_type,
-            "loader_count": len(rig.loaders),
-            "zone": server_facts.get("zone") or rig.zone,
-            "image": rig.image,
-            "kernel": server_facts.get("kernel"),
-            "placement_policy": rig.placement_policy,
-            "server_instance_id": server_facts.get("instance_id"),
-        },
+        rig=rig_info,
         rapira=builds["new"],
         base=builds["base"],
         servers=servers,
@@ -464,14 +491,15 @@ def run_suite(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, suite_path
             print(f"==> {planned.key}")
             cell_dir = run_dir / "raw" / planned.key
             binary_dir = builds[planned.build]["dir"]
-            cell = new_cell(planned, plan["processes"][planned.stage])
+            processes = suite.stages[planned.stage].workers_for(planned.target.name, plan["processes"][planned.stage])
+            cell = new_cell(planned, processes)
             try:
                 run_cell(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir, clock_offset=clock_offset)
                 # Retry a skewed rate cell once so wrk2 calibration jitter rarely drops a p99 pair.
                 if planned.stage == "rate" and cell["status"] == "ok" and "loader_skew" in cell["flags"]:
                     print(f"==> {planned.key} (retry after loader_skew)")
                     cell_dir.rename(run_dir / "raw" / f"{planned.key}-attempt1")
-                    cell = new_cell(planned, plan["processes"][planned.stage])
+                    cell = new_cell(planned, processes)
                     cell["retried"] = True
                     run_cell(boxes, rig, suite, plan, planned, cell, cell_dir, binary_dir, clock_offset=clock_offset)
             except BaseException:
