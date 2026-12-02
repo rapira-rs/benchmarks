@@ -25,6 +25,18 @@ expect = "apps/grpc/expect.grpc"
 body = "apps/grpc/echo.grpc"
 """
 
+VALID_WEB_TARGET = """
+[web-rapira-dispatcher]
+app = "web"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+script = "apps/web/load.lua"
+probes = "apps/web/probes.toml"
+"""
+
 BASE = 'app = "hello"\nmode = "worker"\nproto = "http1"\nstart = []\nurl = "/"\nexpect = "e"\n'
 
 # Each error case is a valid target with one field changed, added, or removed.
@@ -34,6 +46,8 @@ TARGET_ERROR_CASES = [
     {"name": "unknown proto", "toml": "[t]\n" + BASE.replace('proto = "http1"', 'proto = "http2"'), "message": "unknown proto http2"},
     {"name": "unexpected field", "toml": "[t]\n" + BASE + 'server = "rapira"\n', "message": "server"},
     {"name": "missing url", "toml": "[t]\n" + BASE.replace('url = "/"\n', ""), "message": "url"},
+    {"name": "script on grpc target", "toml": VALID_TARGET + 'script = "apps/web/load.lua"\n', "message": "script requires proto http1"},
+    {"name": "probes on grpc target", "toml": VALID_TARGET + 'probes = "apps/web/probes.toml"\n', "message": "probes requires proto http1"},
 ]
 
 
@@ -267,6 +281,25 @@ class LoadTargetsTest(unittest.TestCase):
                     url="/bench.v1.EchoService/Echo",
                     expect="apps/grpc/expect.grpc",
                     body="apps/grpc/echo.grpc",
+                )
+            },
+        )
+
+    def test_web_target_loads_script_and_probes(self):
+        got = load_targets(self.write(VALID_WEB_TARGET))
+        self.assertEqual(
+            got,
+            {
+                "web-rapira-dispatcher": Target(
+                    name="web-rapira-dispatcher",
+                    app="web",
+                    mode="dispatcher",
+                    proto="http1",
+                    start=("dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"),
+                    url="/api/item?id=1",
+                    expect="apps/web/expect/item.json",
+                    script="apps/web/load.lua",
+                    probes="apps/web/probes.toml",
                 )
             },
         )

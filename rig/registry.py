@@ -4,7 +4,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-APPS = ("hello", "grpc")
+APPS = ("hello", "grpc", "web")
 MODES = ("worker", "classic", "dispatcher")
 PROTOS = ("http1", "grpc")
 MIN_DURATION_S = 15
@@ -26,6 +26,8 @@ class Target:
     url: str
     expect: str
     body: str | None = None
+    script: str | None = None
+    probes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,10 @@ def _target(name: str, table: dict) -> Target:
         value = getattr(target, field)
         if value not in allowed:
             raise SuiteError(f"target {name}: unknown {field} {value}")
+    if target.script and target.proto != "http1":
+        raise SuiteError(f"target {name}: script requires proto http1")
+    if target.probes and target.proto != "http1":
+        raise SuiteError(f"target {name}: probes requires proto http1")
     return target
 
 

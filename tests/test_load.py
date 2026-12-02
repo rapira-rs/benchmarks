@@ -68,6 +68,9 @@ H2LOAD_ARGV = [
     "-H", "content-type: application/grpc", "-H", "te: trailers", "--log-file", "LOG", GRPC_URL,
 ]
 
+CUSTOM_SCRIPT = str(ROOT / "loader" / "wrk2-report.lua")
+WRK2_CUSTOM_ARGV = ["-t", "8", "-c", "5000", "-d", "70s", "-R", "250000", "--latency", "-s", CUSTOM_SCRIPT, URL]
+
 # EPOCH in args is replaced with time.time() + epoch_offset. late_ms is the
 # inclusive range the script must report. A future epoch is 0.5 s ahead, which
 # is more than the start-up time of bash and python3, so late_ms is 0.
@@ -79,6 +82,26 @@ LOAD_CASES = [
         "output": TOOL_OUTPUT,
         "lines": HUMAN_LINES,
         "argv": WRK2_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "wrk2 with relative custom lua script",
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "loader/wrk2-report.lua"],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK2_CUSTOM_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "wrk2 with absolute custom lua script",
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, CUSTOM_SCRIPT],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK2_CUSTOM_ARGV,
         "result": REPORTER_RESULT,
         "late_ms": (0, 0),
     },
@@ -124,7 +147,7 @@ MISSING_RESULT_CASES = [
 USAGE_CASES = [
     {"name": "unknown tool", "args": ["k6", "0", "1", "1", "1", "1", "1", URL]},
     {"name": "wrk2 without a url", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60"]},
-    {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "GET"]},
+    {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "loader/wrk2-report.lua", "GET"]},
     {"name": "h2load without a body file", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL]},
     {"name": "h2load with an extra argument", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL, BODY_FILE, "POST"]},
     {"name": "no arguments", "args": []},
