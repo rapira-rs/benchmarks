@@ -12,6 +12,7 @@ The gRPC probe tests need curl with HTTP/2 support.
 """
 
 import gzip
+import importlib.util
 import os
 import shutil
 import socket
@@ -793,8 +794,11 @@ class ProbeTests(unittest.TestCase):
                 self.assertIn(case["stderr"], result.stderr)
 
     def test_manifest_probe(self):
+        has_zstd = importlib.util.find_spec("compression.zstd") is not None or shutil.which("zstd") is not None
         for case in MANIFEST_PROBE_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                if 'encoding = "zstd"' in case["manifest"] and not has_zstd:
+                    self.skipTest("zstd decoder needs Python 3.14+ or zstd binary")
                 manifest = Path(tmp) / "probes.toml"
                 manifest.write_text(case["manifest"])
                 server = HTTPServer(("127.0.0.1", 0), ManifestHandler)

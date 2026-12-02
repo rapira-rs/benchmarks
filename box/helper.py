@@ -196,7 +196,10 @@ def decompress(encoding: str, src: Path, dst: Path) -> None:
         try:
             zstd = importlib.import_module("compression.zstd")
         except ModuleNotFoundError:
-            proc = subprocess.run(["zstd", "-dc", str(src)], capture_output=True, check=False)
+            try:
+                proc = subprocess.run(["zstd", "-dc", str(src)], capture_output=True, check=False)
+            except FileNotFoundError:
+                raise ValueError("zstd decompression requires Python 3.14+ or the zstd binary") from None
             if proc.returncode != 0:
                 raise ValueError(f"zstd decompression failed: {proc.stderr.decode(errors='replace').strip()}") from None
             dst.write_bytes(proc.stdout)

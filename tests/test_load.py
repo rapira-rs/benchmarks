@@ -68,7 +68,7 @@ H2LOAD_ARGV = [
     "-H", "content-type: application/grpc", "-H", "te: trailers", "--log-file", "LOG", GRPC_URL,
 ]
 
-CUSTOM_SCRIPT = str(ROOT / "loader" / "wrk2-report.lua")
+CUSTOM_SCRIPT = str(ROOT / "apps" / "web" / "load.lua")
 WRK2_CUSTOM_ARGV = ["-t", "8", "-c", "5000", "-d", "70s", "-R", "250000", "--latency", "-s", CUSTOM_SCRIPT, URL]
 
 # EPOCH in args is replaced with time.time() + epoch_offset. late_ms is the
@@ -87,7 +87,7 @@ LOAD_CASES = [
     },
     {
         "name": "wrk2 with relative custom lua script",
-        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "loader/wrk2-report.lua"],
+        "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL, "apps/web/load.lua"],
         "epoch_offset": 0.5,
         "output": TOOL_OUTPUT,
         "lines": HUMAN_LINES,
