@@ -3,30 +3,48 @@
 // The board draws run files of these schemas. Their summary records have the same fields.
 const RUN_SCHEMAS = ["rapira-bench-run/3", "rapira-bench-run/4"];
 const COMMITS = "https://github.com/rapira-rs/rapira/commit/";
-const INK = "#000000";
-const LINE = "#2f6fdf";
-const ZERO = "#999999";
-const GRID = "rgba(0, 0, 0, 0.07)";
-const FRAME = "#cccccc";
-const CROSSHAIR = "#607d8b";
-// The point color of each tone.
-const TONE_COLORS = { better: "#1a7f37", worse: "#cf222e", "": "#8c959f" };
-const SANS = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif';
+// Fallback colors used when CSS custom properties are unavailable (such as headless unit tests).
+const DEFAULT_THEME = {
+  ink: "#111827",
+  muted: "#4b5565",
+  subtle: "#6b7688",
+  line: "#2c6e9b",
+  zero: "#c2ccd9",
+  grid: "#dfe5ee",
+  frame: "#dfe5ee",
+  crosshair: "#6b7688",
+  tone: { better: "#15803d", worse: "#c53030", "": "#6b7688" },
+  font: '"IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif',
+};
 // The distance in pixels between a point and its tooltip.
 const TIP_OFFSET = 10;
 // The noise floor of a paired delta in percent: the largest |paired delta| of the measure over all targets of the A/A
 // run of 2026-09-27, rounded up to 0.5%. The p99 floor leaves out grpc-rapira, which has its own floor. NOTES.md
 // holds the A/A results.
 const NOISE_FLOOR_PCT = { capacity: 2.5, p99: 3, rss: 2 };
-// The floors of one target that replace the floor of the measure: the largest |paired delta| of the target in the
-// same A/A run, rounded up to 0.5%.
-const TARGET_NOISE_FLOOR_PCT = { "grpc-rapira": { p99: 19.5 } };
+// The floors of one target that replace the floor of the measure: the largest |paired delta| of the target in its
+// A/A calibration run, rounded up to 0.5%.
+const TARGET_NOISE_FLOOR_PCT = {
+  "grpc-rapira": { p99: 19.5 },
+  "web-rapira-dispatcher": { rss: 11.0 },
+  "web-rapira-worker": { rss: 3.5 },
+  "db-rapira-dispatcher": { capacity: 4.0 },
+};
 // Each chart shows the change of the new build from the baseline build. Tooltip medians use the given scale and digits.
 const MEASURES = [
-  { key: "capacity", name: "capacity", axis: "capacity change vs baseline build (%)", unit: "req/s", scale: 1, digits: 0, higherIsBetter: true },
-  { key: "p99", name: "p99", axis: "p99 change vs baseline build (%)", unit: "ms", scale: 1 / 1000, digits: 2, higherIsBetter: false },
-  { key: "rss", name: "RSS", axis: "RSS change vs baseline build (%)", unit: "MiB", scale: 1 / 1024, digits: 1, higherIsBetter: false },
+  { key: "capacity", name: "capacity", label: "Capacity", axis: "capacity change vs baseline build (%)", barHeading: "Throughput (req/s)", unit: "req/s", scale: 1, digits: 0, higherIsBetter: true },
+  { key: "p99", name: "p99", label: "p99 latency", axis: "p99 change vs baseline build (%)", barHeading: "p99 latency (ms)", unit: "ms", scale: 1 / 1000, digits: 2, higherIsBetter: false },
+  { key: "rss", name: "RSS", label: "Memory RSS", axis: "RSS change vs baseline build (%)", barHeading: "Memory RSS (MiB)", unit: "MiB", scale: 1 / 1024, digits: 1, higherIsBetter: false },
 ];
+const CATEGORY_ORDER = ["web", "db", "hello", "grpc", "other"];
+const CATEGORY_LABELS = {
+  all: "All",
+  web: "Web (HTTP)",
+  db: "PostgreSQL",
+  hello: "Hello",
+  grpc: "gRPC",
+  other: "Other",
+};
 
 // Manifest entries to show, oldest first. Smoke runs and runs of another schema are not shown.
 function visibleRuns(entries) {
@@ -43,6 +61,34 @@ function runLabel(run) {
 // The page that a click in a chart opens: the pull request, or the commit on GitHub.
 function runLink(run) {
   return run.rapira.pr ? run.rapira.pr.url : COMMITS + run.rapira.sha;
+}
+
+// Workload category key of a benchmark target name.
+function targetCategory(name) {
+  if (name.startsWith("web-")) return "web";
+  if (name.startsWith("db-")) return "db";
+  if (name.startsWith("hello-")) return "hello";
+  if (name === "grpc" || name.startsWith("grpc-")) return "grpc";
+  return "other";
+}
+
+// Short human-readable workload and runtime mode descriptor for one target.
+function targetMeta(name) {
+  const category = targetCategory(name);
+  const parts = name.split("-");
+  const appLabel = {
+    web: "Mixed HTTP",
+    db: "PostgreSQL",
+    hello: "Hello HTTP",
+    grpc: "gRPC echo",
+    other: "Benchmark",
+  }[category];
+  if (category === "grpc") {
+    return { category, subtitle: appLabel + " · dispatcher" };
+  }
+  const suffix = parts.slice(2);
+  const mode = suffix.length ? suffix.join(" + ") : parts.slice(1).join(" ");
+  return { category, subtitle: mode ? appLabel + " · " + mode : appLabel };
 }
 
 // Detect rotated baseline epochs strictly after the last run that uses the origin baseline.
@@ -155,6 +201,95 @@ function percent(value) {
   return (rounded > 0 ? "+" : "") + rounded.toFixed(1) + "%";
 }
 
+// Locale-independent integer grouping, for example 460955 -> "460,955".
+function formatInt(value) {
+  return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+// Format a measured value for the results summary table.
+function formatMeasure(key, rawValue) {
+  if (rawValue === null || rawValue === undefined) {
+    return "-";
+  }
+  if (key === "capacity") {
+    return formatInt(rawValue);
+  }
+  const spec = MEASURES.find((m) => m.key === key);
+  return (rawValue * spec.scale).toFixed(spec.digits) + " " + spec.unit;
+}
+
+// Build the latest-run snapshot for the latest results panel. Returns null when there are no runs.
+function latestSnapshot(runs, series) {
+  if (!runs.length) {
+    return null;
+  }
+  const lastIndex = runs.length - 1;
+  const latest = runs[lastIndex];
+  const rounds = series.rounds[lastIndex];
+  const rows = [];
+  Object.keys(latest.summary).sort().forEach((name) => {
+    const meta = targetMeta(name);
+    const row = { name, category: meta.category, subtitle: meta.subtitle };
+    let hasAny = false;
+    MEASURES.forEach((measure) => {
+      const raw = latest.summary[name]?.[measure.key] ?? null;
+      if (raw && raw.pairs > 0 && raw.new !== null && raw.new !== undefined) {
+        hasAny = true;
+        row[measure.key] = {
+          value: raw.new,
+          delta_pct: raw.delta_pct,
+          tone: tone({ ...raw, paired: true }, name, measure.key, rounds),
+        };
+      } else {
+        row[measure.key] = null;
+      }
+    });
+    if (hasAny) {
+      rows.push(row);
+    }
+  });
+  const present = new Set(rows.map((row) => row.category));
+  const categories = CATEGORY_ORDER.filter((cat) => present.has(cat));
+  return {
+    label: series.labels[lastIndex],
+    date: series.dates[lastIndex],
+    link: series.links[lastIndex],
+    base: series.bases[lastIndex],
+    runCount: runs.length,
+    categories,
+    rows,
+  };
+}
+
+// Rank and scale rows for one workload category ("all" or a category id) and one measure ("capacity", "p99", "rss").
+function rankResults(rows, category, metric) {
+  const spec = MEASURES.find((m) => m.key === metric);
+  const filtered = category === "all" ? rows.slice() : rows.filter((row) => row.category === category);
+  const hasValue = (row) => row[metric] && (spec.higherIsBetter ? row[metric].value >= 0 : row[metric].value > 0);
+  const measured = filtered.filter(hasValue);
+  const missing = filtered.filter((row) => !hasValue(row));
+  measured.sort((a, b) => {
+    const diff = spec.higherIsBetter
+      ? b[metric].value - a[metric].value
+      : a[metric].value - b[metric].value;
+    return diff !== 0 ? diff : a.name.localeCompare(b.name);
+  });
+  missing.sort((a, b) => a.name.localeCompare(b.name));
+  const maxVal = measured.length ? Math.max(...measured.map((row) => row[metric].value)) : 0;
+  return [
+    ...measured.map((row, idx) => {
+      const val = row[metric].value;
+      return {
+        ...row,
+        rank: idx + 1,
+        barPct: maxVal > 0 ? (val / maxVal) * 100 : 0,
+        sharePct: spec.higherIsBetter && maxVal > 0 ? (val / maxVal) * 100 : null,
+      };
+    }),
+    ...missing.map((row) => ({ ...row, rank: null, barPct: 0, sharePct: null })),
+  ];
+}
+
 // The hover lines of point i of one target and measure. The point is not null.
 function tooltipLines(series, name, measure, i) {
   const spec = MEASURES.find((m) => m.key === measure);
@@ -191,6 +326,30 @@ function el(tag, text) {
   return node;
 }
 
+function readChartTheme() {
+  if (typeof window === "undefined" || !window.getComputedStyle) {
+    return DEFAULT_THEME;
+  }
+  const style = getComputedStyle(document.documentElement);
+  const pick = (name, fallback) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    ink: pick("--text", DEFAULT_THEME.ink),
+    muted: pick("--text-muted", DEFAULT_THEME.muted),
+    subtle: pick("--text-subtle", DEFAULT_THEME.subtle),
+    line: pick("--accent", DEFAULT_THEME.line),
+    zero: pick("--border-strong", DEFAULT_THEME.zero),
+    grid: pick("--border", DEFAULT_THEME.grid),
+    frame: pick("--border", DEFAULT_THEME.frame),
+    crosshair: pick("--text-subtle", DEFAULT_THEME.crosshair),
+    tone: {
+      better: pick("--syn-ins", DEFAULT_THEME.tone.better),
+      worse: pick("--danger", DEFAULT_THEME.tone.worse),
+      "": pick("--text-subtle", DEFAULT_THEME.tone[""]),
+    },
+    font: pick("--font-sans", DEFAULT_THEME.font),
+  };
+}
+
 async function fetchJson(path) {
   const response = await fetch(path, { cache: "no-cache" });
   if (!response.ok) {
@@ -203,22 +362,23 @@ async function fetchJson(path) {
 const plotMarks = {
   id: "plotMarks",
   beforeDatasetsDraw(chart, _args, pluginOptions) {
+    const theme = chart.$theme || DEFAULT_THEME;
     const { ctx, chartArea: area } = chart;
     ctx.save();
     ctx.lineWidth = 1;
-    ctx.strokeStyle = FRAME;
+    ctx.strokeStyle = theme.frame;
     ctx.strokeRect(area.left + 0.5, area.top + 0.5, area.width - 1, area.height - 1);
     const zero = Math.round(chart.scales.y.getPixelForValue(0)) + 0.5;
-    ctx.strokeStyle = ZERO;
+    ctx.strokeStyle = theme.zero;
     ctx.beginPath();
     ctx.moveTo(area.left, zero);
     ctx.lineTo(area.right, zero);
     ctx.stroke();
     const epochs = pluginOptions?.epochs || [];
     if (epochs.length) {
-      ctx.strokeStyle = ZERO;
-      ctx.fillStyle = ZERO;
-      ctx.font = "10px " + SANS;
+      ctx.strokeStyle = theme.subtle;
+      ctx.fillStyle = theme.subtle;
+      ctx.font = "11px " + theme.font;
       ctx.setLineDash([4, 4]);
       epochs.forEach((epoch) => {
         const x = Math.round(chart.scales.x.getPixelForValue(epoch.index)) + 0.5;
@@ -226,14 +386,17 @@ const plotMarks = {
         ctx.moveTo(x, area.top);
         ctx.lineTo(x, area.bottom);
         ctx.stroke();
-        ctx.fillText("base " + epoch.baseline.slice(0, 7), x + 4, area.top + 12);
+        const label = "base " + epoch.baseline.slice(0, 7);
+        const textWidth = ctx.measureText(label).width;
+        const textX = x + 4 + textWidth <= area.right - 2 ? x + 4 : Math.max(area.left + 2, x - 4 - textWidth);
+        ctx.fillText(label, textX, area.top + 12);
       });
       ctx.setLineDash([]);
     }
     const active = chart.getActiveElements();
     if (active.length) {
       const x = Math.round(active[0].element.x) + 0.5;
-      ctx.strokeStyle = CROSSHAIR;
+      ctx.strokeStyle = theme.crosshair;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(x, area.top);
@@ -244,13 +407,36 @@ const plotMarks = {
   },
 };
 
+const renderedCharts = [];
+
+function applyChartTheme(theme) {
+  Chart.defaults.color = theme.muted;
+  Chart.defaults.font.family = theme.font;
+  renderedCharts.forEach((entry) => {
+    const { chart, tones } = entry;
+    chart.$theme = theme;
+    const ds = chart.data.datasets[0];
+    const pointColors = tones.map((t) => theme.tone[t]);
+    ds.borderColor = theme.line;
+    ds.pointBackgroundColor = pointColors;
+    ds.pointBorderColor = pointColors;
+    chart.options.scales.x.ticks.color = theme.muted;
+    chart.options.scales.y.ticks.color = theme.muted;
+    chart.options.scales.y.grid.color = theme.grid;
+    chart.options.scales.y.title.color = theme.ink;
+    chart.update("none");
+  });
+}
+
 // One chart of one measure of one target over the runs.
-function drawChart(parent, series, name, measure) {
+function drawChart(parent, series, name, measure, theme) {
   const points = series.targets[name][measure.key];
   const touchOnly = matchMedia("(hover: none)").matches;
-  const colors = points.map((point, i) => TONE_COLORS[tone(point, name, measure.key, series.rounds[i])]);
+  const tones = points.map((point, i) => tone(point, name, measure.key, series.rounds[i]));
+  const colors = tones.map((t) => theme.tone[t]);
   const box = el("div");
-  const title = el("h2", name + " · " + measure.name);
+  box.className = "chart-cell";
+  const title = el("h3", measure.label);
   title.className = "title";
   const plot = el("div");
   plot.className = "plot";
@@ -263,21 +449,23 @@ function drawChart(parent, series, name, measure) {
   plot.append(canvas, tip);
   box.append(title, plot);
   parent.appendChild(box);
-  new Chart(canvas, {
+  const chart = new Chart(canvas, {
     type: "line",
     data: {
       labels: series.labels,
       datasets: [
         {
           data: points.map((point) => point?.change_pct ?? null),
-          borderColor: LINE,
-          borderWidth: 1,
+          borderColor: theme.line,
+          borderWidth: 1.5,
           pointRadius: 3,
           pointBackgroundColor: colors,
           pointBorderColor: colors,
           segment: {
             borderColor: (ctx) =>
-              series.epochs.some((e) => ctx.p0DataIndex < e.index && ctx.p1DataIndex >= e.index) ? "transparent" : LINE,
+              series.epochs.some((e) => ctx.p0DataIndex < e.index && ctx.p1DataIndex >= e.index)
+                ? "transparent"
+                : (ctx.chart.$theme || theme).line,
           },
         },
       ],
@@ -289,29 +477,30 @@ function drawChart(parent, series, name, measure) {
       // Touch screens have no pointer hover; omit mouseout so synthetic mouse events after a tap do not hide the tooltip.
       events: touchOnly ? ["click", "touchstart", "touchmove"] : ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
       interaction: { mode: "index", intersect: false },
-      onHover: (event, elements, chart) => {
-        const i = chart.scales.x.getValueForPixel(event.x);
+      onHover: (event, elements, activeChart) => {
+        const i = activeChart.scales.x.getValueForPixel(event.x);
         tip.style.visibility = points[i] ? "" : "hidden";
       },
       // A touch screen has no hover. There, a tap in the plot shows the tooltip, and only a tap on a point opens the run.
-      onClick: (event, elements, chart) => {
+      onClick: (event, elements, activeChart) => {
         const i = touchOnly
-          ? chart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index
-          : chart.scales.x.getValueForPixel(event.x);
+          ? activeChart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index
+          : activeChart.scales.x.getValueForPixel(event.x);
         if (i !== undefined) {
           window.open(series.links[i], "_blank", "noopener");
         }
       },
       scales: {
-        x: { grid: { display: false }, border: { display: false } },
+        x: { grid: { display: false }, border: { display: false }, ticks: { color: theme.muted } },
         // The suggested min and max keep zero in the plot, and the data can go below and above it.
         y: {
           suggestedMin: 0,
           suggestedMax: 0,
           grace: "20%",
-          grid: { color: GRID },
+          grid: { color: theme.grid },
           border: { display: false },
-          title: { display: true, text: measure.axis, font: { weight: "bold" } },
+          ticks: { color: theme.muted },
+          title: { display: true, text: measure.axis, color: theme.ink, font: { weight: "600" } },
         },
       },
       plugins: {
@@ -320,7 +509,7 @@ function drawChart(parent, series, name, measure) {
         tooltip: {
           enabled: false,
           // Shows the text right of the point and below it, or left of the point when the text does not fit on the right.
-          external: ({ chart, tooltip }) => {
+          external: ({ chart: tipChart, tooltip }) => {
             if (!tooltip.opacity) {
               tip.hidden = true;
               canvas.style.cursor = "";
@@ -338,7 +527,7 @@ function drawChart(parent, series, name, measure) {
             tip.style.left = "0px";
             const width = tip.offsetWidth;
             const right = tooltip.caretX + TIP_OFFSET;
-            const left = right + width > chart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
+            const left = right + width > tipChart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
             tip.style.left = left + "px";
             tip.style.top = tooltip.caretY + TIP_OFFSET + "px";
           },
@@ -347,6 +536,150 @@ function drawChart(parent, series, name, measure) {
     },
     plugins: [plotMarks],
   });
+  chart.$theme = theme;
+  renderedCharts.push({ chart, tones });
+}
+
+function renderResults(snapshot) {
+  const section = document.getElementById("results");
+  if (!section || !snapshot || !snapshot.rows.length) {
+    return;
+  }
+  section.hidden = false;
+
+  const tabsEl = document.getElementById("category-tabs");
+  const metricSwitch = document.getElementById("metric-switch");
+  const barHeading = document.getElementById("tfb-bar-heading");
+  const deltaHeading = document.getElementById("tfb-delta-heading");
+  const bodyEl = document.getElementById("results-body");
+  if (deltaHeading && snapshot.base) {
+    deltaHeading.textContent = "vs " + snapshot.base;
+  }
+
+  let activeCategory = "all";
+  let activeMetric = "capacity";
+
+  function wireArrowKeys(container, selector) {
+    container.addEventListener("keydown", (e) => {
+      const items = Array.from(container.querySelectorAll(selector));
+      const idx = items.indexOf(document.activeElement);
+      if (idx === -1) return;
+      let next = -1;
+      if (e.key === "ArrowRight") next = (idx + 1) % items.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + items.length) % items.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = items.length - 1;
+      if (next !== -1) {
+        e.preventDefault();
+        items[next].focus();
+        items[next].click();
+      }
+    });
+  }
+
+  const categories = ["all", ...snapshot.categories];
+  tabsEl.replaceChildren(...categories.map((cat) => {
+    const btn = el("button", CATEGORY_LABELS[cat] || cat);
+    btn.type = "button";
+    btn.className = "tfb-tab";
+    btn.setAttribute("role", "tab");
+    btn.dataset.category = cat;
+    btn.setAttribute("aria-selected", cat === activeCategory ? "true" : "false");
+    btn.addEventListener("click", () => {
+      activeCategory = cat;
+      Array.from(tabsEl.children).forEach((tab) => {
+        tab.setAttribute("aria-selected", tab.dataset.category === activeCategory ? "true" : "false");
+      });
+      drawRows();
+    });
+    return btn;
+  }));
+  wireArrowKeys(tabsEl, "[role='tab']");
+
+  Array.from(metricSwitch.querySelectorAll("[data-metric]")).forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeMetric = btn.dataset.metric;
+      Array.from(metricSwitch.querySelectorAll("[data-metric]")).forEach((opt) => {
+        const selected = opt.dataset.metric === activeMetric;
+        opt.classList.toggle("is-active", selected);
+        opt.setAttribute("aria-checked", selected ? "true" : "false");
+      });
+      drawRows();
+    });
+  });
+  wireArrowKeys(metricSwitch, "[data-metric]");
+
+  function drawRows() {
+    const spec = MEASURES.find((m) => m.key === activeMetric);
+    barHeading.textContent = spec.barHeading;
+    const ranked = rankResults(snapshot.rows, activeCategory, activeMetric);
+    bodyEl.replaceChildren(...ranked.map((row) => {
+      const tr = el("tr");
+      tr.className = "tfb-row";
+      tr.dataset.target = row.name;
+      tr.addEventListener("click", (e) => {
+        if (e.target.closest("a")) return;
+        const anchor = document.getElementById("target-" + row.name);
+        if (anchor) {
+          const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          anchor.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+        }
+      });
+
+      const tdRank = el("td", row.rank === null ? "-" : String(row.rank));
+      tdRank.className = "col-rank";
+
+      const tdTarget = el("td");
+      tdTarget.className = "col-target";
+      const link = el("a", row.name);
+      link.className = "target-link";
+      link.href = "#target-" + row.name;
+      const sub = el("span", row.subtitle);
+      sub.className = "target-sub";
+      tdTarget.append(link, sub);
+
+      const tdBar = el("td");
+      tdBar.className = "col-bar";
+      const barCell = el("div");
+      barCell.className = "tfb-bar-cell";
+      const track = el("div");
+      track.className = "tfb-bar-track";
+      const fill = el("div");
+      fill.className = "tfb-bar-fill";
+      fill.style.width = row.barPct.toFixed(1) + "%";
+      track.appendChild(fill);
+      const valText = formatMeasure(activeMetric, row[activeMetric]?.value);
+      const meta = el("div");
+      meta.className = "tfb-bar-meta";
+      const mobileVal = el("span", valText);
+      mobileVal.className = "tfb-bar-mobile-val";
+      meta.appendChild(mobileVal);
+      if (row.sharePct !== null) {
+        const share = el("span", row.sharePct.toFixed(1) + "%");
+        share.className = "tfb-bar-share";
+        meta.appendChild(share);
+      }
+      barCell.append(track, meta);
+      tdBar.appendChild(barCell);
+
+      const tdCap = el("td", formatMeasure("capacity", row.capacity?.value));
+      tdCap.className = "col-num" + (activeMetric === "capacity" ? " is-primary" : "");
+      const tdP99 = el("td", formatMeasure("p99", row.p99?.value));
+      tdP99.className = "col-num" + (activeMetric === "p99" ? " is-primary" : "");
+      const tdRss = el("td", formatMeasure("rss", row.rss?.value));
+      tdRss.className = "col-num" + (activeMetric === "rss" ? " is-primary" : "");
+
+      const activePoint = row[activeMetric];
+      const tdDelta = el("td", activePoint ? percent(activePoint.delta_pct) : "-");
+      const deltaTone = activePoint?.tone || "";
+      tdDelta.className = "col-delta " + (deltaTone === "better" ? "delta-better" : deltaTone === "worse" ? "delta-worse" : "delta-neutral");
+
+      tr.append(tdRank, tdTarget, tdBar, tdCap, tdP99, tdRss, tdDelta);
+      return tr;
+    }));
+  }
+
+  drawRows();
 }
 
 function showError(error) {
@@ -368,9 +701,15 @@ async function loadRuns() {
 }
 
 async function main() {
-  Chart.defaults.color = INK;
-  Chart.defaults.font.family = SANS;
-  const series = targetSeries(await loadRuns());
+  const runs = await loadRuns();
+  let theme = readChartTheme();
+  Chart.defaults.color = theme.muted;
+  Chart.defaults.font.family = theme.font;
+  document.addEventListener("rapira:themechange", () => {
+    theme = readChartTheme();
+    applyChartTheme(theme);
+  });
+  const series = targetSeries(runs);
   if (series.baseline) {
     const link = el("a", series.baseline.slice(0, 7));
     link.href = COMMITS + series.baseline;
@@ -383,14 +722,60 @@ async function main() {
     parts.push(".");
     document.getElementById("baseline").replaceChildren(...parts);
   }
+  const snapshot = latestSnapshot(runs, series);
+  const latestMeta = document.getElementById("latest-meta");
+  if (snapshot && latestMeta) {
+    const runAnchor = el("a", snapshot.label);
+    runAnchor.href = snapshot.link;
+    runAnchor.target = "_blank";
+    runAnchor.rel = "noopener";
+    const runsWord = snapshot.runCount === 1 ? " run" : " runs";
+    latestMeta.replaceChildren("Latest run: ", runAnchor, " (" + snapshot.date + ", " + snapshot.runCount + runsWord + ").");
+  }
+  renderResults(snapshot);
   const root = document.getElementById("charts");
-  Object.keys(series.targets).forEach((name) => {
-    MEASURES.forEach((measure) => drawChart(root, series, name, measure));
+  const historySection = document.getElementById("history");
+  const orderedNames = Object.keys(series.targets).sort((a, b) => {
+    const catDiff = CATEGORY_ORDER.indexOf(targetCategory(a)) - CATEGORY_ORDER.indexOf(targetCategory(b));
+    return catDiff !== 0 ? catDiff : a.localeCompare(b);
+  });
+  if (historySection && orderedNames.length) {
+    historySection.hidden = false;
+  }
+  orderedNames.forEach((name) => {
+    const meta = targetMeta(name);
+    const group = el("section");
+    group.className = "target-group";
+    group.id = "target-" + name;
+    const head = el("div");
+    head.className = "target-group-head";
+    const heading = el("h3", name);
+    heading.className = "target-group-name";
+    const sub = el("span", meta.subtitle);
+    sub.className = "target-group-sub";
+    head.append(heading, sub);
+    const grid = el("div");
+    grid.className = "target-charts";
+    MEASURES.forEach((measure) => drawChart(grid, series, name, measure, theme));
+    group.append(head, grid);
+    root.appendChild(group);
   });
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { visibleRuns, runLabel, runLink, targetSeries, tone, tooltipLines, percent };
+  module.exports = {
+    visibleRuns,
+    runLabel,
+    runLink,
+    targetSeries,
+    tone,
+    tooltipLines,
+    percent,
+    targetCategory,
+    targetMeta,
+    latestSnapshot,
+    rankResults,
+  };
 } else {
   document.addEventListener("DOMContentLoaded", () => main().catch(showError));
 }
