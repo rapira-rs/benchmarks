@@ -53,6 +53,7 @@ const cases = [
   { name: "the chart loads all runs from compact board.json in one request", runs: longHistory, target: "hello-rapira-worker", index: 63, action: "hover", tooltip: ["2026-11-27 01:00 UTC - ddddddd", "delta vs ccccccc +6.0% (min +5.0%, max +7.0%, 3 pairs)"], links: [], values: [0, 4, -0.5, ...Array(61).fill(6)] },
   { name: "missing board.json falls back to index.json and per-run files", fallback: true, target: "hello-rapira-worker", index: 1, action: "hover", tooltip: ["2026-09-26 01:00 UTC - #101", "new 104000 vs base 100000 req/s"], links: [] },
   { name: "rotated baseline epoch updates header and keeps paired deltas", runs: rotatedHistory, target: "hello-rapira-worker", index: 4, action: "hover", tooltip: ["2026-09-29 01:00 UTC - ffff222", "delta vs ddddddd +3.0% (min +2.5%, max +3.5%, 3 pairs)"], links: [], values: [0, 4, -0.5, 5, 3], baselineText: "Baseline build: ddddddd (earlier: ccccccc)." },
+  { name: "fixed-baseline history without the baseline run keeps first point paired", runs: [runs[1], runs[2]], target: "hello-rapira-worker", index: 0, action: "hover", tooltip: ["2026-09-26 01:00 UTC - #101", "delta vs ccccccc +4.0% (min +3.5%, max +4.6%, 3 pairs)"], links: [], values: [4, -0.5], firstColor: "#15803d", lastColor: "#6b7688", baselineText: "Baseline build: ccccccc." },
 ];
 
 let browser;
@@ -106,8 +107,8 @@ for (const c of cases) {
         assert.equal(datasets.length, 1);
         assert.equal(datasets[0].data.length, c.values.length);
         datasets[0].data.forEach((value, i) => assert.ok(Math.abs(value - c.values[i]) < 1e-10));
-        assert.equal(datasets[0].pointBackgroundColor.at(-1), "#15803d");
-        assert.equal(datasets[0].pointBackgroundColor[0], "#6b7688");
+        assert.equal(datasets[0].pointBackgroundColor.at(-1), c.lastColor || "#15803d");
+        assert.equal(datasets[0].pointBackgroundColor[0], c.firstColor || "#6b7688");
         assert.match(await canvas.getAttribute("aria-label"), /change vs baseline build/);
         assert.equal(await page.locator("#baseline").textContent(), c.baselineText || "Baseline build: ccccccc.");
       }

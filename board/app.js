@@ -128,14 +128,26 @@ function findEpochs(runs, origin) {
   return { epochs, pairedIndex };
 }
 
-// Runs arrive oldest first. The origin baseline is the new build of the first run. A point is the summary record of one
+// Return the origin baseline SHA: the base SHA for a single run or an initial fixed-baseline series, or the first run SHA.
+function originBaseline(runs) {
+  if (!runs.length) {
+    return "";
+  }
+  const firstBase = runs[0].base?.sha ?? "";
+  if (firstBase && (runs.length === 1 || runs[1].base?.sha === firstBase)) {
+    return firstBase;
+  }
+  return runs[0].rapira.sha;
+}
+
+// Runs arrive oldest first. The origin baseline comes from originBaseline(runs). A point is the summary record of one
 // target and one measure in one run, with change_pct, its change from the active epoch baseline:
 // - A paired run (whose base matches the origin baseline or a later rotated baseline epoch) gives its same-rig delta_pct.
 // - Another run gives 100 x (new / new of the start - 1) between two rigs. The start is the first run with a new median
 //   above zero for the target and the measure, and its own change is 0%.
 // A run without the target, or a measure with 0 pairs, gives null.
 function targetSeries(runs) {
-  const origin = runs[0]?.rapira.sha ?? "";
+  const origin = originBaseline(runs);
   const { epochs, pairedIndex } = findEpochs(runs, origin);
   const baseline = epochs.length ? epochs[epochs.length - 1].baseline : origin;
   const names = Array.from(new Set(runs.flatMap((run) => Object.keys(run.summary)))).sort();
