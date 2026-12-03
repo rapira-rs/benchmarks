@@ -332,6 +332,14 @@ test("mobile 360px viewport handles -100.0% delta without overflow and keeps ove
     await page.locator("#mobile-nav-toggle").click();
     assert.equal(await page.locator("#mobile-nav-drawer").isVisible(), true);
     assert.equal(await page.locator("#theme-popover").isVisible(), false);
+    // Short landscape viewport keeps the fixed theme popover inside the viewport and scrollable.
+    await page.setViewportSize({ width: 568, height: 240 });
+    await page.locator("#theme-toggle").click();
+    const popBox = await page.locator("#theme-popover").boundingBox();
+    assert.ok(popBox.y + popBox.height <= 240, JSON.stringify(popBox));
+    await page.locator('.theme-option[data-theme-pick="flexoki-light"]').scrollIntoViewIfNeeded();
+    await page.locator('.theme-option[data-theme-pick="flexoki-light"]').click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "flexoki-light");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

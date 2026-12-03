@@ -263,6 +263,8 @@ svg {
 
 .theme-popover {
   width: 348px;
+  max-height: calc(100dvh - var(--header-h) - 16px);
+  overflow-y: auto;
   padding: 10px;
 }
 
