@@ -24,6 +24,7 @@ const TARGET_NOISE_FLOOR_PCT = {
   "grpc-rapira": { p99: 19.5 },
   "web-rapira-dispatcher": { rss: 11.0 },
   "web-rapira-worker": { rss: 3.5 },
+  "db-rapira-dispatcher": { capacity: 4.0 },
 };
 // Each chart shows the change of the new build from the baseline build. Tooltip medians use the given scale and digits.
 const MEASURES = [

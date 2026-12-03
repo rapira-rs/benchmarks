@@ -1,13 +1,13 @@
 # Rapira benchmarks
 
-This repository runs paired benchmarks and PGO profile collection for [rapira](https://github.com/rapira-rs/rapira) on Google Compute Engine. Each run measures a `new` build and a `base` build back to back on the same instances: one `c3d-highcpu-16` server (8 physical cores, SMT disabled) and two `c3d-highcpu-8` loaders (4 physical cores each, SMT disabled). Every CI run uses the fixed baseline build named in `suites/ci.toml`.
+This repository runs paired benchmarks and PGO profile collection for [rapira](https://github.com/rapira-rs/rapira) on Google Compute Engine. Each run measures a `new` build and a `base` build back to back on the same instances: one `c3d-highcpu-16` server (8 physical cores, SMT disabled), two `c3d-highcpu-8` loaders (4 physical cores each, SMT disabled), and an optional `c3d-highcpu-8` PostgreSQL host when the suite includes database targets. Every CI run uses the fixed baseline build named in `suites/ci.toml`.
 
 ## What is tested
 
-Seven targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, a gRPC echo service, and mixed multi-route HTTP web workloads (`web-rapira-dispatcher` and `web-rapira-worker`) behind `[http.compress]` and `[http.static]` middleware. Each target runs two stages for each build:
+Nine targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, a gRPC echo service, mixed multi-route HTTP web workloads (`web-rapira-dispatcher` and `web-rapira-worker`) behind `[http.compress]` and `[http.static]` middleware, and read-only PostgreSQL workloads (`db-rapira-dispatcher` and `db-rapira-worker`) over persistent `pdo_pgsql` connections. Each target runs two stages for each build:
 
-- Rate stage (`rate`): one worker process per server vCPU at a constant request rate near 50% server CPU. It reports p99 latency, RSS, and PSS.
-- Capacity stage (`cap`): 2 worker processes above saturation. It reports successful req/s (`successful_rps`).
+- Rate stage (`rate`): one worker per server vCPU (or the per-target override in `stages.rate.workers`) at a constant request rate near 50% server CPU. It reports p99 latency, RSS, and PSS.
+- Capacity stage (`cap`): `stages.cap.processes` workers (or the per-target override in `stages.cap.workers`) above saturation. It reports successful req/s (`successful_rps`).
 
 [METHOD.md](METHOD.md) defines the cell order, error voiding, `loader_skew` retry, flags, summary math, and board rules.
 

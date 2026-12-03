@@ -67,3 +67,24 @@ url = "/api/item?id=1"
 expect = "apps/web/expect/item.json"
 script = "apps/web/load.lua"
 probes = "apps/web/probes.toml"
+
+# Read-only PostgreSQL targets: /db, /queries?queries=5, and /fortunes under apps/db/load.lua.
+[db-rapira-dispatcher]
+app = "db"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"]
+url = "/db?id=1"
+expect = "apps/db/expect/db.json"
+script = "apps/db/load.lua"
+probes = "apps/db/probes.toml"
+
+[db-rapira-worker]
+app = "db"
+mode = "worker"
+proto = "http1"
+start = ["worker", "@RIG@/apps/db/worker.php", "@RIG@/servers/rapira/db.toml.tpl"]
+url = "/db?id=1"
+expect = "apps/db/expect/db.json"
+script = "apps/db/load.lua"
+probes = "apps/db/probes.toml"
