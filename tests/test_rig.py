@@ -113,13 +113,23 @@ PROVISION_CASES = [
     {
         "name": "nightly with grpc enabled",
         "env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "1"},
+        "db": None,
         "results": ["ok", "ok", "ok"],
         "server_cmd": "NIGHTLY=abc1234 REF='' BASE=abc1234 WITH_GRPC=1 bash bench-rig/box/provision-server.sh",
         "error": None,
     },
     {
+        "name": "optional db host runs provision-db.sh in parallel",
+        "env": {"NIGHTLY": "abc1234", "BASE": "abc1234"},
+        "db": DB,
+        "results": ["ok", "ok", "ok", "ok"],
+        "server_cmd": "NIGHTLY=abc1234 BASE=abc1234 bash bench-rig/box/provision-server.sh",
+        "error": None,
+    },
+    {
         "name": "a failed loader fails the provisioning",
         "env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "0"},
+        "db": None,
         "results": ["ok", "ok", SshError("loader-2: exit 1: bash bench-rig/box/provision-loader.sh")],
         "server_cmd": "NIGHTLY='' REF=pr/97 BASE=def5678 WITH_GRPC=0 bash bench-rig/box/provision-server.sh",
         "error": "loader-2: exit 1",
@@ -490,7 +500,11 @@ class ProvisionTest(unittest.TestCase):
     def test_provision(self):
         for case in PROVISION_CASES:
             with self.subTest(name=case["name"]):
-                rig = Rig(SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
+                rig = Rig(
+                    SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8",
+                    "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a",
+                    db=case["db"], db_type="c3d-highcpu-8" if case["db"] else "",
+                )
                 jobs = []
 
                 def fake_run_many(batch, *, timeout=None, _jobs=jobs, _results=case["results"]):
@@ -506,28 +520,14 @@ class ProvisionTest(unittest.TestCase):
                             rigmod.provision(rig, server_env=case["env"])
                     else:
                         rigmod.provision(rig, server_env=case["env"])
-                self.assertEqual(jobs[-1], [
+                expected_jobs = [
                     ("server", case["server_cmd"]),
                     ("loader-1", "bash bench-rig/box/provision-loader.sh"),
                     ("loader-2", "bash bench-rig/box/provision-loader.sh"),
-                ])
-
-    def test_provision_includes_db_host_when_present(self):
-        rig = Rig(
-            SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8",
-            "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a",
-            db=DB, db_type="c3d-highcpu-8",
-        )
-        jobs = []
-        with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                mock.patch("rig.rig.ssh.run_many", side_effect=lambda batch, timeout=None: jobs.append([(h.name, c) for h, c in batch]) or [""] * len(batch)):
-            rigmod.provision(rig, server_env={"NIGHTLY": "abc1234", "BASE": "abc1234"})
-        self.assertEqual(jobs[-1], [
-            ("server", "NIGHTLY=abc1234 BASE=abc1234 bash bench-rig/box/provision-server.sh"),
-            ("loader-1", "bash bench-rig/box/provision-loader.sh"),
-            ("loader-2", "bash bench-rig/box/provision-loader.sh"),
-            ("db", "bash bench-rig/box/provision-db.sh"),
-        ])
+                ]
+                if case["db"] is not None:
+                    expected_jobs.append(("db", "bash bench-rig/box/provision-db.sh"))
+                self.assertEqual(jobs[-1], expected_jobs)
 
 
 class ProvisionCommandTest(unittest.TestCase):

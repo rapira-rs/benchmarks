@@ -971,6 +971,9 @@ class PlanRunTest(unittest.TestCase):
         table = replies({
             ("server", f"DB_HOST={db_host.private_ip} {START}"): lambda cmd: f"config=/opt/bench/run/{shlex.split(cmd)[4]}.toml\npid=100\n",
             ("db", SNAPSHOT): window_counter(35, 100),
+            # Skew attempt 1 of the first rate cell to verify the retry preserves the 32-worker override.
+            ("loader-1", LOAD): load_reply(calibration_ms=EVEN_MS),
+            ("loader-2", LOAD): [load_reply(calibration_ms=SKEWED_MS), load_reply(calibration_ms=EVEN_MS)],
         })
         boxes = FakeBoxes(table)
         with tempfile.TemporaryDirectory() as tmp:
@@ -982,11 +985,13 @@ class PlanRunTest(unittest.TestCase):
         self.assertEqual(run["status"], "complete")
         self.assertEqual(run["rig"]["db_type"], "c3d-highcpu-8")
         self.assertEqual(run["rig"]["db_instance_id"], "1234567890123456789")
+        self.assertTrue(run["cells"][0]["retried"])
         self.assertEqual(run["cells"][0]["processes"], 32)
         self.assertEqual(run["cells"][2]["processes"], 24)
         self.assertEqual(run["cells"][0]["cpu"]["db_busy"], 35)
         start_cmds = [cmd for host, cmd in boxes.calls if host == "server" and "target.sh start" in cmd]
         self.assertTrue(all(cmd.startswith("DB_HOST=10.0.0.4 ") for cmd in start_cmds), start_cmds)
+        self.assertEqual([shlex.split(cmd)[5] for cmd in start_cmds], ["32", "32", "32", "24", "24"])
 
     def test_server_versions_reads_db_json_when_db_present(self):
         db_host = Host("db", "3.0.0.4", "10.0.0.4")

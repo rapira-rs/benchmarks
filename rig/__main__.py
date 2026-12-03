@@ -187,7 +187,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--suite", required=True)
     p.set_defaults(func=cmd_has_db)
 
-    p = sub.add_parser("provision", help="provision the server and the loaders")
+    p = sub.add_parser("provision", help="provision the server, the loaders, and the optional database host")
     p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")

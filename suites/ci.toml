@@ -1,6 +1,6 @@
 # The per-merge suite. CI runs it after every nightly build of the rapira main branch.
 # Every target runs a pair of rate cells and a pair of cap cells in each round: one cell of the base build and one of the new build.
-# A rate is the total req/s of a target over all loaders. The cap stage runs stages.cap.processes processes, the rate stage one process per server vCPU.
+# A rate is the total req/s of a target over all loaders. By default, the cap stage runs stages.cap.processes workers and the rate stage runs one worker per server vCPU; stages.<kind>.workers overrides the count per target.
 name = "ci"
 # The baseline build: ZTS PHP 8.6 nightly build in the binaries release of this repository.
 base = "2aa0751"

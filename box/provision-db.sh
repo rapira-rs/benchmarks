@@ -27,7 +27,7 @@ CONF
 }
 
 configure_postgres() {
-  if [ ! -f "$PGDATA/PG_VERSION" ]; then
+  if ! sudo test -f "$PGDATA/PG_VERSION"; then
     sudo postgresql-setup --initdb
   fi
   sudo tee "$PGDATA/rapira-bench.conf" >/dev/null <<'CONF'
@@ -93,18 +93,25 @@ SQL
   [ "$fortunes" = 12 ] || die "fortune has $fortunes rows, expected 12"
 }
 
-echo "==> packages"
-sudo dnf -y install postgresql-server postgresql ethtool curl tar python3 chrony
-echo "==> system knobs"
-system_knobs
-echo "==> clock"
-check_clock
-sudo install -d -o fedora -g fedora "$BENCH"
-echo "==> postgresql"
-configure_postgres
-echo "==> seed database"
-seed_database
-rm -f "$BENCH/db.json"
-pg_ver=$(PGPASSWORD=$DB_PASS psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -tAc "SHOW server_version")
-python3 "$HELPER" record-version "$BENCH/db.json" postgres "PostgreSQL $pg_ver"
-echo "==> db provisioned: $(tr -d '\n' <"$BENCH/db.json")"
+main() {
+  echo "==> packages"
+  sudo dnf -y install postgresql-server postgresql ethtool curl tar python3 chrony
+  echo "==> system knobs"
+  system_knobs
+  echo "==> clock"
+  check_clock
+  sudo install -d -o fedora -g fedora "$BENCH"
+  echo "==> postgresql"
+  configure_postgres
+  echo "==> seed database"
+  seed_database
+  rm -f "$BENCH/db.json"
+  local pg_ver
+  pg_ver=$(PGPASSWORD=$DB_PASS psql -h 127.0.0.1 -U "$DB_USER" -d "$DB_NAME" -tAc "SHOW server_version")
+  python3 "$HELPER" record-version "$BENCH/db.json" postgres "PostgreSQL $pg_ver"
+  echo "==> db provisioned: $(tr -d '\n' <"$BENCH/db.json")"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

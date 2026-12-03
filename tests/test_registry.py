@@ -225,6 +225,7 @@ SUITE_OK_CASES = [
         "name": "minimum duration, zero warm-up, and two loaders",
         "fields": {"targets": '["hello-c", "hello-a"]', "stages": RATE_STAGE.replace("warmup_s = 11", "warmup_s = 0") + "\n" + CAP_STAGE},
         "loaders": 2,
+        "has_db": False,
         "expected": Suite(
             name="test",
             rounds=1,
@@ -252,6 +253,7 @@ SUITE_OK_CASES = [
             ),
         },
         "loaders": 2,
+        "has_db": True,
         "expected": Suite(
             name="test",
             rounds=1,
@@ -375,7 +377,7 @@ class LoadSuiteTest(unittest.TestCase):
             with self.subTest(name=case["name"]):
                 loaded = load_suite(self.write(case["fields"]), REGISTRY, case["loaders"])
                 self.assertEqual(loaded, case["expected"])
-                self.assertEqual(suite_has_db(loaded), any(t.app == "db" for t in loaded.targets))
+                self.assertEqual(suite_has_db(loaded), case["has_db"])
 
 
 class PlanCellsTest(unittest.TestCase):

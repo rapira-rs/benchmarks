@@ -50,11 +50,6 @@ function db_query_ids(int $count, int $seed): array
     return $ids;
 }
 
-function db_world_json(int $id, int $randomNumber): string
-{
-    return json_encode(['id' => $id, 'randomNumber' => $randomNumber], JSON_THROW_ON_ERROR);
-}
-
 function db_fortunes_html(array $rows): string
 {
     $rows[0] = 'Additional fortune added at request time.';
@@ -71,7 +66,7 @@ function db_handle_world(array $db, int $id): string
     $stmt = $db['world'];
     $stmt->execute([db_clamp_id($id)]);
     $row = $stmt->fetch();
-    return db_world_json((int) $row['id'], (int) $row['randomnumber']);
+    return json_encode(['id' => (int) $row['id'], 'randomNumber' => (int) $row['randomnumber']], JSON_THROW_ON_ERROR);
 }
 
 function db_handle_queries(array $db, int $count, int $seed): string

@@ -224,13 +224,23 @@ class TemplateTests(unittest.TestCase):
     def test_db_php_handlers_match_expected_bodies(self):
         php_code = (
             'require "apps/db/common.php";'
-            'if (db_world_json(1, 7591) !== file_get_contents("apps/db/expect/db.json")) exit(21);'
+            'if (db_clamp_id(0) !== 1 || db_clamp_id(1) !== 1 || db_clamp_id(10001) !== 10000) exit(20);'
             '$ids = db_query_ids(5, 1);'
-            'if ($ids !== [198, 1195, 2192, 3189, 4186]) exit(22);'
-            '$rows = array_map(fn($id) => ["id" => $id, "randomNumber" => (($id * 1103515245 + 12345) % 10000) + 1], $ids);'
-            'if (json_encode($rows, JSON_THROW_ON_ERROR) !== file_get_contents("apps/db/expect/queries.json")) exit(23);'
-            'require "apps/web/common.php";'
-            'if (db_fortunes_html(WEB_FORTUNES) !== file_get_contents("apps/db/expect/fortunes.html")) exit(24);'
+            'if ($ids !== [198, 1195, 2192, 3189, 4186]) exit(21);'
+            'if (count(db_query_ids(0, 0)) !== 1 || count(db_query_ids(600, 1)) !== 500) exit(22);'
+            '$stmt = new class {'
+            '  private int $id = 1;'
+            '  public function execute(array $params = []): bool { $this->id = (int) $params[0]; return true; }'
+            '  public function fetch(): array { return ["id" => $this->id, "randomnumber" => (($this->id * 1103515245 + 12345) % 10000) + 1]; }'
+            '};'
+            'if (db_handle_world(["world" => $stmt], 1) !== file_get_contents("apps/db/expect/db.json")) exit(23);'
+            'if (db_handle_queries(["world" => $stmt], 5, 1) !== file_get_contents("apps/db/expect/queries.json")) exit(24);'
+            '$sql = file_get_contents("apps/db/schema.sql");'
+            'preg_match_all("/\\((\\d+), \'((?:[^\']|\'\')*)\'\\)/", $sql, $m, PREG_SET_ORDER);'
+            '$rows = [];'
+            'foreach ($m as $hit) { $rows[(int) $hit[1]] = str_replace("\'\'", "\'", $hit[2]); }'
+            'if (count($rows) !== 12) exit(25);'
+            'if (db_fortunes_html($rows) !== file_get_contents("apps/db/expect/fortunes.html")) exit(26);'
         )
         proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
