@@ -22,14 +22,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVER = Host("server", "3.0.0.1", "10.0.0.1")
 LOADER_1 = Host("loader-1", "3.0.0.2", "10.0.0.2")
 LOADER_2 = Host("loader-2", "3.0.0.3", "10.0.0.3")
+DB = Host("db", "3.0.0.4", "10.0.0.4")
 
 
-def tf_outputs(loader_public, loader_private):
+def tf_outputs(loader_public, loader_private, *, db_public="", db_private="", db_type=""):
     values = {
         "server_public_ip": "3.0.0.1",
         "server_private_ip": "10.0.0.1",
         "loader_public_ips": loader_public,
         "loader_private_ips": loader_private,
+        "db_public_ip": db_public,
+        "db_private_ip": db_private,
+        "db_machine_type": db_type,
         "image": "fedora-cloud/fedora-cloud-44-20261115-0-x86-64",
         "server_machine_type": "c3d-highcpu-16",
         "loader_machine_type": "c3d-highcpu-8",
@@ -50,6 +54,16 @@ FROM_TERRAFORM_CASES = [
         "returncode": 0,
         "key": True,
         "loaders": (LOADER_1, LOADER_2),
+        "error": None,
+    },
+    {
+        "name": "two loaders with optional db host",
+        "stdout": tf_outputs(["3.0.0.2", "3.0.0.3"], ["10.0.0.2", "10.0.0.3"], db_public="3.0.0.4", db_private="10.0.0.4", db_type="c3d-highcpu-8"),
+        "returncode": 0,
+        "key": True,
+        "loaders": (LOADER_1, LOADER_2),
+        "db": DB,
+        "db_type": "c3d-highcpu-8",
         "error": None,
     },
     {
@@ -99,13 +113,23 @@ PROVISION_CASES = [
     {
         "name": "nightly with grpc enabled",
         "env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "1"},
+        "db": None,
         "results": ["ok", "ok", "ok"],
         "server_cmd": "NIGHTLY=abc1234 REF='' BASE=abc1234 WITH_GRPC=1 bash bench-rig/box/provision-server.sh",
         "error": None,
     },
     {
+        "name": "optional db host runs provision-db.sh in parallel",
+        "env": {"NIGHTLY": "abc1234", "BASE": "abc1234"},
+        "db": DB,
+        "results": ["ok", "ok", "ok", "ok"],
+        "server_cmd": "NIGHTLY=abc1234 BASE=abc1234 bash bench-rig/box/provision-server.sh",
+        "error": None,
+    },
+    {
         "name": "a failed loader fails the provisioning",
         "env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "0"},
+        "db": None,
         "results": ["ok", "ok", SshError("loader-2: exit 1: bash bench-rig/box/provision-loader.sh")],
         "server_cmd": "NIGHTLY='' REF=pr/97 BASE=def5678 WITH_GRPC=0 bash bench-rig/box/provision-server.sh",
         "error": "loader-2: exit 1",
@@ -159,6 +183,38 @@ CHECK_CLI_CASES = [
     {"name": "ci suite with three loaders fails", "argv": ["check", "--suite", "ci", "--loaders", "3"], "status": 1, "stderr": "not a multiple of 3 loaders"},
 ]
 
+HAS_DB_CLI_CASES = [
+    {"name": "http-only suite prints false", "suite": "http-only", "stdout": "false\n"},
+    {"name": "db suite prints true", "suite": "db-only", "stdout": "true\n"},
+]
+
+DB_ONLY_SUITE = """name = "db-only"
+rounds = 1
+smoke = false
+targets = ["db-a"]
+
+[connections]
+http1 = 1000
+
+[grpc]
+streams = 100
+
+[stages.rate]
+warmup_s = 11
+duration_s = 15
+
+[stages.rate.rates]
+db-a = 10000
+
+[stages.cap]
+warmup_s = 5
+duration_s = 15
+processes = 2
+
+[stages.cap.rates]
+db-a = 40000
+"""
+
 HTTP_ONLY_SUITE = """name = "http-only"
 rounds = 1
 smoke = false
@@ -203,6 +259,8 @@ class FromTerraformTest(unittest.TestCase):
                     rig = rigmod.from_terraform(tf_dir)
                 self.assertEqual(rig.server, SERVER)
                 self.assertEqual(rig.loaders, case["loaders"])
+                self.assertEqual(rig.db, case.get("db"))
+                self.assertEqual(rig.db_type, case.get("db_type", ""))
                 self.assertEqual(
                     (rig.server_type, rig.loader_type, rig.image, rig.placement_policy, rig.zone),
                     ("c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", "rapira-bench", "europe-west4-a"),
@@ -298,6 +356,27 @@ class CheckCommandTest(unittest.TestCase):
                     status = main(case["argv"])
                 self.assertEqual(status, case["status"])
                 self.assertIn(case["stderr"], err.getvalue())
+
+    def test_has_db_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            suites_dir = Path(tmp)
+            targets_text = (ROOT / "suites/targets.toml").read_text() + (
+                '\n[db-a]\napp = "db"\nmode = "dispatcher"\nproto = "http1"\n'
+                'start = ["dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"]\n'
+                'url = "/db?id=1"\nexpect = "apps/db/expect/db.json"\n'
+            )
+            (suites_dir / "targets.toml").write_text(targets_text)
+            (suites_dir / "http-only.toml").write_text(HTTP_ONLY_SUITE)
+            (suites_dir / "db-only.toml").write_text(DB_ONLY_SUITE)
+            for case in HAS_DB_CLI_CASES:
+                with self.subTest(name=case["name"]):
+                    out = io.StringIO()
+                    with mock.patch("rig.__main__.SUITES_DIR", suites_dir), \
+                            mock.patch("rig.__main__.TARGETS_FILE", suites_dir / "targets.toml"), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                        status = main(["has-db", "--suite", case["suite"]])
+                    self.assertEqual(status, 0)
+                    self.assertEqual(out.getvalue(), case["stdout"])
 
 
 class NukeScriptTest(unittest.TestCase):
@@ -421,7 +500,11 @@ class ProvisionTest(unittest.TestCase):
     def test_provision(self):
         for case in PROVISION_CASES:
             with self.subTest(name=case["name"]):
-                rig = Rig(SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
+                rig = Rig(
+                    SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8",
+                    "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a",
+                    db=case["db"], db_type="c3d-highcpu-8" if case["db"] else "",
+                )
                 jobs = []
 
                 def fake_run_many(batch, *, timeout=None, _jobs=jobs, _results=case["results"]):
@@ -437,11 +520,14 @@ class ProvisionTest(unittest.TestCase):
                             rigmod.provision(rig, server_env=case["env"])
                     else:
                         rigmod.provision(rig, server_env=case["env"])
-                self.assertEqual(jobs[-1], [
+                expected_jobs = [
                     ("server", case["server_cmd"]),
                     ("loader-1", "bash bench-rig/box/provision-loader.sh"),
                     ("loader-2", "bash bench-rig/box/provision-loader.sh"),
-                ])
+                ]
+                if case["db"] is not None:
+                    expected_jobs.append(("db", "bash bench-rig/box/provision-db.sh"))
+                self.assertEqual(jobs[-1], expected_jobs)
 
 
 class ProvisionCommandTest(unittest.TestCase):

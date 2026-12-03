@@ -11,7 +11,7 @@ from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import run_pgo
 from rig.publish import publish, rebuild_board
-from rig.registry import Suite, load_suite, load_targets, suite_has_grpc
+from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, from_terraform, provision
 
@@ -59,7 +59,7 @@ def cmd_bench(args: argparse.Namespace) -> int:
     try:
         run_suite(
             rig, suite, ssh, Path(args.out), suite_path=suite_file(args.suite), run_id=run_id, builds=builds,
-            servers=server_versions(ssh, rig.server), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
+            servers=server_versions(ssh, rig.server, db=rig.db), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
             loader_threads=loader_threads,
         )
     except KeyboardInterrupt:
@@ -101,6 +101,12 @@ def cmd_base(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), args.loaders)
+    return 0
+
+
+def cmd_has_db(args: argparse.Namespace) -> int:
+    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
+    print("true" if suite_has_db(suite) else "false")
     return 0
 
 
@@ -177,7 +183,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--loaders", type=int, default=1)
     p.set_defaults(func=cmd_check)
 
-    p = sub.add_parser("provision", help="provision the server and the loaders")
+    p = sub.add_parser("has-db", help="print true when a suite includes a database target")
+    p.add_argument("--suite", required=True)
+    p.set_defaults(func=cmd_has_db)
+
+    p = sub.add_parser("provision", help="provision the server, the loaders, and the optional database host")
     p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")

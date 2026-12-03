@@ -20,10 +20,12 @@ class Rig:
     key_file: Path
     placement_policy: str = ""
     zone: str = ""
+    db: Host | None = None
+    db_type: str = ""
 
     @property
     def hosts(self) -> list[Host]:
-        return [self.server, *self.loaders]
+        return [self.server, *self.loaders, *([self.db] if self.db is not None else [])]
 
 
 def from_terraform(tf_dir: Path) -> Rig:
@@ -40,6 +42,10 @@ def from_terraform(tf_dir: Path) -> Rig:
         Host(f"loader-{i}", public_ip, private_ip)
         for i, (public_ip, private_ip) in enumerate(zip(value["loader_public_ips"], value["loader_private_ips"]), start=1)
     )
+    db_public = value.get("db_public_ip") or ""
+    db_private = value.get("db_private_ip") or ""
+    db = Host("db", db_public, db_private) if db_public and db_private else None
+    db_type = (value.get("db_machine_type") or "") if db is not None else ""
     ssh.set_key(key_file)
     return Rig(
         server=Host("server", value["server_public_ip"], value["server_private_ip"]),
@@ -50,6 +56,8 @@ def from_terraform(tf_dir: Path) -> Rig:
         key_file=key_file,
         placement_policy=value.get("placement_policy", ""),
         zone=value.get("zone", ""),
+        db=db,
+        db_type=db_type,
     )
 
 
@@ -80,6 +88,8 @@ def provision(
     env = " ".join(f"{name}={shlex.quote(value)}" for name, value in server_env.items())
     jobs = [(rig.server, f"{env} bash {ssh.RIG_DIR}/box/provision-server.sh")]
     jobs += [(loader, f"bash {ssh.RIG_DIR}/box/provision-loader.sh") for loader in rig.loaders]
+    if rig.db is not None:
+        jobs.append((rig.db, f"bash {ssh.RIG_DIR}/box/provision-db.sh"))
     failed = [result for result in ssh.run_many(jobs) if isinstance(result, SshError)]
     if failed:
         raise SshError("provisioning failed; the rig still bills, fix and rerun 'make provision' or run 'make down'\n" + "\n".join(str(exc) for exc in failed))

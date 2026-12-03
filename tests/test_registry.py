@@ -10,6 +10,7 @@ from rig.registry import (
     load_suite,
     load_targets,
     plan_cells,
+    suite_has_db,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -68,6 +69,7 @@ REGISTRY = {
     "hello-b": target("hello-b"),
     "hello-c": target("hello-c"),
     "grpc-a": target("grpc-a", app="grpc", proto="grpc"),
+    "db-a": target("db-a", app="db", proto="http1"),
 }
 
 RATE_STAGE = """[stages.rate]
@@ -203,6 +205,18 @@ SUITE_ERROR_CASES = [
         "loaders": 2,
         "message": "rate 50 of gRPC target grpc-a is not a positive multiple of 100 gRPC connections",
     },
+    {
+        "name": "worker override for a target not in suite fails",
+        "fields": {"stages": RATE_STAGE + "\n[stages.rate.workers]\nhello-b = 16\n\n" + CAP_STAGE},
+        "loaders": 1,
+        "message": "suite.toml: stages.rate: workers for hello-b, which is not a suite target",
+    },
+    {
+        "name": "worker override under 1 fails",
+        "fields": {"stages": RATE_STAGE + "\n[stages.rate.workers]\nhello-a = 0\n\n" + CAP_STAGE},
+        "loaders": 1,
+        "message": "suite.toml: stages.rate: workers 0 of target hello-a is under 1",
+    },
 ]
 
 SUITE_OK_CASES = [
@@ -211,6 +225,7 @@ SUITE_OK_CASES = [
         "name": "minimum duration, zero warm-up, and two loaders",
         "fields": {"targets": '["hello-c", "hello-a"]', "stages": RATE_STAGE.replace("warmup_s = 11", "warmup_s = 0") + "\n" + CAP_STAGE},
         "loaders": 2,
+        "has_db": False,
         "expected": Suite(
             name="test",
             rounds=1,
@@ -221,6 +236,34 @@ SUITE_OK_CASES = [
             stages={
                 "rate": Stage(warmup_s=0, duration_s=15, processes=None, rates={"hello-a": 60000, "hello-c": 16000}),
                 "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={"hello-a": 300000, "hello-c": 60000}),
+            },
+        ),
+    },
+    {
+        "name": "per-target worker overrides load cleanly on rate and cap stages",
+        "fields": {
+            "targets": '["hello-a", "db-a"]',
+            "stages": (
+                "[stages.rate]\nwarmup_s = 11\nduration_s = 15\n"
+                "[stages.rate.rates]\nhello-a = 60000\ndb-a = 10000\n"
+                "[stages.rate.workers]\ndb-a = 32\n\n"
+                "[stages.cap]\nwarmup_s = 5\nduration_s = 15\nprocesses = 2\n"
+                "[stages.cap.rates]\nhello-a = 300000\ndb-a = 40000\n"
+                "[stages.cap.workers]\ndb-a = 32\n"
+            ),
+        },
+        "loaders": 2,
+        "has_db": True,
+        "expected": Suite(
+            name="test",
+            rounds=1,
+            smoke=False,
+            connections={"http1": 1000, "grpc": 100},
+            grpc_streams=100,
+            targets=(REGISTRY["hello-a"], REGISTRY["db-a"]),
+            stages={
+                "rate": Stage(warmup_s=11, duration_s=15, processes=None, rates={"hello-a": 60000, "db-a": 10000}, workers={"db-a": 32}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={"hello-a": 300000, "db-a": 40000}, workers={"db-a": 32}),
             },
         ),
     },
@@ -332,7 +375,9 @@ class LoadSuiteTest(unittest.TestCase):
     def test_valid_suite(self):
         for case in SUITE_OK_CASES:
             with self.subTest(name=case["name"]):
-                self.assertEqual(load_suite(self.write(case["fields"]), REGISTRY, case["loaders"]), case["expected"])
+                loaded = load_suite(self.write(case["fields"]), REGISTRY, case["loaders"])
+                self.assertEqual(loaded, case["expected"])
+                self.assertEqual(suite_has_db(loaded), case["has_db"])
 
 
 class PlanCellsTest(unittest.TestCase):

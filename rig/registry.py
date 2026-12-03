@@ -1,10 +1,10 @@
 """Load the target registry and a suite file, and plan the cells of a run."""
 
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-APPS = ("hello", "grpc", "web")
+APPS = ("hello", "grpc", "web", "db")
 MODES = ("worker", "classic", "dispatcher")
 PROTOS = ("http1", "grpc")
 MIN_DURATION_S = 15
@@ -38,6 +38,11 @@ class Stage:
     processes: int | None
     # Target name to the total req/s over all loaders.
     rates: dict[str, int]
+    # Optional per-target worker count overrides for I/O-bound workloads.
+    workers: dict[str, int] = field(default_factory=dict)
+
+    def workers_for(self, target_name: str, default: int) -> int:
+        return self.workers.get(target_name, default)
 
 
 @dataclass(frozen=True)
@@ -73,10 +78,10 @@ def _target(name: str, table: dict) -> Target:
         target = Target(name=name, **fields)
     except TypeError as exc:
         raise SuiteError(f"target {name}: {exc}") from None
-    for field, allowed in (("app", APPS), ("mode", MODES), ("proto", PROTOS)):
-        value = getattr(target, field)
+    for attr, allowed in (("app", APPS), ("mode", MODES), ("proto", PROTOS)):
+        value = getattr(target, attr)
         if value not in allowed:
-            raise SuiteError(f"target {name}: unknown {field} {value}")
+            raise SuiteError(f"target {name}: unknown {attr} {value}")
     if target.script and target.proto != "http1":
         raise SuiteError(f"target {name}: script requires proto http1")
     if target.probes and target.proto != "http1":
@@ -121,7 +126,13 @@ def _stage(where: str, kind: str, table: dict, chosen: tuple[Target, ...], conne
             grpc_conns = connections["grpc"]
             if rate < grpc_conns or rate % grpc_conns != 0:
                 raise SuiteError(f"{at}: rate {rate} of gRPC target {name} is not a positive multiple of {grpc_conns} gRPC connections")
-    return Stage(warmup_s=table["warmup_s"], duration_s=table["duration_s"], processes=processes, rates=rates)
+    workers = dict(table.get("workers", {}))
+    for name, count in workers.items():
+        if name not in by_name:
+            raise SuiteError(f"{at}: workers for {name}, which is not a suite target")
+        if count < 1:
+            raise SuiteError(f"{at}: workers {count} of target {name} is under 1")
+    return Stage(warmup_s=table["warmup_s"], duration_s=table["duration_s"], processes=processes, rates=rates, workers=workers)
 
 
 def load_suite(path: Path, targets: dict[str, Target], loader_count: int) -> Suite:
@@ -181,3 +192,8 @@ def plan_cells(suite: Suite) -> list[PlannedCell]:
 def suite_has_grpc(suite: Suite) -> bool:
     """True when the suite includes a gRPC target that requires the PHP protobuf runtime."""
     return any(target.app == "grpc" for target in suite.targets)
+
+
+def suite_has_db(suite: Suite) -> bool:
+    """True when the suite includes a database target that requires the PostgreSQL host."""
+    return any(target.app == "db" for target in suite.targets)

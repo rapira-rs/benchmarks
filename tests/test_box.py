@@ -218,6 +218,17 @@ LIFECYCLE_CASES = [
         "stub_only": True,
     },
     {
+        "name": "rapira ZTS db dispatcher renders pool env DB_HOST",
+        "bindir": "abc1234",
+        "zts": True,
+        "args": ["dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"],
+        "env": {"DB_HOST": "10.0.0.4"},
+        "configs": {"toml": ['mode = "dispatcher"', "workers = 2", 'BENCH_DB_HOST = "10.0.0.4"']},
+        "probe": None,
+        "workers": PROCS,
+        "stub_only": True,
+    },
+    {
         "name": "rapira ZTS grpc",
         "bindir": "abc1234",
         "zts": True,
@@ -329,7 +340,7 @@ class BoxLifecycleTests(unittest.TestCase):
             else:
                 path.unlink()
         shutil.rmtree(RIG, ignore_errors=True)
-        for directory in ("box", "servers", "apps/hello", "apps/grpc", "apps/web"):
+        for directory in ("box", "servers", "apps/hello", "apps/grpc", "apps/web", "apps/db"):
             shutil.copytree(REPO / directory, RIG / directory)
         for directory in ("run", "log", "rapira"):
             (BENCH / directory).mkdir()
@@ -388,7 +399,7 @@ class BoxLifecycleTests(unittest.TestCase):
                 if ASSET_URL and case["stub_only"]:
                     self.skipTest("the case needs the stub")
                 self.reset()
-                started = self.target(*self.start_arguments(case))
+                started = self.target(*self.start_arguments(case), env=case.get("env"))
                 self.assert_success(started)
                 lines = started.stdout.splitlines()
                 pid = int(next(line for line in lines if line.startswith("pid="))[4:])
@@ -794,7 +805,10 @@ class ProbeTests(unittest.TestCase):
                 self.assertIn(case["stderr"], result.stderr)
 
     def test_manifest_probe(self):
-        has_zstd = importlib.util.find_spec("compression.zstd") is not None or shutil.which("zstd") is not None
+        has_zstd = (
+            (importlib.util.find_spec("compression") is not None and importlib.util.find_spec("compression.zstd") is not None)
+            or shutil.which("zstd") is not None
+        )
         for case in MANIFEST_PROBE_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 if 'encoding = "zstd"' in case["manifest"] and not has_zstd:

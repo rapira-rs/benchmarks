@@ -1,10 +1,12 @@
 import shlex
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from rig.pgo import run_pgo
-from rig.ssh import SshError
+from rig.registry import Stage, Suite, Target
+from rig.ssh import Host, SshError
 from tests.test_bench import (
     BOX,
     GRPC,
@@ -127,3 +129,30 @@ class RunPgoTest(unittest.TestCase):
                     run_pgo(RIG, suite([WORKER, GRPC]), boxes, out, server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
                 self.assertEqual([call(cmd) for _, cmd in boxes.calls], case["calls"])
                 self.assertEqual([remote for _, remote in boxes.copies], case["copies"])
+
+    def test_run_pgo_db_target_uses_worker_override_and_db_host(self):
+        db_host = Host("db", "3.0.0.4", "10.0.0.4")
+        db_rig = replace(RIG, db=db_host, db_type="c3d-highcpu-8")
+        db_target = Target(
+            name="db-rapira-dispatcher", app="db", mode="dispatcher", proto="http1",
+            start=("dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"),
+            url="/db?id=1", expect="apps/db/expect/db.json",
+        )
+        db_suite = Suite(
+            name="test", rounds=1, smoke=False, connections={"http1": 1000, "grpc": 100}, grpc_streams=100,
+            targets=(db_target,),
+            stages={
+                "rate": Stage(warmup_s=10, duration_s=60, processes=None, rates={"db-rapira-dispatcher": 10000}, workers={"db-rapira-dispatcher": 32}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={"db-rapira-dispatcher": 40000}, workers={"db-rapira-dispatcher": 24}),
+            },
+        )
+        boxes = FakeBoxes(replies({
+            **PGO_REPLIES,
+            ("server", f"DB_HOST={db_host.private_ip} {TRAIN}"): "pid=100\n",
+        }))
+        with tempfile.TemporaryDirectory() as tmp:
+            run_pgo(db_rig, db_suite, boxes, Path(tmp), server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
+        starts = [cmd for host, cmd in boxes.calls if host == "server" and "pgo.sh start" in cmd]
+        self.assertEqual(starts, [
+            "DB_HOST=10.0.0.4 bash bench-rig/box/pgo.sh start pgo-db-rapira-dispatcher 32 dispatcher @RIG@/apps/db/dispatcher.php @RIG@/servers/rapira/db.toml.tpl",
+        ])

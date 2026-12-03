@@ -336,6 +336,38 @@ class Wrk2ReportTest(unittest.TestCase):
         self.assertEqual(len(result_lines), 1)
         self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
 
+    def test_db_script_cycles_twenty_requests_and_prints_result(self):
+        harness = textwrap.dedent("""\
+            wrk = {}
+            function wrk.format(method, path, headers, body)
+              return table.concat({method, path}, "|")
+            end
+            dofile(arg[1])
+            init({})
+            for i = 1, 21 do
+              io.write("REQ " .. request() .. "\\n")
+            end
+            local latency = { mean = 500, max = 1000 }
+            function latency:percentile(p) return 500 end
+            done({ duration = 10000000, requests = 2000, bytes = 100000,
+              errors = { connect = 0, read = 0, write = 0, status = 0, timeout = 0 } }, latency, nil)
+            """)
+        script = self.dir / "db_harness.lua"
+        script.write_text(harness)
+        proc = subprocess.run(["luajit", str(script), str(ROOT / "apps/db/load.lua")], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        reqs = [line[4:] for line in lines if line.startswith("REQ ")]
+        self.assertEqual(len(reqs), 21)
+        self.assertEqual(reqs[0], reqs[20])
+        cycle = reqs[:20]
+        self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/db?id=")), 8)
+        self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/queries?queries=5&seed=")), 6)
+        self.assertEqual(sum(1 for r in cycle if r == "GET|/fortunes"), 6)
+        result_lines = [line for line in lines if line.startswith("RESULT ")]
+        self.assertEqual(len(result_lines), 1)
+        self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
+
 
 if __name__ == "__main__":
     unittest.main()

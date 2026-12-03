@@ -19,6 +19,7 @@ from rig.bench import (
     probe_cmd,
     run_suite,
     sample_jobs,
+    server_versions,
 )
 from rig.merge import ERROR_KEYS
 from rig.registry import (
@@ -933,6 +934,76 @@ class PlanRunTest(unittest.TestCase):
                 bench(boxes, Path(tmp), [WORKER], threads=8)
             self.assertEqual(list(Path(tmp).iterdir()), [])
             self.assertEqual(boxes.calls, [])
+
+    def test_db_suite_requires_db_host(self):
+        db_target = Target(
+            name="db-rapira-dispatcher", app="db", mode="dispatcher", proto="http1",
+            start=("dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"),
+            url="/db?id=1", expect="apps/db/expect/db.json",
+        )
+        s = Suite(
+            name="test", rounds=1, smoke=False, connections={"http1": 1000, "grpc": 100}, grpc_streams=100,
+            targets=(db_target,),
+            stages={
+                "rate": Stage(warmup_s=11, duration_s=15, processes=None, rates={"db-rapira-dispatcher": 10000}, workers={"db-rapira-dispatcher": 32}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={"db-rapira-dispatcher": 40000}, workers={"db-rapira-dispatcher": 32}),
+            },
+        )
+        with self.assertRaisesRegex(SuiteError, "database host"):
+            plan_run(RIG, s, server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
+
+    def test_db_target_passes_db_host_worker_override_and_records_db_busy(self):
+        db_host = Host("db", "3.0.0.4", "10.0.0.4")
+        db_rig = replace(RIG, db=db_host, db_type="c3d-highcpu-8")
+        db_target = Target(
+            name="db-rapira-dispatcher", app="db", mode="dispatcher", proto="http1",
+            start=("dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"),
+            url="/db?id=1", expect="apps/db/expect/db.json",
+        )
+        s = Suite(
+            name="test", rounds=1, smoke=False, connections={"http1": 1000, "grpc": 100}, grpc_streams=100,
+            targets=(db_target,),
+            stages={
+                "rate": Stage(warmup_s=11, duration_s=15, processes=None, rates={"db-rapira-dispatcher": 10000}, workers={"db-rapira-dispatcher": 32}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={"db-rapira-dispatcher": 40000}, workers={"db-rapira-dispatcher": 24}),
+            },
+        )
+        table = replies({
+            ("server", f"DB_HOST={db_host.private_ip} {START}"): lambda cmd: f"config=/opt/bench/run/{shlex.split(cmd)[4]}.toml\npid=100\n",
+            ("db", SNAPSHOT): window_counter(35, 100),
+            # Skew attempt 1 of the first rate cell to verify the retry preserves the 32-worker override.
+            ("loader-1", LOAD): load_reply(calibration_ms=EVEN_MS),
+            ("loader-2", LOAD): [load_reply(calibration_ms=SKEWED_MS), load_reply(calibration_ms=EVEN_MS)],
+        })
+        boxes = FakeBoxes(table)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = run_suite(
+                db_rig, s, boxes, Path(tmp), suite_path=SUITE_FILE, run_id="r-db", builds=BUILDS,
+                servers={"php": "PHP 8.6", "postgres": "psql 17"}, apps={}, server_vcpus=SERVER_VCPUS, loader_threads=THREADS,
+            )
+            run = json.loads(path.read_text())
+        self.assertEqual(run["status"], "complete")
+        self.assertEqual(run["rig"]["db_type"], "c3d-highcpu-8")
+        self.assertEqual(run["rig"]["db_instance_id"], "1234567890123456789")
+        self.assertTrue(run["cells"][0]["retried"])
+        self.assertEqual(run["cells"][0]["processes"], 32)
+        self.assertEqual(run["cells"][2]["processes"], 24)
+        self.assertEqual(run["cells"][0]["cpu"]["db_busy"], 35)
+        start_cmds = [cmd for host, cmd in boxes.calls if host == "server" and "target.sh start" in cmd]
+        self.assertTrue(all(cmd.startswith("DB_HOST=10.0.0.4 ") for cmd in start_cmds), start_cmds)
+        self.assertEqual([shlex.split(cmd)[5] for cmd in start_cmds], ["32", "32", "32", "24", "24"])
+
+    def test_server_versions_reads_db_json_when_db_present(self):
+        db_host = Host("db", "3.0.0.4", "10.0.0.4")
+        boxes = FakeBoxes({
+            ("server", "cat /opt/bench/versions.json"): '{"php": "PHP 8.6.1-dev"}',
+            ("server", "cat /opt/bench/php.ini"): "opcache.enable=1\n",
+            ("db", "cat /opt/bench/db.json"): '{"postgres": "PostgreSQL 17.4"}',
+        })
+        self.assertEqual(
+            server_versions(boxes, SERVER, db=db_host),
+            {"php": "PHP 8.6.1-dev", "php_ini": "opcache.enable=1\n", "postgres": "PostgreSQL 17.4"},
+        )
 
 
 class BenchCommandTest(unittest.TestCase):

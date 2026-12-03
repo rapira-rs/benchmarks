@@ -6,6 +6,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from apps.db import fixtures as db_fixtures
 from apps.grpc import fixtures as grpc_fixtures
 from apps.web import fixtures as web_fixtures
 from box.helper import load_probes
@@ -123,6 +124,23 @@ TOML_CASES = [
             "log": {"level": "warn"},
         },
     },
+    {
+        "name": "rapira db dispatcher ZTS with pool env DB_HOST",
+        "path": "servers/rapira/db.toml.tpl",
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/db/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32", "DB_HOST": "10.0.0.4"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "pool": {
+                    "entrypoint": RIG + "/apps/db/dispatcher.php",
+                    "mode": "dispatcher",
+                    "workers": 32,
+                    "env": {"BENCH_DB_HOST": "10.0.0.4"},
+                },
+            },
+            "log": {"level": "warn"},
+        },
+    },
 ]
 
 BODY_CASES = [
@@ -183,6 +201,9 @@ class TemplateTests(unittest.TestCase):
         for rel, expected in web_fixtures.all_files().items():
             with self.subTest(name=f"apps/web/{rel}"):
                 self.assertEqual(expected, (REPO / "apps/web" / rel).read_bytes())
+        for rel, expected in db_fixtures.all_files().items():
+            with self.subTest(name=f"apps/db/{rel}"):
+                self.assertEqual(expected, (REPO / "apps/db" / rel).read_bytes())
 
     def test_web_php_handlers_match_expected_bodies(self):
         php_code = (
@@ -196,6 +217,30 @@ class TemplateTests(unittest.TestCase):
             '$got = web_upload_summary(3, 1, filesize($tmp), hash_file("crc32b", $tmp));'
             'unlink($tmp);'
             'if ($got !== file_get_contents("apps/web/expect/upload.json")) exit(15);'
+        )
+        proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_db_php_handlers_match_expected_bodies(self):
+        php_code = (
+            'require "apps/db/common.php";'
+            'if (db_clamp_id(0) !== 1 || db_clamp_id(1) !== 1 || db_clamp_id(10001) !== 10000) exit(20);'
+            '$ids = db_query_ids(5, 1);'
+            'if ($ids !== [198, 1195, 2192, 3189, 4186]) exit(21);'
+            'if (count(db_query_ids(0, 0)) !== 1 || count(db_query_ids(600, 1)) !== 500) exit(22);'
+            '$stmt = new class {'
+            '  private int $id = 1;'
+            '  public function execute(array $params = []): bool { $this->id = (int) $params[0]; return true; }'
+            '  public function fetch(): array { return ["id" => $this->id, "randomnumber" => (($this->id * 1103515245 + 12345) % 10000) + 1]; }'
+            '};'
+            'if (db_handle_world(["world" => $stmt], 1) !== file_get_contents("apps/db/expect/db.json")) exit(23);'
+            'if (db_handle_queries(["world" => $stmt], 5, 1) !== file_get_contents("apps/db/expect/queries.json")) exit(24);'
+            '$sql = file_get_contents("apps/db/schema.sql");'
+            'preg_match_all("/\\((\\d+), \'((?:[^\']|\'\')*)\'\\)/", $sql, $m, PREG_SET_ORDER);'
+            '$rows = [];'
+            'foreach ($m as $hit) { $rows[(int) $hit[1]] = str_replace("\'\'", "\'", $hit[2]); }'
+            'if (count($rows) !== 12) exit(25);'
+            'if (db_fortunes_html($rows) !== file_get_contents("apps/db/expect/fortunes.html")) exit(26);'
         )
         proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

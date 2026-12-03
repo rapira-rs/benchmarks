@@ -1,6 +1,6 @@
 # The per-merge suite. CI runs it after every nightly build of the rapira main branch.
 # Every target runs a pair of rate cells and a pair of cap cells in each round: one cell of the base build and one of the new build.
-# A rate is the total req/s of a target over all loaders. The cap stage runs stages.cap.processes processes, the rate stage one process per server vCPU.
+# A rate is the total req/s of a target over all loaders. By default, the cap stage runs stages.cap.processes workers and the rate stage runs one worker per server vCPU; stages.<kind>.workers overrides the count per target.
 name = "ci"
 # The baseline build: ZTS PHP 8.6 nightly build in the binaries release of this repository.
 base = "2aa0751"
@@ -14,6 +14,8 @@ targets = [
   "grpc-rapira",
   "web-rapira-dispatcher",
   "web-rapira-worker",
+  "db-rapira-dispatcher",
+  "db-rapira-worker",
 ]
 
 [connections]
@@ -35,6 +37,12 @@ hello-rapira-dispatcher-static = 150000
 grpc-rapira = 153000
 web-rapira-dispatcher = 34000
 web-rapira-worker = 34000
+db-rapira-dispatcher = 32000
+db-rapira-worker = 32000
+
+[stages.rate.workers]
+db-rapira-dispatcher = 32
+db-rapira-worker = 32
 
 [stages.cap]
 warmup_s = 5
@@ -49,3 +57,9 @@ hello-rapira-dispatcher-static = 510000
 grpc-rapira = 340000
 web-rapira-dispatcher = 190000
 web-rapira-worker = 140000
+db-rapira-dispatcher = 80000
+db-rapira-worker = 80000
+
+[stages.cap.workers]
+db-rapira-dispatcher = 8
+db-rapira-worker = 8

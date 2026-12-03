@@ -50,6 +50,18 @@ variable "loader_count" {
   }
 }
 
+variable "enable_db" {
+  description = "Provision a dedicated PostgreSQL VM for database benchmark targets."
+  type        = bool
+  default     = false
+}
+
+variable "db_machine_type" {
+  description = "The database VM when enable_db is true. With threads_per_core = 1, a c3d-highcpu-8 exposes 4 physical cores."
+  type        = string
+  default     = "c3d-highcpu-8"
+}
+
 variable "image" {
   description = "Pin a GCE image self-link or project/image name for a baseline set. Null selects the newest Fedora 44 cloud image from fedora-cloud."
   type        = string

@@ -56,7 +56,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `BASE`: required 7-character commit SHA of a tarball in the `binaries` release of this repository. Set `BASE` equal to `NIGHTLY` for an A/A noise run.
 - `BASE_DIR`: optional local directory holding a captured base tarball, `SHA256SUMS.txt`, and `base.json`. CI captures both `NIGHTLY_DIR` and `BASE_DIR` with `GH_TOKEN` so the GCE server makes no unauthenticated GitHub API calls.
 - `ROUNDS`: overrides the round count of the suite (must be at least 1).
-- `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`): default rig uses 32 billed vCPUs with `threads_per_core = 1` (8 physical cores on the server and 4 physical cores per loader).
+- `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`), `DB_TYPE` (`c3d-highcpu-8`): the default rig uses 32 billed vCPUs without database targets, or 40 billed vCPUs when the suite includes a `db` target (`threads_per_core = 1`: 8 physical cores on the server, 4 physical cores per loader, and 4 physical cores on the PostgreSQL VM).
 - `REGION` (`europe-west4`), `ZONE` (`europe-west4-a`), `IMAGE` (optional pinned Fedora 44 GCE image such as `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`; when unset, Terraform resolves the newest `fedora-cloud-44-x86-64` image).
 - `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `90` locally (`150` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
 - `TF_BACKEND`: `local` (default) or `gcs`.
@@ -76,6 +76,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `make test`: runs Python unit tests (`python3 -m unittest discover -s tests -t .`) and board data tests (`node --test tests/test_board_data.cjs`).
 - `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost. Pass the same `PROJECT`, `REGION`, and `RIG_NAME` used for `make up`, for example `make nuke PROJECT=other RIG_NAME=dev-bench`.
 - `python3 -m rig check --suite <name> --loaders <n>`: validates a suite file against `suites/targets.toml` and the loader count.
+- `python3 -m rig has-db --suite <name>`: prints `true` when the suite includes a `db` target and `false` otherwise. `make up` uses this flag to enable the dedicated PostgreSQL VM and include `DB_TYPE` in the regional quota check.
 - `python3 -m rig base --suite <name>`: prints the `base` SHA of a suite.
 - `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board]`: writes `data/<id>.json`, updates `data/index.json`, and updates or backfills compact `data/board.json`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
 
@@ -86,6 +87,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 | Server | All runs | `php-cli`, `php-opcache`, runtime libraries (`libpq`, `openssl-libs`, `libcurl`, `libxml2`, `sqlite-libs`, `oniguruma`, `zlib`), `/opt/bench/php.ini`, `box/helper.py`, and the `new` and `base` Rapira binaries |
 | Server | `WITH_GRPC=1` | Composer and pure PHP `google/protobuf` runtime under `/opt/bench/apps/grpc/vendor` |
 | Loader | All runs | `wrk2` at commit `44a94c1`, `h2load` from Fedora `nghttp2`, and chrony clock sync verification |
+| DB | Suite has `db` target | PostgreSQL from Fedora `postgresql-server`, seeded read-only `bench` database (`apps/db/schema.sql`, `VACUUM FREEZE ANALYZE`), `/opt/bench/db.json`, and chrony clock sync verification |
 
 `rig/ssh.py` stages only the runtime directories (`box/`, `loader/`, `servers/`, `apps/`) onto all VMs in parallel. `box/lib.sh` sets `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` without writing to `/etc/php.d/`.
 
@@ -97,7 +99,7 @@ The driver rejects a suite before creating instances or a run directory if:
 
 - `rounds < 1`, or `stages` is not exactly `rate` and `cap`.
 - `duration_s < 15` or `warmup_s < 0`.
-- `stages.rate` sets `processes`, or `stages.cap.processes` is missing or under 1.
+- `stages.rate` sets `processes`, `stages.cap.processes` is missing or under 1, or any per-target override in `stages.<kind>.workers` names a non-suite target or is under 1.
 - A target is unknown, duplicated, missing a connection count, or missing a stage rate (or a rate names a non-suite target).
 - Any rate or connection count is not a multiple of `LOADER_COUNT`.
 - Any gRPC rate is not a positive multiple of `connections.grpc`.
@@ -137,7 +139,7 @@ gcloud compute images list --project=fedora-cloud --filter="family=fedora-cloud-
 
 Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket> -backend-config=prefix=<rig>'` for shared state (keep both set for `make down`). CI uses `prefix = "rig"` from `terraform/gcs.tfbackend`; local rigs must not reuse `prefix=rig`.
 
-In `europe-west4`, the default rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8`) costs about 1.20 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~52 minutes including PGO) costs about 1.04 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
+In `europe-west4`, the 4-VM `ci` rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8` + `1x c3d-highcpu-8` DB) costs about 1.50 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders + 0.30 USD/h DB, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~65 minutes including PGO) costs about 1.63 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
 
 ## CI workflows and bootstrap
 

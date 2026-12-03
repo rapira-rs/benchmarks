@@ -13,7 +13,7 @@ This document defines how the rig measures each target, calculates summary delta
 
 ## Rig rules
 
-- Run benchmarks only on the GCE rig: one server and `LOADER_COUNT` loaders in one `COLLOCATED` compact placement policy with SMT disabled (`threads_per_core = 1`).
+- Run benchmarks only on the GCE rig: one server, `LOADER_COUNT` loaders, and one optional PostgreSQL host (when the suite includes a `db` target) in one `COLLOCATED` compact placement policy with SMT disabled (`threads_per_core = 1`).
 - Run one target at a time on the server and send all load traffic to the server internal IPv4 address.
 - Measure both builds in one run on the same instances. Provisioning installs the new build under `/opt/bench/rapira/<sha7>` and the base build under `/opt/bench/rapira/base-<sha7>`, so A/A runs still use two separate binary paths.
 - Compare builds only within one run. Different VM instances can shift absolute throughput by roughly 10% for the same binary (see [NOTES.md](NOTES.md)).
@@ -30,8 +30,8 @@ Build order alternates by round: `base` then `new` in odd rounds, and `new` then
 
 ## Stage kinds
 
-- Rate stage (`rate`): runs one worker process per server vCPU (`nproc`) at a constant rate near 50% server CPU. It measures `p99`, `rss`, and `pss`.
-- Capacity stage (`cap`): runs `stages.cap.processes` worker processes at a request rate above saturation. It measures `capacity` (`successful_rps`). A capacity cell is not expected to hold its target rate.
+- Rate stage (`rate`): runs one worker per server vCPU (`nproc`), or the per-target override in `stages.rate.workers` for I/O-bound workloads, at a constant rate near 50% server CPU. It measures `p99`, `rss`, and `pss`.
+- Capacity stage (`cap`): runs `stages.cap.processes` workers, or the per-target override in `stages.cap.workers`, at a request rate above saturation. It measures `capacity` (`successful_rps`). A capacity cell is not expected to hold its target rate.
 
 Capacity stages stay below Rapira's 30-second intake shed threshold because open connections cap in-flight requests (1000 for HTTP/1.1, 100 connections x 100 streams for gRPC).
 
@@ -151,7 +151,7 @@ Each point is the percent change of the `new` build against the active baseline 
 - Cross-rig point: historical runs that used a one-off previous `base` build compare `100 x (new / start_new - 1)` against the first run with a positive value. Cross-rig points are always gray.
 - Baseline epochs: all historical runs up through the last `0cafb5b` run use `0cafb5b` as the baseline. After a baseline rotation in `suites/ci.toml`, 2 or more consecutive runs sharing the new `base` start a new paired epoch. The board marks the boundary with a dashed vertical line (`base <sha7>`), breaks the connecting line across the boundary so there is no artificial jump, updates the baseline header, and never chains deltas across epochs or hides history.
 
-A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity, `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, `2.0%` for RSS (`11.0%` for `web-rapira-dispatcher` RSS, `3.5%` for `web-rapira-worker` RSS).
+A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity (`4.0%` for `db-rapira-dispatcher`), `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, `2.0%` for RSS (`11.0%` for `web-rapira-dispatcher` RSS, `3.5%` for `web-rapira-worker` RSS).
 
 The active baseline `2aa0751` in `suites/ci.toml` and current nightly builds both use PHP 8.6 (ZTS worker threads). Every `rapira-bench-run/4` file records both `php` and `php_base` in `servers`.
 
@@ -161,3 +161,4 @@ The active baseline `2aa0751` in `suites/ci.toml` and current nightly builds bot
 - `hello-rapira-dispatcher-static` sets `apps/hello` as static root; requests miss the root and fall through to PHP to measure middleware overhead against `hello-rapira-dispatcher`.
 - `grpc-rapira` uses the pure PHP protobuf runtime installed from `apps/grpc/composer.lock`.
 - `web-rapira-dispatcher` and `web-rapira-worker` run `apps/web/` behind `[http.compress]` and `[http.static]` middleware with a deterministic 20-slot `wrk2` Lua route cycle (`apps/web/load.lua`): JSON `GET`, JSON `POST`, 32 KiB multipart upload, `/fortunes` HTML with `gzip`, 59 KiB JSON feed with `zstd`, and static CSS hits (plain and `gzip`). Pre-stage and post-stage probes check every route in `apps/web/probes.toml`, including `Content-Encoding` headers and decompressed bodies.
+- `db-rapira-dispatcher` and `db-rapira-worker` run `apps/db/` against the dedicated PostgreSQL host over per-worker `pdo_pgsql` connections with a deterministic 20-slot `wrk2` Lua route cycle (`apps/db/load.lua`): 40% single-row lookup (`/db?id=<n>`), 30% five-query batch (`/queries?queries=5&seed=<k>`), and 30% full-table sort and HTML render (`/fortunes`). `box/provision-db.sh` seeds 10,000 `world` rows and 12 `fortune` rows with read-only permissions and runs `VACUUM FREEZE ANALYZE`. Rate stages use 32 workers (`stages.rate.workers`) at 32,000 req/s so both hosts stay below saturation near 45% CPU. Capacity stages use 8 workers (`stages.cap.workers`) at 80,000 req/s so Rapira saturates its worker pool while PostgreSQL stays near 58% CPU.

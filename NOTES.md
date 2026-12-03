@@ -2,6 +2,19 @@
 
 Dated records and the decisions the code cannot show. Methodology lives in METHOD.md, operations in docs/operations.md. Numbers from different rigs or instance sizes never mix into one table.
 
+## Read-only PostgreSQL database workloads, 2026-12-03
+
+- Added a conditional fourth GCE VM (`c3d-highcpu-8`, `role = "db"`, same `COLLOCATED` placement policy and `threads_per_core = 1`), `box/provision-db.sh` (PostgreSQL 18.6 on Fedora 44, seeded read-only `world` 10,000 rows + `fortune` 12 rows + `VACUUM FREEZE ANALYZE`), `pdo_pgsql` in `ensure_php_zts()`, per-target worker overrides (`stages.<kind>.workers`), and `db-rapira-dispatcher` and `db-rapira-worker` (`apps/db/`, `servers/rapira/db.toml.tpl`).
+- Calibration passes on `dev-db-cal` (`1x c3d-highcpu-16` + `2x c3d-highcpu-8` + `1x c3d-highcpu-8` DB, `europe-west4-a`, `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`, `NIGHTLY=2aa0751 BASE=2aa0751`) showed that 32 workers at `cap = 50000` held (`49244 req/s`, `server_busy = 57-60%`, `db_busy = 79-81%`) and 16 cap workers pushed `db_busy` to `80-87%` (`53.4k-57.8k req/s`, `-5.6%` A/A noise on worker). Setting `stages.rate.workers = 32` at `rate = 32000` (`server_busy = 42-49%`, `db_busy = 43-45%`, `loader_busy = 9-10%`) and `stages.cap.workers = 8` at `cap = 80000` (`server_busy = 40-43%`, `db_busy = 57-59%`, `loader_busy = 10-11%`) kept PostgreSQL well below saturation so Rapira's worker pool saturates cleanly.
+- Full 3-round A/A run `20261203T000653Z-ci-2aa0751` (108/108 ok cells, 0 voids, 53.4 min suite + 5.9 min `make pgo` across all 9 targets):
+
+| target | rate (req/s) | rate workers | cap (req/s) | cap workers | capacity (base -> new, range) | p99 (base -> new, range) | RSS (base -> new, range) |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| `db-rapira-dispatcher` | 32000 | 32 | 80000 | 8 | 39402 -> 39404 (-0.5%..+3.6%) | 2.54 -> 2.52 ms (-1.0%..+0.2%) | 64.0 -> 64.0 MiB (-0.0%..+0.1%) |
+| `db-rapira-worker` | 32000 | 32 | 80000 | 8 | 38613 -> 39248 (+0.2%..+1.7%) | 2.55 -> 2.56 ms (-1.3%..+1.2%) | 63.9 -> 64.2 MiB (-0.4%..+0.7%) |
+
+- Added `"db-rapira-dispatcher": { capacity: 4.0 }` to `TARGET_NOISE_FLOOR_PCT` in `board/app.js` (largest `|paired delta|` was `3.58%`, rounded up to `0.5%`). All other measures for both DB targets stayed well within the global noise floors (`2.5%` capacity, `3.0%` p99, `2.0%` RSS).
+
 ## Mixed HTTP web workloads and ZTS baseline rotation, 2026-12-02
 
 - Rotated `base` in `suites/ci.toml` from `0cafb5b` (NTS PHP 8.5.11) to `2aa0751` (ZTS PHP 8.6) so all paired deltas compare ZTS builds directly and targets can enable `[http.compress]`. `box/provision-server.sh` now applies the PHP 8.6.0 ZTS override to both `install_base()` and `install_nightly()` so `base` and `new` link the same `libphp.so`.

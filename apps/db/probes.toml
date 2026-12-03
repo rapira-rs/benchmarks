@@ -1,0 +1,14 @@
+# Route probes for db-rapira-dispatcher and db-rapira-worker.
+# box/probe.sh manifest verifies every route before and after each stage.
+
+[[probe]]
+url = "/db?id=1"
+expect = "apps/db/expect/db.json"
+
+[[probe]]
+url = "/queries?queries=5&seed=1"
+expect = "apps/db/expect/queries.json"
+
+[[probe]]
+url = "/fortunes"
+expect = "apps/db/expect/fortunes.html"
