@@ -16,6 +16,7 @@ from tests.test_provision_server import ASSET, SHA, SUMS, VERSION, release
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/bench.yml"
+PAGES_WORKFLOW = ROOT / ".github/workflows/pages.yml"
 
 BASE_SHA = "def5678901234567890123456789012345678901"
 BASE_VERSION = VERSION.replace("abc1234", "def5678")
@@ -200,12 +201,12 @@ if os.environ["RETRY"] == "other":
 '''
 
 
-def job(name):
-    return re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \w+:|\Z)", WORKFLOW.read_text()).group(1)
+def job(name, workflow=WORKFLOW):
+    return re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  \w+:|\Z)", workflow.read_text()).group(1)
 
 
-def step(name):
-    return re.search(rf"(?ms)^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  \w+:|\Z)", WORKFLOW.read_text()).group(1)
+def step(name, workflow=WORKFLOW):
+    return re.search(rf"(?ms)^      - name: {re.escape(name)}\n(.*?)(?=^      - |^  \w+:|\Z)", workflow.read_text()).group(1)
 
 
 def field(source, name, indent):
@@ -213,8 +214,8 @@ def field(source, name, indent):
     return match.group(1) if match else ""
 
 
-def script(name):
-    block = step(name).split("        run: |\n", 1)[1]
+def script(name, workflow=WORKFLOW):
+    block = step(name, workflow).split("        run: |\n", 1)[1]
     return textwrap.dedent(re.match(r"(?:          [^\n]*\n|\n)*", block).group(0))
 
 
@@ -427,6 +428,49 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(field(step("Wait for the Pages artifact"), "ARTIFACT_NAME", 10), "github-pages-${{ github.run_attempt }}")
         self.assertEqual(field(step("Deploy the Pages site"), "artifact_name", 10), "github-pages-${{ github.run_attempt }}")
         wait_script = script("Wait for the Pages artifact")
+        for case in ARTIFACT_WAIT_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", GH_ARTIFACTS)
+                executable(root / "bin/sleep", "import sys; sys.exit(0)\n")
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    GITHUB_REPOSITORY="example/benchmarks",
+                    GITHUB_RUN_ID="999",
+                    ARTIFACT_NAME="github-pages-1",
+                    RESPONSES=json.dumps(case["responses"]),
+                )
+                proc = subprocess.run(["bash", "-e", "-c", wait_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                self.assertEqual(int((root / "calls.txt").read_text()), case["calls"])
+                if case["rc"] != 0:
+                    self.assertIn("github-pages-1", proc.stdout + proc.stderr)
+                if case["stderr"] is not None:
+                    self.assertIn(case["stderr"], proc.stderr)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_pages_workflow_deploys_gh_pages_safely(self):
+        text = PAGES_WORKFLOW.read_text()
+        self.assertIn("workflow_dispatch:", text)
+        deploy_job = job("deploy", PAGES_WORKFLOW)
+        self.assertEqual(field(deploy_job, "actions", 6), "read")
+        self.assertEqual(field(deploy_job, "contents", 6), "read")
+        self.assertEqual(field(deploy_job, "pages", 6), "write")
+        self.assertEqual(field(deploy_job, "id-token", 6), "write")
+        self.assertEqual(field(deploy_job, "ref", 10), "gh-pages")
+        self.assertEqual(field(deploy_job, "path", 10), "pages")
+        self.assertEqual(field(deploy_job, "persist-credentials", 10), "false")
+        upload_pos = deploy_job.index("- name: Upload the Pages site")
+        wait_pos = deploy_job.index("- name: Wait for the Pages artifact")
+        deploy_pos = deploy_job.index("- name: Deploy the Pages site")
+        self.assertLess(upload_pos, wait_pos)
+        self.assertLess(wait_pos, deploy_pos)
+        self.assertEqual(field(step("Upload the Pages site", PAGES_WORKFLOW), "name", 10), "github-pages-${{ github.run_attempt }}")
+        self.assertEqual(field(step("Wait for the Pages artifact", PAGES_WORKFLOW), "ARTIFACT_NAME", 10), "github-pages-${{ github.run_attempt }}")
+        self.assertEqual(field(step("Deploy the Pages site", PAGES_WORKFLOW), "artifact_name", 10), "github-pages-${{ github.run_attempt }}")
+        wait_script = script("Wait for the Pages artifact", PAGES_WORKFLOW)
         for case in ARTIFACT_WAIT_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)

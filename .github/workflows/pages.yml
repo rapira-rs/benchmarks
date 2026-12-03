@@ -1,0 +1,71 @@
+name: Pages
+
+on:
+  workflow_dispatch:
+
+# One Pages deployment runs at a time. A new dispatch waits for the active deployment to finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: pages
+          persist-credentials: false
+
+      # The run keeps the artifacts of earlier attempts, and deploy-pages refuses two artifacts with one name.
+      - name: Upload the Pages site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: pages
+
+      # deploy-pages lists run artifacts once without retries, so wait until the upload is indexed.
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          err=""
+          for _ in $(seq 1 30); do
+            if names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>artifact.err); then
+              err=""
+              if grep -qxF -- "$ARTIFACT_NAME" <<<"$names"; then
+                exit 0
+              fi
+            else
+              err=$(cat artifact.err)
+            fi
+            sleep 1
+          done
+          [ -z "$err" ] || echo "$err" >&2
+          echo "::error::artifact $ARTIFACT_NAME did not appear in the run artifacts list"
+          exit 1
+
+      - name: Deploy the Pages site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
