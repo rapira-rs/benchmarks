@@ -241,6 +241,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: write
       pages: write
       id-token: write
@@ -301,6 +302,29 @@ jobs:
         with:
           name: github-pages-${{ github.run_attempt }}
           path: pages
+
+      # deploy-pages lists run artifacts once without retries, so wait until the upload is indexed.
+      - name: Wait for the Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          err=""
+          for _ in $(seq 1 30); do
+            if names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>artifact.err); then
+              err=""
+              if grep -qxF -- "$ARTIFACT_NAME" <<<"$names"; then
+                exit 0
+              fi
+            else
+              err=$(cat artifact.err)
+            fi
+            sleep 1
+          done
+          [ -z "$err" ] || echo "$err" >&2
+          echo "::error::artifact $ARTIFACT_NAME did not appear in the run artifacts list"
+          exit 1
 
       - name: Deploy the Pages site
         id: deployment

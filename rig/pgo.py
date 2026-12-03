@@ -24,6 +24,7 @@ from rig.merge import merge, parse_result
 from rig.registry import Suite
 from rig.rig import Rig
 from rig.ssh import SshError
+from rig.summary import CAP_STATUS_ERROR_RATIO, TRANSPORT_ERROR_KEYS
 
 PGO_DIR = f"{BENCH_DIR}/pgo"
 # The ssh timeout of the instrumented build, the package and toolchain installs included.
@@ -68,9 +69,16 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
                     raise out
                 records[loader.name] = parse_result(out, loader.name)
             merged = merge(records, counted_s(target, stage))
-            failed_errors = {key: count for key, count in merged.errors.items() if count > 0}
-            if failed_errors:
-                raise RuntimeError(f"pgo {target.name}: load errors {failed_errors}")
+            transport_errors = {key: merged.errors[key] for key in TRANSPORT_ERROR_KEYS if merged.errors[key] > 0}
+            if transport_errors:
+                raise RuntimeError(f"pgo {target.name}: load errors {transport_errors}")
+            status_err = merged.errors["status"]
+            total_requests = sum(record.requests for record in records.values())
+            # Allow the cap status-error ratio so cancelled h2load streams at window end do not abort PGO.
+            if status_err > 0:
+                if total_requests == 0 or status_err / total_requests > CAP_STATUS_ERROR_RATIO:
+                    raise RuntimeError(f"pgo {target.name}: status error rate {status_err}/{total_requests}")
+                print(f"==> pgo {target.name}: {status_err}/{total_requests} status errors")
             if merged.successful_rps <= 0:
                 raise RuntimeError(f"pgo {target.name}: no successful requests recorded")
         finally:

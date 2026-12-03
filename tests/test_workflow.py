@@ -51,6 +51,57 @@ UP_CASES = [
     {"name": "non-capacity failure stops without retrying zone b", "retry": "other", "rc": 1, "zones": ["ZONE=europe-west4-a"]},
 ]
 
+ARTIFACT_WAIT_CASES = [
+    {
+        "name": "artifact visible on first poll succeeds immediately",
+        "responses": [
+            {"rc": 0, "artifacts": [{"name": "binary", "expired": False}, {"name": "github-pages-1", "expired": False}]},
+        ],
+        "rc": 0,
+        "calls": 1,
+        "stderr": None,
+    },
+    {
+        "name": "artifact appearing after lag and expired match succeeds",
+        "responses": [
+            {"rc": 0, "artifacts": [{"name": "binary", "expired": False}, {"name": "run", "expired": False}, {"name": "raw", "expired": False}]},
+            {"rc": 0, "artifacts": [{"name": "github-pages-1", "expired": True}]},
+            {"rc": 0, "artifacts": [{"name": "github-pages-1", "expired": False}]},
+        ],
+        "rc": 0,
+        "calls": 3,
+        "stderr": None,
+    },
+    {
+        "name": "transient API failure recovers once artifact appears",
+        "responses": [
+            {"rc": 1, "stderr": "gh: Bad Gateway (HTTP 502)\n"},
+            {"rc": 0, "artifacts": [{"name": "github-pages-1", "expired": False}]},
+        ],
+        "rc": 0,
+        "calls": 2,
+        "stderr": None,
+    },
+    {
+        "name": "missing artifact after all polls fails with error",
+        "responses": [
+            {"rc": 0, "artifacts": [{"name": "binary", "expired": False}, {"name": "run", "expired": False}, {"name": "raw", "expired": False}]},
+        ],
+        "rc": 1,
+        "calls": 30,
+        "stderr": None,
+    },
+    {
+        "name": "repeated API errors fail and print the last error",
+        "responses": [
+            {"rc": 1, "stderr": "gh: Forbidden (HTTP 403)\n"},
+        ],
+        "rc": 1,
+        "calls": 30,
+        "stderr": "HTTP 403",
+    },
+]
+
 GH = '''
 import json, os, shutil, sys
 from pathlib import Path
@@ -108,6 +159,28 @@ elif args[:2] == ["release", "delete-asset"]:
     path.write_text(json.dumps(names + [args[3]]))
 else:
     sys.exit("unexpected gh: " + repr(args))
+'''
+
+GH_ARTIFACTS = '''
+import json, os, subprocess, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if args[0] != "api" or "/actions/runs/999/artifacts" not in args[1]:
+    sys.exit("unexpected gh: " + repr(args))
+count_path = Path("calls.txt")
+count = int(count_path.read_text()) if count_path.exists() else 0
+count += 1
+count_path.write_text(str(count))
+responses = json.loads(os.environ["RESPONSES"])
+item = responses[min(count - 1, len(responses) - 1)]
+if item["rc"] != 0:
+    sys.stderr.write(item.get("stderr", ""))
+    sys.exit(item["rc"])
+jq_expr = args[args.index("--jq") + 1]
+payload = json.dumps({"artifacts": item["artifacts"]})
+proc = subprocess.run(["jq", "-r", jq_expr], input=payload, text=True, capture_output=True, check=True)
+sys.stdout.write(proc.stdout)
 '''
 
 MAKE = '''
@@ -340,3 +413,38 @@ class WorkflowTest(unittest.TestCase):
                 "rapira-v0.9.0-nightly.0123abc-php8.5-linux-x86_64.tar.gz",
                 "rapira-v0.9.0-nightly.0123abc-SHA256SUMS.txt",
             ])
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_wait_for_pages_artifact_handles_eventual_consistency(self):
+        publish_job = job("publish")
+        self.assertEqual(field(publish_job, "actions", 6), "read")
+        upload_pos = publish_job.index("- name: Upload the Pages site")
+        wait_pos = publish_job.index("- name: Wait for the Pages artifact")
+        deploy_pos = publish_job.index("- name: Deploy the Pages site")
+        self.assertLess(upload_pos, wait_pos)
+        self.assertLess(wait_pos, deploy_pos)
+        self.assertEqual(field(step("Upload the Pages site"), "name", 10), "github-pages-${{ github.run_attempt }}")
+        self.assertEqual(field(step("Wait for the Pages artifact"), "ARTIFACT_NAME", 10), "github-pages-${{ github.run_attempt }}")
+        self.assertEqual(field(step("Deploy the Pages site"), "artifact_name", 10), "github-pages-${{ github.run_attempt }}")
+        wait_script = script("Wait for the Pages artifact")
+        for case in ARTIFACT_WAIT_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", GH_ARTIFACTS)
+                executable(root / "bin/sleep", "import sys; sys.exit(0)\n")
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    GITHUB_REPOSITORY="example/benchmarks",
+                    GITHUB_RUN_ID="999",
+                    ARTIFACT_NAME="github-pages-1",
+                    RESPONSES=json.dumps(case["responses"]),
+                )
+                proc = subprocess.run(["bash", "-e", "-c", wait_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                self.assertEqual(int((root / "calls.txt").read_text()), case["calls"])
+                if case["rc"] != 0:
+                    self.assertIn("github-pages-1", proc.stdout + proc.stderr)
+                if case["stderr"] is not None:
+                    self.assertIn(case["stderr"], proc.stderr)

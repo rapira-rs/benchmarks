@@ -68,9 +68,39 @@ PGO_CASES = [
         "copies": [],
     },
     {
-        "name": "load status errors fail the PGO pass and copy no profile",
-        "overrides": {("loader-1", LOAD): load_reply(status=3)},
-        "error": "errors",
+        "name": "status errors within ratio limit still complete PGO",
+        "overrides": {
+            ("loader-1", LOAD): load_reply(requests=500, status=1),
+            ("loader-2", LOAD): load_reply(requests=500),
+        },
+        "error": None,
+        "calls": [("clock", []), ("build", [])] + TRAINED + [("merge", ["grpc,http1", "hello-rapira-worker", "grpc-rapira"])],
+        "copies": ["/opt/bench/pgo/merged.profdata", "/opt/bench/pgo/pgo.json"],
+    },
+    {
+        "name": "status errors above ratio limit fail PGO and copy no profile",
+        "overrides": {
+            ("loader-1", LOAD): load_reply(requests=500, status=2),
+            ("loader-2", LOAD): load_reply(requests=500),
+        },
+        "error": "status error rate 2/1000",
+        "calls": [("clock", []), ("build", [])] + TRAINED[:6],
+        "copies": [],
+    },
+    {
+        "name": "status errors with zero total requests fail PGO",
+        "overrides": {
+            ("loader-1", LOAD): load_reply(requests=0, status=1),
+            ("loader-2", LOAD): load_reply(requests=0),
+        },
+        "error": "status error rate 1/0",
+        "calls": [("clock", []), ("build", [])] + TRAINED[:6],
+        "copies": [],
+    },
+    {
+        "name": "transport load errors fail PGO and copy no profile",
+        "overrides": {("loader-1", LOAD): load_reply(timeout=1)},
+        "error": "load errors",
         "calls": [("clock", []), ("build", [])] + TRAINED[:6],
         "copies": [],
     },
