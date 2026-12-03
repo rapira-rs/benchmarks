@@ -39,7 +39,7 @@ Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI us
 Run `make pgo` after `make bench` on a `NIGHTLY` or `REF` rig to collect a [PGO](https://doc.rust-lang.org/rustc/profile-guided-optimization.html) profile of the `new` build into `pgo/`:
 
 - `box/pgo.sh build` builds the instrumented `rapira` binary at `meta.new.sha` with continuous profile mapping (`%c`).
-- For each target in the suite, `rig/pgo.py` starts the instrumented binary, probes it from every loader, runs the `rate` stage with server clock offset alignment, and validates that every loader returned a `RESULT` line with zero errors and positive `successful_rps`.
+- For each target in the suite, `rig/pgo.py` starts the instrumented binary, probes it from every loader, runs the `rate` stage with server clock offset alignment, and validates that every loader returned a `RESULT` line with zero transport errors, at most 0.1% status errors, and positive `successful_rps`.
 - `box/pgo.sh merge` merges `.profraw` files into `merged.profdata`, verifies non-zero block counts in `check_request` (when HTTP targets ran) and `status_in_trailers` (when gRPC targets ran), and writes `pgo.json` including `sha`, `rustc`, `llvm_profdata`, `php`, `php_zts`, flags, and target names.
 - `rig/pgo.py` copies `merged.profdata` and `pgo.json` to `pgo/`.
 
