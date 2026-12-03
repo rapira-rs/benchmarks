@@ -149,7 +149,7 @@ Each point is the percent change of the `new` build against the active baseline 
 
 - Paired point: the run measured the active epoch baseline as its `base` build on the same instances. The point value is `delta_pct`.
 - Cross-rig point: historical runs that used a one-off previous `base` build compare `100 x (new / start_new - 1)` against the first run with a positive value. Cross-rig points are always gray.
-- Baseline epochs: all historical runs up through the last `0cafb5b` run use `0cafb5b` as the baseline. After a baseline rotation in `suites/ci.toml`, 2 or more consecutive runs sharing the new `base` start a new paired epoch. The board marks the boundary with a dashed vertical line (`base <sha7>`), breaks the connecting line across the boundary so there is no artificial jump, updates the baseline header, and never chains deltas across epochs or hides history.
+- Baseline epochs: when the board starts with fixed-baseline runs (or has one run), their shared `base` build is the origin baseline; otherwise the first run's `new` build is the origin baseline. After a baseline rotation in `suites/ci.toml`, 2 or more consecutive runs sharing the new `base` start a new paired epoch. The board marks the boundary with a dashed vertical line (`base <sha7>`), breaks the connecting line across the boundary, updates the baseline header, and never chains deltas across epochs.
 
 A paired point is green (better) or red (worse) only when it has `pairs == rounds`, all paired deltas lie on one side of zero, and `|delta_pct|` reaches the A/A noise floor: `2.5%` for capacity (`4.0%` for `db-rapira-dispatcher`), `3.0%` for HTTP/1.1 p99, `19.5%` for gRPC p99, `2.0%` for RSS (`11.0%` for `web-rapira-dispatcher` RSS, `3.5%` for `web-rapira-worker` RSS).
 

@@ -451,6 +451,41 @@ const EPOCH_CASES = [
     paired: [false, true, false, false, true],
     values: [0, 10, 15, 20, 25],
   },
+  {
+    name: "single run uses its base build as a paired origin baseline",
+    runs: [makeRun("R1", "B1", 100, 105)],
+    origin: "B1",
+    baseline: "B1",
+    epochs: [],
+    paired: [true],
+    values: [5],
+  },
+  {
+    name: "initial fixed-baseline runs stay paired against their shared base build",
+    runs: [
+      makeRun("R1", "B1", 100, 105),
+      makeRun("R2", "B1", 100, 96),
+    ],
+    origin: "B1",
+    baseline: "B1",
+    epochs: [],
+    paired: [true, true],
+    values: [5, -4],
+  },
+  {
+    name: "baseline rotation after an initial fixed-baseline series starts a second epoch",
+    runs: [
+      makeRun("R1", "B1", 100, 105),
+      makeRun("R2", "B1", 100, 110),
+      makeRun("R3", "B2", 200, 210),
+      makeRun("R4", "B2", 200, 190),
+    ],
+    origin: "B1",
+    baseline: "B2",
+    epochs: [{ index: 2, baseline: "B2" }],
+    paired: [true, true, true, true],
+    values: [5, 10, 5, -5],
+  },
 ];
 
 const PERCENT_CASES = [
