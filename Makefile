@@ -44,7 +44,7 @@ up: preflight
 	@python3 -m rig check --suite $(SUITE) --loaders $(LOADER_COUNT)
 	@test -n "$(NIGHTLY)$(REF)" || { echo "ERROR: set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>"; exit 1; }
 	@test -n "$(BASE)" || { echo "ERROR: set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>"; exit 1; }
-	@enable_db=$$(python3 -m rig has-db --suite $(SUITE)); \
+	@enable_db=$$(python3 -m rig has-db --suite $(SUITE)) || exit 1; \
 	sv=$$($(GCLOUD) compute machine-types describe $(SERVER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
 	test -n "$$sv" || { echo "ERROR: unknown machine type $(SERVER_TYPE) in $(ZONE)"; exit 1; }; \
 	lv=$$($(GCLOUD) compute machine-types describe $(LOADER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
@@ -55,7 +55,7 @@ up: preflight
 	  test -n "$$dv" || { echo "ERROR: unknown machine type $(DB_TYPE) in $(ZONE)"; exit 1; }; \
 	fi; \
 	$(GCLOUD) compute regions describe $(REGION) --format='json(quotas)' 2>/dev/null | \
-	  python3 -c 'import json, sys; q = {x["metric"]: int(x["limit"] - x["usage"]) for x in json.load(sys.stdin).get("quotas", [])}; st, sv, lt, lv, lc, dt, dv = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6], int(sys.argv[7]); pool = lambda m: (f if (f := m.split("-", 1)[0].upper() + "_CPUS") in q else "CPUS"); need = {}; [need.update({pool(m): need.get(pool(m), 0) + v}) for m, v in ((st, sv), (lt, lv * lc), (dt, dv)) if v]; [sys.exit(f"ERROR: could not read {m} quota in {sys.argv[8]}") for m in need if m not in q]; [sys.exit(f"ERROR: the rig needs {r} vCPUs in {m}, {q[m]} available in {sys.argv[8]}") for m, r in need.items() if r > q[m]]' "$(SERVER_TYPE)" "$$sv" "$(LOADER_TYPE)" "$$lv" "$(LOADER_COUNT)" "$(DB_TYPE)" "$$dv" "$(REGION)"; \
+	  python3 -c 'import json, sys; q = {x["metric"]: int(x["limit"] - x["usage"]) for x in json.load(sys.stdin).get("quotas", [])}; st, sv, lt, lv, lc, dt, dv = sys.argv[1], int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6], int(sys.argv[7]); pool = lambda m: (f if (f := m.split("-", 1)[0].upper() + "_CPUS") in q else "CPUS"); need = {}; [need.update({pool(m): need.get(pool(m), 0) + v}) for m, v in ((st, sv), (lt, lv * lc), (dt, dv)) if v]; [sys.exit(f"ERROR: could not read {m} quota in {sys.argv[8]}") for m in need if m not in q]; [sys.exit(f"ERROR: the rig needs {r} vCPUs in {m}, {q[m]} available in {sys.argv[8]}") for m, r in need.items() if r > q[m]]' "$(SERVER_TYPE)" "$$sv" "$(LOADER_TYPE)" "$$lv" "$(LOADER_COUNT)" "$(DB_TYPE)" "$$dv" "$(REGION)" || exit 1; \
 	ip=$$(curl -fs https://api.ipify.org) || \
 	  { echo "ERROR: could not determine the operator IP"; exit 1; }; \
 	{ echo "project_id = \"$(PROJECT)\""; \
