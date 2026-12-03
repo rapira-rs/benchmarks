@@ -46,7 +46,7 @@ jobs:
           done < <(find apps -name '*.php' -print0)
 
       - name: Check JavaScript syntax
-        run: node --check board/app.js
+        run: node --check board/app.js && node --check board/theme.js
 
       - name: Run Python and board unit tests
         run: make test

@@ -143,7 +143,7 @@ Each counted pair requires a positive `base` value; `p99`, `rss`, and `pss` also
 
 ## Reading the board
 
-The board loads `data/board.json` in one HTTP request (falling back to `data/index.json` only on HTTP 404) and displays `rapira-bench-run/3` and `rapira-bench-run/4` non-smoke runs. It plots `capacity`, `p99`, and `rss` for continuity across all historical runs.
+The board loads `data/board.json` in one HTTP request (falling back to `data/index.json` only on HTTP 404) and displays `rapira-bench-run/3` and `rapira-bench-run/4` non-smoke runs. It ranks the latest run across workload categories (`capacity`, `p99`, and `rss`) and plots historical delta charts for continuity across all runs.
 
 Each point is the percent change of the `new` build against the active baseline build:
 

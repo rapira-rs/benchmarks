@@ -13,7 +13,7 @@ Nine targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispa
 
 ## Results and documentation
 
-- Board: https://rapira.rs/benchmarks/ (loads compact `data/board.json` in one request and plots capacity, p99, and RSS change against the active baseline build).
+- Board: https://rapira.rs/benchmarks/ (loads compact `data/board.json` in one request, ranks latest-run capacity, p99, and RSS by workload category, and plots historical deltas against the active baseline build).
 - Run archives: full `run.json` files and raw evidence stay in CI workflow artifacts and on the `gh-pages` branch under `data/`.
 - Operations, knobs, PGO collection, and baseline rotation: [docs/operations.md](docs/operations.md).
 - Dated measurements and design decisions: [NOTES.md](NOTES.md).
