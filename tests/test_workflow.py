@@ -281,6 +281,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("ZONE_RESOURCE_POOL_EXHAUSTED", makefile)
         self.assertNotIn("does not have enough resources available", makefile)
 
+    def test_publish_copies_all_board_assets(self):
+        publish_script = script("Publish the run to gh-pages")
+        self.assertIn("cp -r board/. pages/", publish_script)
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertIn("cp -r board/. $(PAGES)/", makefile)
+
     def test_resolve_fails_when_multiple_base_assets_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

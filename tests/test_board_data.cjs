@@ -461,6 +461,65 @@ const PERCENT_CASES = [
   { name: "negative value keeps minus sign", value: -0.06, expected: "-0.1%" },
 ];
 
+const CATEGORY_CASES = [
+  { name: "web dispatcher belongs to web", target: "web-rapira-dispatcher", expected: "web" },
+  { name: "db worker belongs to db", target: "db-rapira-worker", expected: "db" },
+  { name: "hello static belongs to hello", target: "hello-rapira-dispatcher-static", expected: "hello" },
+  { name: "grpc target belongs to grpc", target: "grpc-rapira", expected: "grpc" },
+  { name: "unknown prefix belongs to other", target: "custom-app", expected: "other" },
+];
+
+const RANK_ROWS = [
+  {
+    name: "hello-rapira-worker",
+    category: "hello",
+    capacity: { value: 400000, base: 390000, delta_pct: 2.6, tone: "better", paired: true, pairs: 3 },
+    p99: { value: 3800, base: 3700, delta_pct: 2.7, tone: "", paired: true, pairs: 3 },
+    rss: { value: 56000, base: 55000, delta_pct: 1.8, tone: "", paired: true, pairs: 3 },
+  },
+  {
+    name: "web-rapira-dispatcher",
+    category: "web",
+    capacity: { value: 100000, base: 100000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    p99: { value: 2000, base: 2000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    rss: { value: 196608, base: 196608, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+  },
+  {
+    name: "db-rapira-dispatcher",
+    category: "db",
+    capacity: { value: 40000, base: 40000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    p99: { value: 2500, base: 2500, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    rss: { value: 65536, base: 65536, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+  },
+];
+
+const RANK_CASES = [
+  {
+    name: "capacity sorts descending and scales bars to fastest target",
+    category: "all",
+    metric: "capacity",
+    order: ["hello-rapira-worker", "web-rapira-dispatcher", "db-rapira-dispatcher"],
+    barPcts: [100, 25, 10],
+    sharePcts: [100, 25, 10],
+  },
+  {
+    name: "p99 sorts ascending and scales bars to highest latency",
+    category: "all",
+    metric: "p99",
+    order: ["web-rapira-dispatcher", "db-rapira-dispatcher", "hello-rapira-worker"],
+    barPcts: [(2000 / 3800) * 100, (2500 / 3800) * 100, 100],
+    sharePcts: [null, null, null],
+  },
+  {
+    name: "rss sorts ascending and filters by category",
+    category: "db",
+    metric: "rss",
+    order: ["db-rapira-dispatcher"],
+    barPcts: [100],
+    sharePcts: [null],
+  },
+];
+
 for (const c of LABEL_CASES) {
   test("label and link: " + c.name, () => {
     assert.equal(board.runLabel(c.run), c.label);
@@ -487,3 +546,35 @@ for (const c of PERCENT_CASES) {
     assert.equal(board.percent(c.value), c.expected);
   });
 }
+
+for (const c of CATEGORY_CASES) {
+  test("targetCategory: " + c.name, () => {
+    assert.equal(board.targetCategory(c.target), c.expected);
+  });
+}
+
+for (const c of RANK_CASES) {
+  test("rankResults: " + c.name, () => {
+    const ranked = board.rankResults(RANK_ROWS, c.category, c.metric);
+    assert.deepEqual(ranked.map((r) => r.name), c.order);
+    ranked.forEach((row, i) => {
+      assert.equal(row.rank, i + 1);
+      assert.ok(Math.abs(row.barPct - c.barPcts[i]) < 1e-6, `${row.barPct} vs ${c.barPcts[i]}`);
+      if (c.sharePcts[i] === null) {
+        assert.equal(row.sharePct, null);
+      } else {
+        assert.ok(Math.abs(row.sharePct - c.sharePcts[i]) < 1e-6, `${row.sharePct} vs ${c.sharePcts[i]}`);
+      }
+    });
+  });
+}
+
+test("latestSnapshot: skips zero-pair targets and exposes latest run metadata", () => {
+  const runs = [RUN_C, RUN_A, RUN_B];
+  const snap = board.latestSnapshot(runs, board.targetSeries(runs));
+  assert.equal(snap.label, "bbbbbbb");
+  assert.equal(snap.link, COMMIT_B);
+  assert.deepEqual(snap.categories, ["hello"]);
+  assert.deepEqual(snap.rows.map((r) => r.name), ["hello-rapira-dispatcher", "hello-rapira-worker"]);
+  assert.equal(board.latestSnapshot([], board.targetSeries([])), null);
+});
