@@ -21,7 +21,7 @@
     <div class="header-inner">
       <div class="header-left">
         <a class="brand-link" href="https://rapira.rs/" aria-label="Rapira">
-          <svg class="brand-wordmark" viewBox="0 0 769 103" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Rapira">
+          <svg class="brand-wordmark" viewBox="0 0 769 103" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <path fill-rule="evenodd" clip-rule="evenodd" d="M306.408 21.8976L310.693 0.046875H389.468C396.519 0.046875 402.615 1.24855 407.755 3.65188C412.941 6.00616 416.944 9.39046 419.765 13.8047C422.501 18.0872 422.498 24.5642 422.496 30.5003L422.495 31.0469C422.495 38.6983 420.316 47.0045 416.995 52.5469C413.675 58.0892 408.864 63.104 402.995 66.0469C402.204 66.4437 401.416 66.8517 400.626 67.2607C395.559 69.8844 390.417 72.5469 383.845 72.5469H329.669L323.693 103.047H290.495L305.3 27.5508H338.481L333.752 51.5469H374.943C377.631 51.5469 380.024 50.5812 382.775 48.8886C385.42 47.2609 387.142 45.6343 388.5 43.3678C389.858 41.1013 390.749 37.7045 390.749 34.5755L390.749 34.3521C390.75 31.9245 390.751 29.2757 389.633 27.5244C388.479 25.7192 386.842 24.3352 384.721 23.3724C382.619 22.3896 380.126 21.8981 377.243 21.8981L306.408 21.8976Z" fill="currentColor"/>
             <path d="M427.495 103.047L447.693 0.046875H482.891L462.693 103.047H427.495Z" fill="currentColor"/>
             <path fill-rule="evenodd" clip-rule="evenodd" d="M100 63.8519H106.189C111.771 63.8519 117.046 61.6596 122.5 57.5508C127.616 53.6966 130.179 49.7584 133 45.0508C135.821 40.3432 137.302 32.8886 137.302 26.3896C137.305 21.3475 137.307 15.3818 134.983 11.7444C132.588 7.99492 129.187 5.12034 124.782 3.12064C120.416 1.07928 115.239 0.0585938 109.25 0.0585938L20.1977 0.0620401C20.1977 0.0620401 20.6099 0.0512023 20.1977 0.0512023L16.0615 21.1396L93.0279 21.14C93.416 21.14 93.7957 21.1505 94.1672 21.1715C96.1398 21.2828 97.8774 21.6897 99.38 22.3923C101.181 23.21 102.572 24.3856 103.551 25.9189C104.502 27.4064 104.501 29.6563 104.5 31.7183L104.5 31.908C104.5 34.5658 103.743 37.451 102.59 39.3761C101.436 41.3013 99.9735 42.6829 97.7265 44.0654C95.494 45.4391 93.5388 46.2491 91.3778 46.3184C91.2771 46.3217 91.1761 46.3233 91.0745 46.3233H53L50.086 61.0469C51.3384 61.0469 52.4043 61.0469 53.3197 61.0562C53.8345 61.0614 54.3017 61.0695 54.7277 61.0822C56.2276 61.127 57.2167 61.2284 57.9721 61.4585C58.1464 61.5116 58.3083 61.5715 58.4611 61.6392C58.6234 61.7111 58.7756 61.7917 58.9217 61.8821C59.5935 62.2976 60.1375 62.92 60.952 63.8519L61 63.9069L92.6035 103.047H131.765L100 63.8519ZM49.5229 27.5508H14.8043L0 103.047H34.6963L49.5229 27.5508Z" fill="currentColor"/>
@@ -65,48 +65,48 @@
             <div class="theme-popover-head">
               <span class="theme-popover-title">Theme</span>
               <div class="theme-popover-actions">
-                <button type="button" class="theme-system-btn" data-theme-pick="system">System</button>
+                <button type="button" class="theme-system-btn" data-theme-pick="system" aria-pressed="false">System</button>
                 <kbd class="kbd">T</kbd>
               </div>
             </div>
             <div class="theme-grid" role="listbox" aria-label="Theme">
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rapira-light" data-theme-scheme="light">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rapira-light">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#ffffff"></span><span class="theme-swatch" style="background:#f4f6fa"></span><span class="theme-swatch" style="background:#2c6e9b"></span><span class="theme-swatch" style="background:#111827"></span></span>
                 <span class="theme-name">Rapira Light</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rapira-dark" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rapira-dark">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#141820"></span><span class="theme-swatch" style="background:#1d232e"></span><span class="theme-swatch" style="background:#6fb3de"></span><span class="theme-swatch" style="background:#e6ebf2"></span></span>
                 <span class="theme-name">Rapira Dark</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="tokyo-night" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="tokyo-night">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#1a1b26"></span><span class="theme-swatch" style="background:#24283b"></span><span class="theme-swatch" style="background:#7aa2f7"></span><span class="theme-swatch" style="background:#c0caf5"></span></span>
                 <span class="theme-name">Tokyo Night</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="catppuccin-mocha" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="catppuccin-mocha">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#1e1e2e"></span><span class="theme-swatch" style="background:#28283d"></span><span class="theme-swatch" style="background:#89b4fa"></span><span class="theme-swatch" style="background:#cdd6f4"></span></span>
                 <span class="theme-name">Catppuccin Mocha</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="catppuccin-latte" data-theme-scheme="light">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="catppuccin-latte">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#eff1f5"></span><span class="theme-swatch" style="background:#e6e9ef"></span><span class="theme-swatch" style="background:#1e66f5"></span><span class="theme-swatch" style="background:#4c4f69"></span></span>
                 <span class="theme-name">Catppuccin Latte</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="gruvbox" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="gruvbox">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#282828"></span><span class="theme-swatch" style="background:#32302f"></span><span class="theme-swatch" style="background:#fe8019"></span><span class="theme-swatch" style="background:#ebdbb2"></span></span>
                 <span class="theme-name">Gruvbox</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="nord" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="nord">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#2e3440"></span><span class="theme-swatch" style="background:#3b4252"></span><span class="theme-swatch" style="background:#88c0d0"></span><span class="theme-swatch" style="background:#eceff4"></span></span>
                 <span class="theme-name">Nord</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="kanagawa" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="kanagawa">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#1f1f28"></span><span class="theme-swatch" style="background:#2a2a37"></span><span class="theme-swatch" style="background:#7e9cd8"></span><span class="theme-swatch" style="background:#dcd7ba"></span></span>
                 <span class="theme-name">Kanagawa</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rose-pine" data-theme-scheme="dark">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="rose-pine">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#191724"></span><span class="theme-swatch" style="background:#211e30"></span><span class="theme-swatch" style="background:#ebbcba"></span><span class="theme-swatch" style="background:#e0def4"></span></span>
                 <span class="theme-name">Rose Pine</span>
               </button>
-              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="flexoki-light" data-theme-scheme="light">
+              <button type="button" class="theme-option" role="option" aria-selected="false" data-theme-pick="flexoki-light">
                 <span class="theme-swatches" aria-hidden="true"><span class="theme-swatch" style="background:#fffcf0"></span><span class="theme-swatch" style="background:#f2f0e5"></span><span class="theme-swatch" style="background:#205ea6"></span><span class="theme-swatch" style="background:#100f0f"></span></span>
                 <span class="theme-name">Flexoki Light</span>
               </button>
@@ -171,7 +171,7 @@
                   <th scope="col" class="col-num">Capacity (req/s)</th>
                   <th scope="col" class="col-num">p99</th>
                   <th scope="col" class="col-num">RSS</th>
-                  <th scope="col" class="col-delta">Delta</th>
+                  <th scope="col" class="col-delta" id="tfb-delta-heading">Delta</th>
                 </tr>
               </thead>
               <tbody id="results-body"></tbody>
@@ -180,7 +180,7 @@
         </div>
       </section>
 
-      <section id="history" class="bench-section" aria-labelledby="history-heading">
+      <section id="history" class="bench-section" aria-labelledby="history-heading" hidden>
         <div class="section-head">
           <h2 id="history-heading">Historical trends</h2>
           <p class="section-note">Paired points above the A/A noise floor are green when better and red when worse. Click a point to open its pull request or commit.</p>

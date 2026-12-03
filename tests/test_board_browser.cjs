@@ -178,7 +178,7 @@ test("fetch error reveals the error banner", async () => {
   }
 });
 
-test("TFB results panel ranks targets, switches metrics, and filters categories", async () => {
+test("latest results panel ranks targets, switches metrics, filters categories, and supports arrow keys", async () => {
   const multi = JSON.parse(JSON.stringify(runs));
   multi[2].summary["web-rapira-dispatcher"] = {
     capacity: { pairs: 3, delta_pct: 3.0, min_pct: 2.6, max_pct: 3.4, base: 90000, new: 92700, flags: [] },
@@ -204,16 +204,24 @@ test("TFB results panel ranks targets, switches metrics, and filters categories"
     });
     await page.goto("https://board-audit.invalid/");
     await page.waitForFunction(() => document.querySelectorAll("#results-body tr").length === 4);
+    assert.equal(await page.locator("#tfb-delta-heading").textContent(), "vs ccccccc");
     assert.deepEqual(
       await page.locator("#results-body tr").evaluateAll((rows) => rows.map((r) => r.dataset.target)),
       ["hello-rapira-worker", "web-rapira-dispatcher", "db-rapira-dispatcher", "hello-rapira-dispatcher"],
     );
-    await page.locator('#metric-switch button[data-metric="p99"]').click();
+    await page.locator('#metric-switch button[data-metric="capacity"]').focus();
+    await page.keyboard.press("ArrowRight");
     assert.equal(await page.locator("#tfb-bar-heading").textContent(), "p99 latency (ms)");
     // Ascending p99: hello-rapira-worker (1050 us) < web-rapira-dispatcher (2030 us) < db-rapira-dispatcher (2525 us) < hello-rapira-dispatcher (4080 us).
     assert.deepEqual(
       await page.locator("#results-body tr").evaluateAll((rows) => rows.map((r) => r.dataset.target)),
       ["hello-rapira-worker", "web-rapira-dispatcher", "db-rapira-dispatcher", "hello-rapira-dispatcher"],
+    );
+    await page.locator('#category-tabs button[data-category="all"]').focus();
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(
+      await page.locator("#results-body tr").evaluateAll((rows) => rows.map((r) => r.dataset.target)),
+      ["web-rapira-dispatcher"],
     );
     await page.locator('#category-tabs button[data-category="db"]').click();
     assert.deepEqual(
@@ -227,7 +235,7 @@ test("TFB results panel ranks targets, switches metrics, and filters categories"
   }
 });
 
-test("theme switcher persists rapira-theme and updates chart colors dynamically", async () => {
+test("theme switcher supports T shortcut, hover preview restore on Escape, System reset, and chart updates", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -242,29 +250,69 @@ test("theme switcher persists rapira-theme and updates chart colors dynamically"
     });
     await page.goto("https://board-audit.invalid/");
     await page.waitForFunction(() => document.querySelectorAll("canvas").length === 9);
-    await page.locator("#theme-toggle").click();
+    await page.keyboard.press("t");
     assert.equal(await page.locator("#theme-popover").isVisible(), true);
+    await page.locator('.theme-option[data-theme-pick="tokyo-night"]').hover();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "tokyo-night");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator("#theme-popover").isVisible(), false);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "rapira-light");
+    await page.locator("#theme-toggle").click();
     await page.locator('.theme-option[data-theme-pick="rapira-dark"]').click();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "rapira-dark");
     assert.equal(await page.evaluate(() => localStorage.getItem("rapira-theme")), "rapira-dark");
     const canvas = page.locator('canvas[aria-label^="capacity "][aria-label$="of hello-rapira-worker by run"]');
     const pointColor = await canvas.evaluate((el) => Chart.getChart(el).data.datasets[0].pointBackgroundColor.at(-1));
     assert.equal(pointColor, "#8cd19d");
+    await page.locator("#theme-toggle").click();
+    assert.equal(await page.locator(".theme-system-btn").getAttribute("aria-pressed"), "false");
+    await page.locator(".theme-system-btn").click();
+    assert.equal(await page.evaluate(() => localStorage.getItem("rapira-theme")), null);
+    await page.locator("#theme-toggle").click();
+    assert.equal(await page.locator(".theme-system-btn").getAttribute("aria-pressed"), "true");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
   }
 });
 
-test("mobile viewport has no horizontal overflow", async () => {
-  const page = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+test("empty runs hide results and history sections without page errors", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   try {
     await page.route("https://board-audit.invalid/**", async (route) => {
       const pathname = new URL(route.request().url()).pathname;
       if (pathname === "/data/board.json") {
-        await route.fulfill({ json: { schema: "rapira-bench-board/1", runs } });
+        await route.fulfill({ json: { schema: "rapira-bench-board/1", runs: [] } });
+      } else {
+        await route.fulfill({ path: path.join(board, pathname === "/" ? "index.html" : pathname) });
+      }
+    });
+    await page.goto("https://board-audit.invalid/");
+    await page.waitForLoadState("networkidle");
+    assert.equal(await page.locator("#results").isVisible(), false);
+    assert.equal(await page.locator("#history").isVisible(), false);
+    assert.equal(await page.locator("#error").isVisible(), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+});
+
+test("mobile 360px viewport handles -100.0% delta without overflow and keeps overlays mutually exclusive", async () => {
+  const extreme = JSON.parse(JSON.stringify(runs));
+  extreme[2].summary["hello-rapira-worker"].capacity = {
+    pairs: 3, delta_pct: -100.0, min_pct: -100.0, max_pct: -100.0, base: 100000, new: 0, flags: [],
+  };
+  const page = await browser.newPage({ hasTouch: true, isMobile: true, viewport: { width: 360, height: 800 } });
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  try {
+    await page.route("https://board-audit.invalid/**", async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/data/board.json") {
+        await route.fulfill({ json: { schema: "rapira-bench-board/1", runs: extreme } });
       } else {
         await route.fulfill({ path: path.join(board, pathname === "/" ? "index.html" : pathname) });
       }
@@ -276,6 +324,14 @@ test("mobile viewport has no horizontal overflow", async () => {
       await page.locator(".tfb-table-wrap").evaluate((el) => el.scrollWidth <= el.clientWidth),
       true,
     );
+    await page.locator("#mobile-nav-toggle").click();
+    assert.equal(await page.locator("#mobile-nav-drawer").isVisible(), true);
+    await page.locator("#theme-toggle").click();
+    assert.equal(await page.locator("#theme-popover").isVisible(), true);
+    assert.equal(await page.locator("#mobile-nav-drawer").isVisible(), false);
+    await page.locator("#mobile-nav-toggle").click();
+    assert.equal(await page.locator("#mobile-nav-drawer").isVisible(), true);
+    assert.equal(await page.locator("#theme-popover").isVisible(), false);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

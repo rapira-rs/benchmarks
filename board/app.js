@@ -206,7 +206,7 @@ function formatInt(value) {
   return String(Math.round(value)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-// Format a measured value for the TFB-style summary table.
+// Format a measured value for the results summary table.
 function formatMeasure(key, rawValue) {
   if (rawValue === null || rawValue === undefined) {
     return "-";
@@ -218,7 +218,7 @@ function formatMeasure(key, rawValue) {
   return (rawValue * spec.scale).toFixed(spec.digits) + " " + spec.unit;
 }
 
-// Build the latest-run snapshot for the TFB-style results panel. Returns null when there are no runs.
+// Build the latest-run snapshot for the latest results panel. Returns null when there are no runs.
 function latestSnapshot(runs, series) {
   if (!runs.length) {
     return null;
@@ -232,16 +232,13 @@ function latestSnapshot(runs, series) {
     const row = { name, category: meta.category, subtitle: meta.subtitle };
     let hasAny = false;
     MEASURES.forEach((measure) => {
-      const point = series.targets[name]?.[measure.key]?.[lastIndex] ?? null;
-      if (point && point.pairs > 0 && point.new !== null && point.new !== undefined) {
+      const raw = latest.summary[name]?.[measure.key] ?? null;
+      if (raw && raw.pairs > 0 && raw.new !== null && raw.new !== undefined) {
         hasAny = true;
         row[measure.key] = {
-          value: point.new,
-          base: point.base,
-          delta_pct: point.delta_pct,
-          tone: tone(point, name, measure.key, rounds),
-          paired: point.paired,
-          pairs: point.pairs,
+          value: raw.new,
+          delta_pct: raw.delta_pct,
+          tone: tone({ ...raw, paired: true }, name, measure.key, rounds),
         };
       } else {
         row[measure.key] = null;
@@ -254,14 +251,10 @@ function latestSnapshot(runs, series) {
   const present = new Set(rows.map((row) => row.category));
   const categories = CATEGORY_ORDER.filter((cat) => present.has(cat));
   return {
-    runIndex: lastIndex,
     label: series.labels[lastIndex],
     date: series.dates[lastIndex],
     link: series.links[lastIndex],
-    title: series.titles[lastIndex],
-    version: latest.rapira.version || "",
     base: series.bases[lastIndex],
-    rounds,
     runCount: runs.length,
     categories,
     rows,
@@ -272,8 +265,9 @@ function latestSnapshot(runs, series) {
 function rankResults(rows, category, metric) {
   const spec = MEASURES.find((m) => m.key === metric);
   const filtered = category === "all" ? rows.slice() : rows.filter((row) => row.category === category);
-  const measured = filtered.filter((row) => row[metric] && row[metric].value > 0);
-  const missing = filtered.filter((row) => !row[metric] || !(row[metric].value > 0));
+  const hasValue = (row) => row[metric] && (spec.higherIsBetter ? row[metric].value >= 0 : row[metric].value > 0);
+  const measured = filtered.filter(hasValue);
+  const missing = filtered.filter((row) => !hasValue(row));
   measured.sort((a, b) => {
     const diff = spec.higherIsBetter
       ? b[metric].value - a[metric].value
@@ -282,9 +276,6 @@ function rankResults(rows, category, metric) {
   });
   missing.sort((a, b) => a.name.localeCompare(b.name));
   const maxVal = measured.length ? Math.max(...measured.map((row) => row[metric].value)) : 0;
-  const bestVal = measured.length
-    ? (spec.higherIsBetter ? maxVal : Math.min(...measured.map((row) => row[metric].value)))
-    : 0;
   return [
     ...measured.map((row, idx) => {
       const val = row[metric].value;
@@ -292,7 +283,7 @@ function rankResults(rows, category, metric) {
         ...row,
         rank: idx + 1,
         barPct: maxVal > 0 ? (val / maxVal) * 100 : 0,
-        sharePct: spec.higherIsBetter && bestVal > 0 ? (val / bestVal) * 100 : null,
+        sharePct: spec.higherIsBetter && maxVal > 0 ? (val / maxVal) * 100 : null,
       };
     }),
     ...missing.map((row) => ({ ...row, rank: null, barPct: 0, sharePct: null })),
@@ -395,7 +386,10 @@ const plotMarks = {
         ctx.moveTo(x, area.top);
         ctx.lineTo(x, area.bottom);
         ctx.stroke();
-        ctx.fillText("base " + epoch.baseline.slice(0, 7), x + 4, area.top + 12);
+        const label = "base " + epoch.baseline.slice(0, 7);
+        const textWidth = ctx.measureText(label).width;
+        const textX = x + 4 + textWidth <= area.right - 2 ? x + 4 : Math.max(area.left + 2, x - 4 - textWidth);
+        ctx.fillText(label, textX, area.top + 12);
       });
       ctx.setLineDash([]);
     }
@@ -556,10 +550,32 @@ function renderResults(snapshot) {
   const tabsEl = document.getElementById("category-tabs");
   const metricSwitch = document.getElementById("metric-switch");
   const barHeading = document.getElementById("tfb-bar-heading");
+  const deltaHeading = document.getElementById("tfb-delta-heading");
   const bodyEl = document.getElementById("results-body");
+  if (deltaHeading && snapshot.base) {
+    deltaHeading.textContent = "vs " + snapshot.base;
+  }
 
   let activeCategory = "all";
   let activeMetric = "capacity";
+
+  function wireArrowKeys(container, selector) {
+    container.addEventListener("keydown", (e) => {
+      const items = Array.from(container.querySelectorAll(selector));
+      const idx = items.indexOf(document.activeElement);
+      if (idx === -1) return;
+      let next = -1;
+      if (e.key === "ArrowRight") next = (idx + 1) % items.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + items.length) % items.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = items.length - 1;
+      if (next !== -1) {
+        e.preventDefault();
+        items[next].focus();
+        items[next].click();
+      }
+    });
+  }
 
   const categories = ["all", ...snapshot.categories];
   tabsEl.replaceChildren(...categories.map((cat) => {
@@ -578,6 +594,7 @@ function renderResults(snapshot) {
     });
     return btn;
   }));
+  wireArrowKeys(tabsEl, "[role='tab']");
 
   Array.from(metricSwitch.querySelectorAll("[data-metric]")).forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -590,6 +607,7 @@ function renderResults(snapshot) {
       drawRows();
     });
   });
+  wireArrowKeys(metricSwitch, "[data-metric]");
 
   function drawRows() {
     const spec = MEASURES.find((m) => m.key === activeMetric);
@@ -602,7 +620,10 @@ function renderResults(snapshot) {
       tr.addEventListener("click", (e) => {
         if (e.target.closest("a")) return;
         const anchor = document.getElementById("target-" + row.name);
-        if (anchor) anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (anchor) {
+          const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+          anchor.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+        }
       });
 
       const tdRank = el("td", row.rank === null ? "-" : String(row.rank));
@@ -627,9 +648,7 @@ function renderResults(snapshot) {
       fill.className = "tfb-bar-fill";
       fill.style.width = row.barPct.toFixed(1) + "%";
       track.appendChild(fill);
-      const valText = row[activeMetric]
-        ? (activeMetric === "capacity" ? formatInt(row[activeMetric].value) : formatMeasure(activeMetric, row[activeMetric].value))
-        : "-";
+      const valText = formatMeasure(activeMetric, row[activeMetric]?.value);
       const meta = el("div");
       meta.className = "tfb-bar-meta";
       const mobileVal = el("span", valText);
@@ -682,10 +701,14 @@ async function loadRuns() {
 }
 
 async function main() {
-  const theme = readChartTheme();
+  const runs = await loadRuns();
+  let theme = readChartTheme();
   Chart.defaults.color = theme.muted;
   Chart.defaults.font.family = theme.font;
-  const runs = await loadRuns();
+  document.addEventListener("rapira:themechange", () => {
+    theme = readChartTheme();
+    applyChartTheme(theme);
+  });
   const series = targetSeries(runs);
   if (series.baseline) {
     const link = el("a", series.baseline.slice(0, 7));
@@ -711,10 +734,14 @@ async function main() {
   }
   renderResults(snapshot);
   const root = document.getElementById("charts");
+  const historySection = document.getElementById("history");
   const orderedNames = Object.keys(series.targets).sort((a, b) => {
     const catDiff = CATEGORY_ORDER.indexOf(targetCategory(a)) - CATEGORY_ORDER.indexOf(targetCategory(b));
     return catDiff !== 0 ? catDiff : a.localeCompare(b);
   });
+  if (historySection && orderedNames.length) {
+    historySection.hidden = false;
+  }
   orderedNames.forEach((name) => {
     const meta = targetMeta(name);
     const group = el("section");
@@ -733,7 +760,6 @@ async function main() {
     group.append(head, grid);
     root.appendChild(group);
   });
-  document.addEventListener("rapira:themechange", () => applyChartTheme(readChartTheme()));
 }
 
 if (typeof module !== "undefined" && module.exports) {

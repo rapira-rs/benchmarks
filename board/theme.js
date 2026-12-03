@@ -23,39 +23,47 @@
   const mobileBtn = document.getElementById("mobile-nav-toggle");
   const mobileDrawer = document.getElementById("mobile-nav-drawer");
   const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  const reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  let raf1 = 0;
+  let raf2 = 0;
+  let isOpen = false;
 
   function notifyTheme(themeId, scheme) {
     document.dispatchEvent(new CustomEvent("rapira:themechange", { detail: { theme: themeId, scheme } }));
   }
 
+  function closeMobileDrawer() {
+    if (!mobileBtn || !mobileDrawer || mobileDrawer.hidden) return;
+    mobileDrawer.hidden = true;
+    mobileBtn.setAttribute("aria-expanded", "false");
+  }
+
   if (mobileBtn && mobileDrawer) {
-    mobileBtn.addEventListener("click", function (e) {
-      e.stopPropagation();
+    mobileBtn.addEventListener("click", function () {
       const open = mobileDrawer.hidden;
+      if (open) closePopover(true);
       mobileDrawer.hidden = !open;
       mobileBtn.setAttribute("aria-expanded", open ? "true" : "false");
     });
     document.addEventListener("click", function (e) {
       if (!mobileDrawer.hidden && !mobileDrawer.contains(e.target) && !mobileBtn.contains(e.target)) {
-        mobileDrawer.hidden = true;
-        mobileBtn.setAttribute("aria-expanded", "false");
-      }
-    });
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && !mobileDrawer.hidden) {
-        mobileDrawer.hidden = true;
-        mobileBtn.setAttribute("aria-expanded", "false");
-        mobileBtn.focus();
+        closeMobileDrawer();
       }
     });
   }
 
-  if (!toggleBtn || !popover || !wrap) return;
+  if (!toggleBtn || !popover || !wrap) {
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && mobileDrawer && !mobileDrawer.hidden) {
+        e.preventDefault();
+        closeMobileDrawer();
+        mobileBtn.focus();
+      }
+    });
+    return;
+  }
 
   const optionBtns = Array.from(popover.querySelectorAll("[data-theme-pick]"));
   let committedPref = readPref();
-  let isOpen = false;
 
   function readPref() {
     try {
@@ -72,39 +80,32 @@
 
   function applyImmediate(themeId) {
     const meta = THEMES[themeId] || THEMES["rapira-light"];
+    if (raf1) cancelAnimationFrame(raf1);
+    if (raf2) cancelAnimationFrame(raf2);
+    raf1 = 0;
+    raf2 = 0;
     root.classList.add("no-theme-transition");
     root.dataset.theme = themeId;
     root.dataset.scheme = meta.scheme;
     if (metaTheme) metaTheme.setAttribute("content", meta.bg);
     notifyTheme(themeId, meta.scheme);
-    requestAnimationFrame(function () {
-      requestAnimationFrame(function () {
+    raf1 = requestAnimationFrame(function () {
+      raf1 = 0;
+      raf2 = requestAnimationFrame(function () {
+        raf2 = 0;
         root.classList.remove("no-theme-transition");
       });
     });
   }
 
-  function commitTheme(pref, animate) {
+  function commitTheme(pref) {
     committedPref = pref && THEMES[pref] ? pref : "system";
     try {
       if (committedPref === "system") localStorage.removeItem(STORAGE_KEY);
       else localStorage.setItem(STORAGE_KEY, committedPref);
     } catch (_) {}
 
-    const target = resolveTheme(committedPref);
-    const shouldWipe = animate && document.startViewTransition && !(reducedMotion && reducedMotion.matches) && root.dataset.theme !== target;
-
-    if (shouldWipe) {
-      document.startViewTransition(function () {
-        const meta = THEMES[target];
-        root.dataset.theme = target;
-        root.dataset.scheme = meta.scheme;
-        if (metaTheme) metaTheme.setAttribute("content", meta.bg);
-        notifyTheme(target, meta.scheme);
-      });
-    } else {
-      applyImmediate(target);
-    }
+    applyImmediate(resolveTheme(committedPref));
     syncSelection();
   }
 
@@ -116,12 +117,15 @@
       btn.classList.toggle("is-active", isActive);
       if (btn.getAttribute("role") === "option") {
         btn.setAttribute("aria-selected", pick === activeTheme ? "true" : "false");
+      } else if (pick === "system") {
+        btn.setAttribute("aria-pressed", committedPref === "system" ? "true" : "false");
       }
     });
   }
 
   function openPopover() {
     if (isOpen) return;
+    closeMobileDrawer();
     isOpen = true;
     popover.hidden = false;
     toggleBtn.setAttribute("aria-expanded", "true");
@@ -141,8 +145,7 @@
     }
   }
 
-  toggleBtn.addEventListener("click", function (e) {
-    e.stopPropagation();
+  toggleBtn.addEventListener("click", function () {
     if (isOpen) closePopover(true);
     else openPopover();
   });
@@ -158,7 +161,7 @@
       applyImmediate(resolveTheme(pick));
     });
     btn.addEventListener("click", function () {
-      commitTheme(pick, true);
+      commitTheme(pick);
       closePopover(false);
       toggleBtn.focus();
     });
@@ -169,15 +172,15 @@
     applyImmediate(resolveTheme(committedPref));
   });
 
+  wrap.addEventListener("focusout", function (e) {
+    if (isOpen && e.relatedTarget && !wrap.contains(e.relatedTarget)) {
+      closePopover(true);
+    }
+  });
+
   popover.addEventListener("keydown", function (e) {
     const gridBtns = Array.from(popover.querySelectorAll(".theme-option"));
     const idx = gridBtns.indexOf(document.activeElement);
-    if (e.key === "Escape") {
-      e.preventDefault();
-      closePopover(true);
-      toggleBtn.focus();
-      return;
-    }
     if (idx === -1) return;
     let next = -1;
     if (e.key === "ArrowRight") next = (idx + 1) % gridBtns.length;
@@ -195,6 +198,20 @@
   });
 
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") {
+      if (isOpen) {
+        e.preventDefault();
+        closePopover(true);
+        toggleBtn.focus();
+        return;
+      }
+      if (mobileDrawer && !mobileDrawer.hidden) {
+        e.preventDefault();
+        closeMobileDrawer();
+        mobileBtn.focus();
+        return;
+      }
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = e.target && e.target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;

@@ -92,7 +92,6 @@ button {
   color: inherit;
 }
 
-code,
 kbd {
   font-family: var(--font-mono);
 }
@@ -385,6 +384,12 @@ svg {
   display: none;
 }
 
+@media (min-width: 721px) {
+  .mobile-nav-drawer {
+    display: none;
+  }
+}
+
 .mobile-nav-links {
   display: flex;
   flex-direction: column;
@@ -557,7 +562,7 @@ svg {
   font-weight: 600;
 }
 
-/* ===== TFB-STYLE RESULTS PANEL ===== */
+/* ===== LATEST RESULTS PANEL ===== */
 
 .tfb-panel {
   border: 1px solid var(--border);
@@ -698,7 +703,6 @@ svg {
 .tfb-bar-fill {
   height: 100%;
   background: var(--accent);
-  transition: width 220ms var(--ease);
 }
 
 .tfb-bar-meta {
@@ -946,21 +950,24 @@ svg {
   }
   .tfb-table th,
   .tfb-table td {
-    padding: 9px 8px;
+    padding: 9px 6px;
+  }
+  .tfb-table th {
+    white-space: normal;
   }
   .col-target {
     min-width: 0;
-    width: 44%;
+    width: 41%;
   }
   .target-link {
     overflow-wrap: anywhere;
   }
   .col-bar {
     min-width: 0;
-    width: 38%;
+    width: 35%;
   }
   .col-delta {
-    width: 18%;
+    width: 24%;
   }
   .tfb-bar-cell {
     grid-template-columns: 1fr;

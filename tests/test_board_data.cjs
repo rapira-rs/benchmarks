@@ -469,54 +469,141 @@ const CATEGORY_CASES = [
   { name: "unknown prefix belongs to other", target: "custom-app", expected: "other" },
 ];
 
+const TARGET_META_CASES = [
+  { name: "web dispatcher metadata", target: "web-rapira-dispatcher", expected: { category: "web", subtitle: "Mixed HTTP · dispatcher" } },
+  { name: "db worker metadata", target: "db-rapira-worker", expected: { category: "db", subtitle: "PostgreSQL · worker" } },
+  { name: "hello dispatcher static metadata", target: "hello-rapira-dispatcher-static", expected: { category: "hello", subtitle: "Hello HTTP · dispatcher + static" } },
+  { name: "grpc target metadata", target: "grpc-rapira", expected: { category: "grpc", subtitle: "gRPC echo · dispatcher" } },
+  { name: "unknown multi-part target metadata", target: "custom-app", expected: { category: "other", subtitle: "Benchmark · app" } },
+  { name: "single-part target metadata", target: "single", expected: { category: "other", subtitle: "Benchmark" } },
+];
+
 const RANK_ROWS = [
   {
     name: "hello-rapira-worker",
     category: "hello",
-    capacity: { value: 400000, base: 390000, delta_pct: 2.6, tone: "better", paired: true, pairs: 3 },
-    p99: { value: 3800, base: 3700, delta_pct: 2.7, tone: "", paired: true, pairs: 3 },
-    rss: { value: 56000, base: 55000, delta_pct: 1.8, tone: "", paired: true, pairs: 3 },
+    capacity: { value: 400000, delta_pct: 2.6, tone: "better" },
+    p99: { value: 3800, delta_pct: 2.7, tone: "" },
+    rss: { value: 56000, delta_pct: 1.8, tone: "" },
   },
   {
     name: "web-rapira-dispatcher",
     category: "web",
-    capacity: { value: 100000, base: 100000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
-    p99: { value: 2000, base: 2000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
-    rss: { value: 196608, base: 196608, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    capacity: { value: 100000, delta_pct: 0.0, tone: "" },
+    p99: { value: 2000, delta_pct: 0.0, tone: "" },
+    rss: { value: 196608, delta_pct: 0.0, tone: "" },
   },
   {
     name: "db-rapira-dispatcher",
     category: "db",
-    capacity: { value: 40000, base: 40000, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
-    p99: { value: 2500, base: 2500, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
-    rss: { value: 65536, base: 65536, delta_pct: 0.0, tone: "", paired: true, pairs: 3 },
+    capacity: { value: 40000, delta_pct: 0.0, tone: "" },
+    p99: { value: 2500, delta_pct: 0.0, tone: "" },
+    rss: { value: 65536, delta_pct: 0.0, tone: "" },
   },
+];
+
+const RANK_EDGE_ROWS = [
+  { name: "beta-target", category: "other", capacity: { value: 50000, delta_pct: 0, tone: "" }, p99: null, rss: { value: 0, delta_pct: 0, tone: "" } },
+  { name: "alpha-target", category: "other", capacity: { value: 50000, delta_pct: 0, tone: "" }, p99: { value: 0, delta_pct: 0, tone: "" }, rss: null },
+  { name: "zero-cap", category: "other", capacity: { value: 0, delta_pct: -100, tone: "worse" }, p99: { value: 1500, delta_pct: 0, tone: "" }, rss: { value: 40000, delta_pct: 0, tone: "" } },
+  { name: "missing-cap", category: "other", capacity: null, p99: { value: 3000, delta_pct: 0, tone: "" }, rss: { value: 20000, delta_pct: 0, tone: "" } },
 ];
 
 const RANK_CASES = [
   {
     name: "capacity sorts descending and scales bars to fastest target",
+    rows: RANK_ROWS,
     category: "all",
     metric: "capacity",
     order: ["hello-rapira-worker", "web-rapira-dispatcher", "db-rapira-dispatcher"],
+    ranks: [1, 2, 3],
     barPcts: [100, 25, 10],
     sharePcts: [100, 25, 10],
   },
   {
     name: "p99 sorts ascending and scales bars to highest latency",
+    rows: RANK_ROWS,
     category: "all",
     metric: "p99",
     order: ["web-rapira-dispatcher", "db-rapira-dispatcher", "hello-rapira-worker"],
+    ranks: [1, 2, 3],
     barPcts: [(2000 / 3800) * 100, (2500 / 3800) * 100, 100],
     sharePcts: [null, null, null],
   },
   {
     name: "rss sorts ascending and filters by category",
+    rows: RANK_ROWS,
     category: "db",
     metric: "rss",
     order: ["db-rapira-dispatcher"],
+    ranks: [1],
     barPcts: [100],
     sharePcts: [null],
+  },
+  {
+    name: "capacity breaks ties alphabetically, ranks zero last, and leaves null unranked",
+    rows: RANK_EDGE_ROWS,
+    category: "all",
+    metric: "capacity",
+    order: ["alpha-target", "beta-target", "zero-cap", "missing-cap"],
+    ranks: [1, 2, 3, null],
+    barPcts: [100, 100, 0, 0],
+    sharePcts: [100, 100, 0, null],
+  },
+  {
+    name: "p99 treats null and zero as unranked sorted by name",
+    rows: RANK_EDGE_ROWS,
+    category: "all",
+    metric: "p99",
+    order: ["zero-cap", "missing-cap", "alpha-target", "beta-target"],
+    ranks: [1, 2, null, null],
+    barPcts: [50, 100, 0, 0],
+    sharePcts: [null, null, null, null],
+  },
+  {
+    name: "all-zero capacities stay ranked without NaN bar percentages",
+    rows: [{ name: "only-zero", category: "other", capacity: { value: 0, delta_pct: -100, tone: "worse" }, p99: null, rss: null }],
+    category: "all",
+    metric: "capacity",
+    order: ["only-zero"],
+    ranks: [1],
+    barPcts: [0],
+    sharePcts: [null],
+  },
+];
+
+const LATEST_SNAPSHOT_CASES = [
+  {
+    name: "skips zero-pair targets and exposes latest run metadata",
+    runs: [RUN_C, RUN_A, RUN_B],
+    expected: {
+      label: "bbbbbbb",
+      link: COMMIT_B,
+      base: "ccccccc",
+      runCount: 3,
+      categories: ["hello"],
+      targets: ["hello-rapira-dispatcher", "hello-rapira-worker"],
+      capacityTone: { "hello-rapira-dispatcher": "", "hello-rapira-worker": "" },
+    },
+  },
+  {
+    name: "cross-rig latest run keeps zero capacity and same-rig tone",
+    runs: [makeRun("A000000", "outside", 50, 0), makeRun("B000000", "X123456", 100, 0)],
+    expected: {
+      label: "B000000",
+      link: "https://github.com/rapira-rs/rapira/commit/B000000",
+      base: "X123456",
+      runCount: 2,
+      categories: ["hello"],
+      targets: [HELLO],
+      capacityTone: { [HELLO]: "worse" },
+      capacityValue: { [HELLO]: 0 },
+    },
+  },
+  {
+    name: "no runs returns null",
+    runs: [],
+    expected: null,
   },
 ];
 
@@ -553,12 +640,18 @@ for (const c of CATEGORY_CASES) {
   });
 }
 
+for (const c of TARGET_META_CASES) {
+  test("targetMeta: " + c.name, () => {
+    assert.deepEqual(board.targetMeta(c.target), c.expected);
+  });
+}
+
 for (const c of RANK_CASES) {
   test("rankResults: " + c.name, () => {
-    const ranked = board.rankResults(RANK_ROWS, c.category, c.metric);
+    const ranked = board.rankResults(c.rows, c.category, c.metric);
     assert.deepEqual(ranked.map((r) => r.name), c.order);
     ranked.forEach((row, i) => {
-      assert.equal(row.rank, i + 1);
+      assert.equal(row.rank, c.ranks[i]);
       assert.ok(Math.abs(row.barPct - c.barPcts[i]) < 1e-6, `${row.barPct} vs ${c.barPcts[i]}`);
       if (c.sharePcts[i] === null) {
         assert.equal(row.sharePct, null);
@@ -569,12 +662,25 @@ for (const c of RANK_CASES) {
   });
 }
 
-test("latestSnapshot: skips zero-pair targets and exposes latest run metadata", () => {
-  const runs = [RUN_C, RUN_A, RUN_B];
-  const snap = board.latestSnapshot(runs, board.targetSeries(runs));
-  assert.equal(snap.label, "bbbbbbb");
-  assert.equal(snap.link, COMMIT_B);
-  assert.deepEqual(snap.categories, ["hello"]);
-  assert.deepEqual(snap.rows.map((r) => r.name), ["hello-rapira-dispatcher", "hello-rapira-worker"]);
-  assert.equal(board.latestSnapshot([], board.targetSeries([])), null);
-});
+for (const c of LATEST_SNAPSHOT_CASES) {
+  test("latestSnapshot: " + c.name, () => {
+    const snap = board.latestSnapshot(c.runs, board.targetSeries(c.runs));
+    if (c.expected === null) {
+      assert.equal(snap, null);
+      return;
+    }
+    assert.equal(snap.label, c.expected.label);
+    assert.equal(snap.link, c.expected.link);
+    assert.equal(snap.base, c.expected.base);
+    assert.equal(snap.runCount, c.expected.runCount);
+    assert.deepEqual(snap.categories, c.expected.categories);
+    assert.deepEqual(snap.rows.map((r) => r.name), c.expected.targets);
+    for (const [name, expectedTone] of Object.entries(c.expected.capacityTone)) {
+      const row = snap.rows.find((r) => r.name === name);
+      assert.equal(row.capacity.tone, expectedTone);
+      if (c.expected.capacityValue && name in c.expected.capacityValue) {
+        assert.equal(row.capacity.value, c.expected.capacityValue[name]);
+      }
+    }
+  });
+}
