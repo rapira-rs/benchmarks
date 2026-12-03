@@ -281,7 +281,9 @@ jobs:
           # The artifact holds <id>/run.json.
           run_file=$(echo run/*/run.json)
           python3 -m rig publish --pages-dir pages "$run_file"
-          cp board/index.html board/app.js board/style.css board/chart.umd.js pages/
+          rm -rf pages/fonts
+          cp -r board/. pages/
+          rm -f pages/VENDOR.md
           # GitHub Pages serves the files as they are, without a Jekyll build.
           touch pages/.nojekyll
           id=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$run_file")

@@ -281,6 +281,31 @@ class WorkflowTest(unittest.TestCase):
         self.assertNotIn("ZONE_RESOURCE_POOL_EXHAUSTED", makefile)
         self.assertNotIn("does not have enough resources available", makefile)
 
+    def test_publish_copies_all_board_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            executable(root / "bin/git", "import sys; sys.exit(0)\n")
+            (root / "board").symlink_to(ROOT / "board")
+            (root / "run/test").mkdir(parents=True)
+            fixture = {**json.loads((ROOT / "tests/fixtures/board_runs.json").read_text())[0], "status": "complete"}
+            (root / "run/test/run.json").write_text(json.dumps(fixture))
+            (root / "pages/data").mkdir(parents=True)
+            (root / "pages/data/keep.json").write_text("{}")
+            (root / "pages/fonts").mkdir(parents=True)
+            (root / "pages/fonts/old.woff2").write_bytes(b"stale")
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", PYTHONPATH=str(ROOT))
+            proc = subprocess.run(["bash", "-e", "-c", script("Publish the run to gh-pages")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            for rel in ("index.html", "theme.js", "themes.css", "rapira-fav.svg", "fonts/ibm-plex-sans-latin.woff2", "data/keep.json", "data/index.json", "data/board.json", ".nojekyll"):
+                self.assertTrue((root / "pages" / rel).is_file(), rel)
+            self.assertFalse((root / "pages/fonts/old.woff2").exists())
+            self.assertFalse((root / "pages/VENDOR.md").exists())
+        makefile = (ROOT / "Makefile").read_text()
+        self.assertIn("rm -rf $(PAGES)/fonts", makefile)
+        self.assertIn("cp -r board/. $(PAGES)/", makefile)
+        self.assertIn("rm -f $(PAGES)/VENDOR.md", makefile)
+
     def test_resolve_fails_when_multiple_base_assets_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
