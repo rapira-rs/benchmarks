@@ -11,16 +11,11 @@ require_once __DIR__ . '/common.php';
 use Rapira\Exception\ClosedException;
 use Rapira\Exception\RapiraThrowable;
 use Rapira\Http\Exchange;
+use Rapira\LogLevel;
 
 // 32 pooled Fibers and pre-opened PG connections per worker (8 workers = 256 PG connections, < 509 max_connections and < 1024 FD_SETSIZE).
 const DB_FIBER_CONCURRENCY = 32;
 const DB_FIBER_POLL_TIMEOUT_US = 1_000;
-
-function db_pg_host(): string
-{
-    $host = getenv('BENCH_DB_HOST');
-    return ($host === false || $host === '') ? '127.0.0.1' : $host;
-}
 
 /**
  * Opens one dedicated PostgreSQL connection and prepares the workload statements.
@@ -58,8 +53,9 @@ function db_pg_open(string $host): array
  */
 function db_pg_execute(\PgSql\Connection $conn, mixed $sock, string $stmt, array $params): \PgSql\Result
 {
-    // pg_connection_busy() resets PQsetnonblocking(0) in ext/pgsql/pgsql.c; set nonblocking before sending.
-    stream_set_blocking($sock, false);
+    // ext/pgsql php_pgsql_fd_set_option() passes the bool straight to PQsetnonblocking(pgsql, value)
+    // without inverting it, and pg_connection_busy() resets it to 0 on return; true sets nonblocking mode (1).
+    stream_set_blocking($sock, true);
     $sent = pg_send_execute($conn, $stmt, $params);
     if ($sent === false) {
         throw new \RuntimeException('pg_send_execute failed: ' . pg_last_error($conn));
@@ -87,16 +83,25 @@ function db_pg_execute(\PgSql\Connection $conn, mixed $sock, string $stmt, array
     return $res;
 }
 
-/** @param resource $sock */
-function db_fiber_world(\PgSql\Connection $conn, mixed $sock, int $id): string
+/**
+ * @param resource $sock
+ * @return array{id: int, randomNumber: int}
+ */
+function db_fiber_world_row(\PgSql\Connection $conn, mixed $sock, int $id): array
 {
-    $res = db_pg_execute($conn, $sock, 'world', [(string) db_clamp_id($id)]);
+    $res = db_pg_execute($conn, $sock, 'world', [(string) $id]);
     $row = pg_fetch_row($res);
     pg_free_result($res);
     if ($row === false) {
         throw new \RuntimeException('world row not found');
     }
-    return json_encode(['id' => (int) $row[0], 'randomNumber' => (int) $row[1]], JSON_THROW_ON_ERROR);
+    return ['id' => (int) $row[0], 'randomNumber' => (int) $row[1]];
+}
+
+/** @param resource $sock */
+function db_fiber_world(\PgSql\Connection $conn, mixed $sock, int $id): string
+{
+    return json_encode(db_fiber_world_row($conn, $sock, db_clamp_id($id)), JSON_THROW_ON_ERROR);
 }
 
 /** @param resource $sock */
@@ -104,13 +109,7 @@ function db_fiber_queries(\PgSql\Connection $conn, mixed $sock, int $count, int 
 {
     $rows = [];
     foreach (db_query_ids($count, $seed) as $id) {
-        $res = db_pg_execute($conn, $sock, 'world', [(string) $id]);
-        $row = pg_fetch_row($res);
-        pg_free_result($res);
-        if ($row === false) {
-            throw new \RuntimeException('world row not found');
-        }
-        $rows[] = ['id' => (int) $row[0], 'randomNumber' => (int) $row[1]];
+        $rows[] = db_fiber_world_row($conn, $sock, $id);
     }
     return json_encode($rows, JSON_THROW_ON_ERROR);
 }
@@ -135,40 +134,41 @@ function db_fiber_handle(Exchange $ex, \PgSql\Connection $conn, mixed $sock): vo
         $path = parse_url($req->target, PHP_URL_PATH) ?: '/';
         switch ($path) {
             case '/':
-                $ex->writeHead(200, ['content-type' => ['text/plain']]);
-                $ex->writeBody("ok\n");
+                $status = 200;
+                $type = 'text/plain';
+                $body = "ok\n";
                 break;
             case '/db':
                 parse_str(parse_url($req->target, PHP_URL_QUERY) ?: '', $q);
+                $status = 200;
+                $type = 'application/json';
                 $body = db_fiber_world($conn, $sock, (int) ($q['id'] ?? 1));
-                if (!$ex->isCancelled()) {
-                    $ex->writeHead(200, ['content-type' => ['application/json']]);
-                    $ex->writeBody($body);
-                }
                 break;
             case '/queries':
                 parse_str(parse_url($req->target, PHP_URL_QUERY) ?: '', $q);
+                $status = 200;
+                $type = 'application/json';
                 $body = db_fiber_queries($conn, $sock, (int) ($q['queries'] ?? 5), (int) ($q['seed'] ?? 1));
-                if (!$ex->isCancelled()) {
-                    $ex->writeHead(200, ['content-type' => ['application/json']]);
-                    $ex->writeBody($body);
-                }
                 break;
             case '/fortunes':
+                $status = 200;
+                $type = 'text/html; charset=utf-8';
                 $body = db_fiber_fortunes($conn, $sock);
-                if (!$ex->isCancelled()) {
-                    $ex->writeHead(200, ['content-type' => ['text/html; charset=utf-8']]);
-                    $ex->writeBody($body);
-                }
                 break;
             default:
-                $ex->writeHead(404, ['content-type' => ['text/plain']]);
-                $ex->writeBody("not found\n");
+                $status = 404;
+                $type = 'text/plain';
+                $body = "not found\n";
                 break;
+        }
+        if (!$ex->isCancelled()) {
+            $ex->writeHead($status, ['content-type' => [$type]]);
+            $ex->writeBody($body);
         }
     } catch (RapiraThrowable) {
         // Client vanished mid-response, routine at high concurrency.
-    } catch (\Throwable) {
+    } catch (\Throwable $e) {
+        \Rapira\log($e->getMessage(), LogLevel::Error);
         if (!$ex->isFinalized()) {
             try {
                 $ex->writeHead(500, ['content-type' => ['text/plain']]);
@@ -181,13 +181,13 @@ function db_fiber_handle(Exchange $ex, \PgSql\Connection $conn, mixed $sock): vo
 
 /** @var \Rapira\Http\HttpDispatcher $d */
 $d = \Rapira\get_dispatcher();
-$host = db_pg_host();
+$host = getenv('BENCH_DB_HOST') ?: '127.0.0.1';
 
 /** @var list<\Fiber> $idle */
 $idle = [];
 for ($i = 0; $i < DB_FIBER_CONCURRENCY; $i++) {
     ['conn' => $conn, 'sock' => $sock] = db_pg_open($host);
-    $fiber = new \Fiber(static function () use ($conn, $sock): void {
+    $fiber = new \Fiber(static function () use ($host, $conn, $sock): void {
         while (true) {
             /** @var Exchange $ex */
             $ex = \Fiber::suspend();
@@ -196,6 +196,11 @@ for ($i = 0; $i < DB_FIBER_CONCURRENCY; $i++) {
             } finally {
                 // Release the Exchange before parking so Rapira reclaims the unit at once.
                 $ex = null;
+            }
+            if (pg_connection_status($conn) !== PGSQL_CONNECTION_OK) {
+                @pg_close($conn);
+                // Reopen right after closing so Linux reuses the freed FD below FD_SETSIZE.
+                ['conn' => $conn, 'sock' => $sock] = db_pg_open($host);
             }
         }
     });
@@ -217,9 +222,7 @@ $step = static function (\Fiber $fiber, mixed $value = null) use (&$active, &$id
     $wait = $fiber->resume($value);
     if ($wait === null) {
         $active--;
-        if (!$fiber->isTerminated()) {
-            $idle[] = $fiber;
-        }
+        $idle[] = $fiber;
         return;
     }
     [$op, $stream] = $wait;
@@ -239,7 +242,7 @@ $dispatch = static function (Exchange $ex) use (&$active, &$idle, $step): void {
 
 while (true) {
     if ($active === 0) {
-        if ($closed || $idle === []) {
+        if ($closed) {
             break;
         }
         try {
@@ -253,6 +256,8 @@ while (true) {
         try {
             while ($idle !== [] && ($ex = $d->tryReceive()) !== null) {
                 $dispatch($ex);
+                // Clear outer reference so a cancelled 32nd unit drops when its Fiber parks.
+                $ex = null;
             }
         } catch (ClosedException) {
             // Stop accepting new units and drain the active Fibers below.
@@ -267,9 +272,20 @@ while (true) {
     $r = $reads;
     $w = $writes;
     $e = [];
-    // Wait indefinitely while draining; otherwise wake up to poll tryReceive().
-    $ready = @stream_select($r, $w, $e, $closed ? null : 0, $closed ? null : DB_FIBER_POLL_TIMEOUT_US);
-    if ($ready === false || $ready === 0) {
+    // Wait indefinitely while draining or saturated; otherwise wake up to poll tryReceive().
+    $block = $closed || $idle === [];
+    error_clear_last();
+    $ready = @stream_select($r, $w, $e, $block ? null : 0, $block ? null : DB_FIBER_POLL_TIMEOUT_US);
+    if ($ready === false) {
+        $err = error_get_last();
+        error_clear_last();
+        if ($err !== null && str_contains($err['message'], '[4]')) {
+            // Interrupted system call (EINTR) on signal delivery; retry and check ClosedException.
+            continue;
+        }
+        throw new \RuntimeException($err['message'] ?? 'stream_select failed');
+    }
+    if ($ready === 0) {
         continue;
     }
 

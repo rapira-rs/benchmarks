@@ -410,7 +410,7 @@ class ShippedSuitesTest(unittest.TestCase):
         self.assertTrue(suite.base)
         self.assertFalse(suite.smoke)
         self.assertGreaterEqual(suite.rounds, 1)
-        self.assertTrue({t.name for t in suite.targets}.issubset(set(self.registry)))
+        self.assertEqual(set(self.registry) - {t.name for t in suite.targets}, {"db-rapira-dispatcher-fiber"})
 
     def test_shipped_suites_cover_registry(self):
         covered = set()
