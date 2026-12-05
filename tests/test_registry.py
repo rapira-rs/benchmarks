@@ -407,18 +407,30 @@ class ShippedSuitesTest(unittest.TestCase):
 
     def test_ci_suite_invariants(self):
         suite = load_suite(ROOT / "suites/ci.toml", self.registry, 2)
-        self.assertEqual({t.name for t in suite.targets}, set(self.registry))
         self.assertTrue(suite.base)
         self.assertFalse(suite.smoke)
         self.assertGreaterEqual(suite.rounds, 1)
-        for target in suite.targets:
-            self.assertTrue((ROOT / target.expect).is_file(), target.expect)
-            if target.body:
-                self.assertTrue((ROOT / target.body).is_file(), target.body)
-            if target.script:
-                self.assertTrue((ROOT / target.script).is_file(), target.script)
-            if target.probes:
-                self.assertTrue((ROOT / target.probes).is_file(), target.probes)
+        self.assertTrue({t.name for t in suite.targets}.issubset(set(self.registry)))
+
+    def test_shipped_suites_cover_registry(self):
+        covered = set()
+        suite_paths = sorted(p for p in (ROOT / "suites").glob("*.toml") if p.name != "targets.toml")
+        self.assertTrue(suite_paths)
+        for path in suite_paths:
+            with self.subTest(suite=path.name):
+                suite = load_suite(path, self.registry, 2)
+                self.assertEqual(suite.name, path.stem)
+                self.assertGreaterEqual(suite.rounds, 1)
+                for target in suite.targets:
+                    covered.add(target.name)
+                    self.assertTrue((ROOT / target.expect).is_file(), target.expect)
+                    if target.body:
+                        self.assertTrue((ROOT / target.body).is_file(), target.body)
+                    if target.script:
+                        self.assertTrue((ROOT / target.script).is_file(), target.script)
+                    if target.probes:
+                        self.assertTrue((ROOT / target.probes).is_file(), target.probes)
+        self.assertEqual(covered, set(self.registry))
 
 
 if __name__ == "__main__":

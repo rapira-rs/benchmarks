@@ -1,0 +1,41 @@
+# PostgreSQL Fiber dispatcher comparison suite.
+# Requires a Rapira build with multi-unit tryReceive() (rapira-rs/rapira#413) for both base and new.
+name = "fiber"
+rounds = 3
+smoke = false
+targets = [
+  "db-rapira-dispatcher",
+  "db-rapira-dispatcher-fiber",
+]
+
+[connections]
+http1 = 1000
+grpc = 100
+
+[grpc]
+streams = 100
+
+[stages.rate]
+warmup_s = 11
+duration_s = 15
+
+[stages.rate.rates]
+db-rapira-dispatcher = 32000
+db-rapira-dispatcher-fiber = 32000
+
+[stages.rate.workers]
+db-rapira-dispatcher = 32
+db-rapira-dispatcher-fiber = 8
+
+[stages.cap]
+warmup_s = 5
+duration_s = 15
+processes = 2
+
+[stages.cap.rates]
+db-rapira-dispatcher = 80000
+db-rapira-dispatcher-fiber = 80000
+
+[stages.cap.workers]
+db-rapira-dispatcher = 8
+db-rapira-dispatcher-fiber = 8

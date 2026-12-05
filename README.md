@@ -4,7 +4,7 @@ This repository runs paired benchmarks and PGO profile collection for [rapira](h
 
 ## What is tested
 
-Nine targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, a gRPC echo service, mixed multi-route HTTP web workloads (`web-rapira-dispatcher` and `web-rapira-worker`) behind `[http.compress]` and `[http.static]` middleware, and read-only PostgreSQL workloads (`db-rapira-dispatcher` and `db-rapira-worker`) over persistent `pdo_pgsql` connections. Each target runs two stages for each build:
+Ten targets in `suites/targets.toml`: Rapira in `classic`, `worker`, and `dispatcher` modes on a hello app, the `dispatcher` behind static middleware, a gRPC echo service, mixed multi-route HTTP web workloads (`web-rapira-dispatcher` and `web-rapira-worker`) behind `[http.compress]` and `[http.static]` middleware, and read-only PostgreSQL workloads (`db-rapira-dispatcher` and `db-rapira-worker` over persistent `pdo_pgsql` connections, plus `db-rapira-dispatcher-fiber` over pooled Fibers and non-blocking `pgsql` connections in `suites/fiber.toml`). Each target runs two stages for each build:
 
 - Rate stage (`rate`): one worker per server vCPU (or the per-target override in `stages.rate.workers`) at a constant request rate near 50% server CPU. It reports p99 latency, RSS, and PSS.
 - Capacity stage (`cap`): `stages.cap.processes` workers (or the per-target override in `stages.cap.workers`) above saturation. It reports successful req/s (`successful_rps`).
