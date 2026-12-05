@@ -507,6 +507,7 @@ const CATEGORY_CASES = [
 const TARGET_META_CASES = [
   { name: "web dispatcher metadata", target: "web-rapira-dispatcher", expected: { category: "web", subtitle: "Mixed HTTP · dispatcher" } },
   { name: "db worker metadata", target: "db-rapira-worker", expected: { category: "db", subtitle: "PostgreSQL · worker" } },
+  { name: "db dispatcher fiber metadata", target: "db-rapira-dispatcher-fiber", expected: { category: "db", subtitle: "PostgreSQL · dispatcher + fiber" } },
   { name: "hello dispatcher static metadata", target: "hello-rapira-dispatcher-static", expected: { category: "hello", subtitle: "Hello HTTP · dispatcher + static" } },
   { name: "grpc target metadata", target: "grpc-rapira", expected: { category: "grpc", subtitle: "gRPC echo · dispatcher" } },
   { name: "unknown multi-part target metadata", target: "custom-app", expected: { category: "other", subtitle: "Benchmark · app" } },
