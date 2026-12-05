@@ -68,14 +68,22 @@ function db_pg_execute(\PgSql\Connection $conn, mixed $sock, string $stmt, array
         }
     }
 
-    // pg_connection_busy() calls PQconsumeInput() and PQisBusy() in one step (ext/pgsql/pgsql.c).
-    do {
-        \Fiber::suspend(['r', $sock]);
-    } while (pg_connection_busy($conn));
-
-    $res = pg_get_result($conn);
-    // Drain until pg_get_result() returns false so the connection accepts the next async query.
-    while (pg_get_result($conn) !== false) {
+    // Wait for the first readable event, then check pg_connection_busy() before every pg_get_result()
+    // so a trailing ReadyForQuery split across TCP packets never blocks the worker thread.
+    \Fiber::suspend(['r', $sock]);
+    $res = false;
+    while (true) {
+        while (pg_connection_busy($conn)) {
+            \Fiber::suspend(['r', $sock]);
+        }
+        $next = pg_get_result($conn);
+        if ($next === false) {
+            break;
+        }
+        if ($res !== false) {
+            pg_free_result($res);
+        }
+        $res = $next;
     }
     if ($res === false || pg_result_status($res) !== PGSQL_TUPLES_OK) {
         throw new \RuntimeException('pg_get_result failed: ' . pg_last_error($conn));
