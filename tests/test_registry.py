@@ -52,7 +52,11 @@ TARGET_ERROR_CASES = [
     {"name": "non-table env", "toml": "[t]\n" + BASE + 'env = "always_on"\n', "message": "env must be a table"},
     {"name": "non-string env value", "toml": "[t]\n" + BASE + "[t.env]\nOTEL_TRACES_SAMPLER = 1\n", "message": "value must be a string"},
     {"name": "invalid env key", "toml": "[t]\n" + BASE + '[t.env]\n"bad-key" = "1"\n', "message": "invalid env key"},
+    {"name": "lowercase env key", "toml": "[t]\n" + BASE + '[t.env]\notel_sampler = "1"\n', "message": "invalid env key"},
+    {"name": "empty env key", "toml": "[t]\n" + BASE + '[t.env]\n"" = "1"\n', "message": "invalid env key"},
     {"name": "env overrides DB_HOST", "toml": "[t]\n" + BASE + '[t.env]\nDB_HOST = "10.0.0.1"\n', "message": "env cannot override DB_HOST"},
+    {"name": "env overrides OTEL_SINK_PORT", "toml": "[t]\n" + BASE + '[t.env]\nOTEL_SINK_PORT = "4319"\n', "message": "env cannot override OTEL_SINK_PORT"},
+    {"name": "env overrides BENCH", "toml": "[t]\n" + BASE + '[t.env]\nBENCH = "/tmp/bench"\n', "message": "env cannot override BENCH"},
 ]
 
 

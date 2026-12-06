@@ -12,6 +12,9 @@ MIN_DURATION_S = 15
 STAGE_KINDS = ("rate", "cap")
 BUILDS = ("base", "new")
 ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+RESERVED_ENV_KEYS = frozenset(
+    {"BENCH", "DB_HOST", "GRPC_VENDOR", "LLVM_PROFILE_FILE", "OTEL_SINK_PORT", "PHPRC", "PHP_INI_SCAN_DIR", "PORT", "RIG"}
+)
 
 
 class SuiteError(ValueError):
@@ -81,8 +84,8 @@ def _validate_env(name: str, raw: object) -> dict[str, str]:
     for key, value in raw.items():
         if not isinstance(key, str) or not ENV_NAME_RE.fullmatch(key):
             raise SuiteError(f"target {name}: invalid env key {key!r}")
-        if key == "DB_HOST":
-            raise SuiteError(f"target {name}: env cannot override DB_HOST")
+        if key in RESERVED_ENV_KEYS:
+            raise SuiteError(f"target {name}: env cannot override {key}")
         if not isinstance(value, str):
             raise SuiteError(f"target {name}: env {key} value must be a string")
         env[key] = value

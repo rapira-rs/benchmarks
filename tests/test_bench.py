@@ -1011,6 +1011,13 @@ class PlanRunTest(unittest.TestCase):
                 "expect_env_key": True,
             },
             {
+                "name": "env value with spaces and metacharacters is shell-quoted",
+                "rig": RIG,
+                "env": {"OTEL_RESOURCE_ATTRIBUTES": "env=bench;note=a b"},
+                "start_prefix": "OTEL_RESOURCE_ATTRIBUTES='env=bench;note=a b' ",
+                "expect_env_key": True,
+            },
+            {
                 "name": "empty env omits env field in run.json",
                 "rig": RIG,
                 "env": {},
@@ -1045,11 +1052,13 @@ class PlanRunTest(unittest.TestCase):
                 run = json.loads(path.read_text())
                 start_cmds = [cmd for host, cmd in boxes.calls if host == "server" and "target.sh start" in cmd]
                 self.assertTrue(all(cmd.startswith(case["start_prefix"] + START) for cmd in start_cmds), start_cmds)
-                cell_target = run["cells"][0]["target"]
-                if case["expect_env_key"]:
-                    self.assertEqual(cell_target["env"], case["env"])
-                else:
-                    self.assertNotIn("env", cell_target)
+                self.assertEqual(tgt.env, case["env"])
+                for cell in run["cells"]:
+                    cell_target = cell["target"]
+                    if case["expect_env_key"]:
+                        self.assertEqual(cell_target["env"], case["env"])
+                    else:
+                        self.assertNotIn("env", cell_target)
 
     def test_server_versions_reads_db_json_when_db_present(self):
         db_host = Host("db", "3.0.0.4", "10.0.0.4")
