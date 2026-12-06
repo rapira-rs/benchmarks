@@ -70,7 +70,7 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
         while remaining > 0:
             chunk = self.rfile.read(min(DRAIN_CHUNK_BYTES, remaining))
             if not chunk:
-                break
+                raise ValueError("truncated request body")
             drained += len(chunk)
             remaining -= len(chunk)
         return drained
@@ -79,8 +79,8 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
         drained = 0
         while True:
             line = self.rfile.readline(65536)
-            if not line:
-                break
+            if not line or not line.endswith(b"\n"):
+                raise ValueError("truncated chunk size line")
             size_token = line.split(b";", 1)[0].strip()
             if not size_token:
                 raise ValueError("empty chunk size line")
@@ -90,11 +90,15 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
             if chunk_size == 0:
                 while True:
                     trailer = self.rfile.readline(65536)
-                    if not trailer or trailer in (b"\r\n", b"\n"):
+                    if not trailer or not trailer.endswith(b"\n"):
+                        raise ValueError("truncated chunk trailer")
+                    if trailer in (b"\r\n", b"\n"):
                         break
                 break
             drained += self._drain_exact(chunk_size)
-            self.rfile.readline(65536)
+            crlf = self.rfile.readline(65536)
+            if crlf not in (b"\r\n", b"\n"):
+                raise ValueError("invalid chunk terminator")
         return drained
 
     def _drain_body(self) -> int:
@@ -125,6 +129,7 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self.close_connection = True
                 self.send_response(400)
+                self.send_header("Connection", "close")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return

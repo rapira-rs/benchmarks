@@ -525,6 +525,9 @@ class BoxLifecycleTests(unittest.TestCase):
                     self.assertNotIn(sink_pid, masters)
                     self.assertNotIn(sink_pid, workers)
                 self.assert_success(self.target("stop", TAG))
+                log_out = self.target("log", TAG)
+                self.assert_success(log_out)
+                self.assertEqual(log_out.stdout, "")
                 if case.get("otel"):
                     self.assert_stopped(masters + workers + [sink_pid])
                     self.assertFalse(listening(4318))
@@ -534,6 +537,20 @@ class BoxLifecycleTests(unittest.TestCase):
                 else:
                     self.assert_stopped(masters + workers)
                     self.assertFalse(sink_pid_file.exists())
+
+    def test_failed_render_on_otel_template_does_not_start_sink(self):
+        self.reset()
+        broken = RIG / "servers/rapira/broken-otel.toml.tpl"
+        broken.write_text('[otel]\nendpoint = "@@OTEL_ENDPOINT@@"\nextra = "@@UNREPLACED@@"\n')
+        result = self.target(
+            "start", TAG, PROCS, BENCH / "rapira/abc1234",
+            "dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/broken-otel.toml.tpl",
+        )
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("placeholder without a value", result.stderr)
+        self.assertEqual([], self.leftovers())
+        self.assertFalse(listening(4318))
+        self.assertFalse((BENCH / f"run/otel-sink-{TAG}.pid").exists())
 
     def test_failed_start_leaves_nothing(self):
         for case in FAIL_CASES:

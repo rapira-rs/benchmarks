@@ -198,7 +198,7 @@ fail() {
   echo "ERROR: $tag: $*" >&2
   # shellcheck disable=SC2046
   kill -KILL $(pids_of "$tag") 2>/dev/null || true
-  stop_otel_sink "$tag" 2>/dev/null || true
+  stop_otel_sink "$tag" || true
   # The kernel frees the port a moment after the kill.
   wait_port_free 10 || true
   rm -f "$BENCH/run/$tag".*.pid
@@ -367,7 +367,8 @@ stop_pid() {
   done
   # shellcheck disable=SC2086
   if kill -0 $tree 2>/dev/null; then
-    die "$tag: a process of $name is alive after KILL"
+    echo "ERROR: $tag: a process of $name is alive after KILL" >&2
+    return 1
   fi
   rm -f "$file"
 }
