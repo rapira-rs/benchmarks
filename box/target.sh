@@ -16,7 +16,7 @@ start() {
   entry=$(expand_path "$4")
   case "$mode" in
   worker | classic | dispatcher) ;;
-  grpc) tpl=servers/rapira/grpc.toml.tpl ;;
+  grpc) tpl=${5:-servers/rapira/grpc.toml.tpl} ;;
   *) die "unknown rapira mode $mode" ;;
   esac
   tpl=$(rig_path "$tpl")
@@ -27,7 +27,10 @@ start() {
     pool_key=workers
   fi
   ensure_port_free
-  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "POOL_KEY=$pool_key" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG" "DB_HOST=${DB_HOST:-127.0.0.1}"
+  if grep -q '@@OTEL_ENDPOINT@@' "$tpl"; then
+    start_otel_sink "$tag"
+  fi
+  render "$tpl" "$toml" "LISTEN=:$PORT" "ENTRY=$entry" "MODE=$mode" "POOL_KEY=$pool_key" "PROCS=$procs" "ROOT=$RIG/apps/hello" "RIG=$RIG" "DB_HOST=${DB_HOST:-127.0.0.1}" "OTEL_ENDPOINT=http://127.0.0.1:$OTEL_SINK_PORT"
   launch rapira "$tag" "$bin" serve "$toml"
   wait_listener "$tag" "$bin"
   if [ "$mode" = grpc ]; then
@@ -46,9 +49,12 @@ start)
   start "$@"
   ;;
 stop)
-  # rapira drains on INT.
+  # rapira drains on INT and flushes pending OTel spans before the sink stops.
+  port_ok=1
   stop_pid rapira "$tag" INT 45
-  wait_port_free 20 || die "$tag: :$PORT is busy after the stop"
+  wait_port_free 20 || port_ok=0
+  stop_otel_sink "$tag" || exit 1
+  [ "$port_ok" = 1 ] || die "$tag: :$PORT is busy after the stop"
   ;;
 probe)
   # The worker ids: child pids for NTS builds, or rapira-{http,grpc}-* thread ids for ZTS builds.

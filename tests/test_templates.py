@@ -141,6 +141,50 @@ TOML_CASES = [
             "log": {"level": "warn"},
         },
     },
+    {
+        "name": "rapira http dispatcher ZTS with otel",
+        "path": "servers/rapira/http-otel.toml.tpl",
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "workers": 8},
+            },
+            "otel": {"endpoint": "http://127.0.0.1:4318", "protocol": "http/protobuf", "service_name": "rapira-bench"},
+            "log": {"level": "warn", "targets": {"opentelemetry_sdk": "error"}},
+        },
+    },
+    {
+        "name": "rapira web dispatcher ZTS with compress, static, and otel",
+        "path": "servers/rapira/web-otel.toml.tpl",
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "expected": {
+            "http": {
+                "listen": ":8080",
+                "middleware": ["compress", "static"],
+                "compress": {"min_size": 1024, "gzip_level": 4, "zstd_level": 3},
+                "static": {"root": RIG + "/apps/web/public"},
+                "pool": {"entrypoint": RIG + "/apps/web/dispatcher.php", "mode": "dispatcher", "workers": 8},
+            },
+            "otel": {"endpoint": "http://127.0.0.1:4318", "protocol": "http/protobuf", "service_name": "rapira-bench"},
+            "log": {"level": "warn", "targets": {"opentelemetry_sdk": "error"}},
+        },
+    },
+    {
+        "name": "rapira grpc ZTS with otel",
+        "path": "servers/rapira/grpc-otel.toml.tpl",
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "expected": {
+            "grpc": {
+                "listen": ":8080",
+                "descriptor_set": RIG + "/apps/grpc/bench.binpb",
+                "services": ["bench.v1.EchoService"],
+                "pool": {"entrypoint": RIG + "/apps/grpc/php/dispatcher.php", "mode": "dispatcher", "workers": 8},
+            },
+            "otel": {"endpoint": "http://127.0.0.1:4318", "protocol": "http/protobuf", "service_name": "rapira-bench"},
+            "log": {"level": "warn", "targets": {"opentelemetry_sdk": "error"}},
+        },
+    },
 ]
 
 BODY_CASES = [
