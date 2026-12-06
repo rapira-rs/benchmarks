@@ -6,6 +6,7 @@ RIG=${RIG:-$HOME/bench-rig}
 HELPER=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper.py
 # The one place of the target port on the boxes.
 PORT=8080
+OTEL_SINK_PORT=${OTEL_SINK_PORT:-4318}
 # Every PHP process loads only the shared php.ini (PHP_INI_SCAN_DIR="" disables /etc/php.d overrides).
 # The gRPC entry loads the protobuf runtime from GRPC_VENDOR.
 export PHPRC=$BENCH/php.ini
@@ -128,20 +129,23 @@ build_rapira() {
 }
 
 port_busy() {
-  ss -HltnO "sport = :$PORT" | grep -q .
+  local port=${1:-$PORT}
+  ss -HltnO "sport = :$port" | grep -q .
 }
 
 ensure_port_free() {
-  if port_busy; then
-    ss -Hltnp "sport = :$PORT" >&2 || true
-    die ":$PORT is busy"
+  local port=${1:-$PORT}
+  if port_busy "$port"; then
+    ss -Hltnp "sport = :$port" >&2 || true
+    die ":$port is busy"
   fi
 }
 
-# wait_port_free SECONDS waits until nothing listens on :$PORT.
+# wait_port_free SECONDS [PORT] waits until nothing listens on :PORT.
 wait_port_free() {
-  for _ in $(seq 1 $(($1 * 2))); do
-    port_busy || return 0
+  local seconds=$1 port=${2:-$PORT}
+  for _ in $(seq 1 $((seconds * 2))); do
+    port_busy "$port" || return 0
     sleep 0.5
   done
   return 1
@@ -184,18 +188,72 @@ pss_kb() {
 # fail TAG MESSAGE prints the last log lines of TAG and then the error, kills the processes of TAG,
 # removes its pid files, and exits 1.
 fail() {
-  local tag=$1 file
+  local tag=$1 file sink_log
   shift
   for file in "$BENCH/log/$tag".*.log; do
     [ -f "$file" ] && tail -5 "$file" >&2
   done
+  sink_log=$BENCH/log/otel-sink-$tag.log
+  [ -f "$sink_log" ] && tail -5 "$sink_log" >&2
   echo "ERROR: $tag: $*" >&2
   # shellcheck disable=SC2046
   kill -KILL $(pids_of "$tag") 2>/dev/null || true
+  stop_otel_sink "$tag" || true
   # The kernel frees the port a moment after the kill.
   wait_port_free 10 || true
   rm -f "$BENCH/run/$tag".*.pid
   exit 1
+}
+
+# start_otel_sink TAG starts the local OTLP HTTP/1.1 sink for TAG on 127.0.0.1:$OTEL_SINK_PORT.
+# Uses separate pid and log prefixes so pids_of, probe, mem, and log read only Rapira processes.
+start_otel_sink() {
+  local tag=$1 pid_file log_file sink_pid
+  pid_file=$BENCH/run/otel-sink-$tag.pid
+  log_file=$BENCH/log/otel-sink-$tag.log
+  ensure_port_free "$OTEL_SINK_PORT"
+  (
+    cd "$BENCH/run" || exit 1
+    exec nohup python3 "$RIG/box/otel-sink.py" 127.0.0.1 "$OTEL_SINK_PORT"
+  ) </dev/null >"$log_file" 2>&1 &
+  sink_pid=$!
+  echo "$sink_pid" >"$pid_file"
+  for _ in $(seq 1 20); do
+    if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$OTEL_SINK_PORT/healthz"; then
+      return 0
+    fi
+    kill -0 "$sink_pid" 2>/dev/null || fail "$tag" "otel sink pid $sink_pid exited before it listened on :$OTEL_SINK_PORT"
+    sleep 0.5
+  done
+  fail "$tag" "otel sink pid $sink_pid did not listen on :$OTEL_SINK_PORT"
+}
+
+# stop_otel_sink TAG stops the OTLP sink for TAG if running and waits for :$OTEL_SINK_PORT.
+stop_otel_sink() {
+  local tag=$1 pid_file sink_pid
+  pid_file=$BENCH/run/otel-sink-$tag.pid
+  [ -f "$pid_file" ] || return 0
+  sink_pid=$(cat "$pid_file")
+  kill -TERM "$sink_pid" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    kill -0 "$sink_pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  kill -KILL "$sink_pid" 2>/dev/null || true
+  for _ in $(seq 1 10); do
+    kill -0 "$sink_pid" 2>/dev/null || break
+    sleep 0.5
+  done
+  if kill -0 "$sink_pid" 2>/dev/null; then
+    echo "ERROR: $tag: otel sink pid $sink_pid is alive after KILL" >&2
+    return 1
+  fi
+  rm -f "$pid_file"
+  if ! wait_port_free 10 "$OTEL_SINK_PORT"; then
+    echo "ERROR: $tag: :$OTEL_SINK_PORT is busy after stopping otel-sink" >&2
+    return 1
+  fi
+  return 0
 }
 
 # launch NAME TAG BIN ARGS... starts BIN with ARGS in the background in $BENCH/run. It writes the
@@ -309,7 +367,8 @@ stop_pid() {
   done
   # shellcheck disable=SC2086
   if kill -0 $tree 2>/dev/null; then
-    die "$tag: a process of $name is alive after KILL"
+    echo "ERROR: $tag: a process of $name is alive after KILL" >&2
+    return 1
   fi
   rm -f "$file"
 }

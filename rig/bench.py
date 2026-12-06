@@ -191,7 +191,10 @@ def suite_record(suite: Suite, path: Path) -> dict:
 
 
 def target_record(target: Target) -> dict:
-    return {**asdict(target), "start": list(target.start)}
+    record = {**asdict(target), "start": list(target.start)}
+    if not record["env"]:
+        del record["env"]
+    return record
 
 
 def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[Host, str]]:
@@ -335,11 +338,19 @@ def worker_probe(boxes: Boxes, rig: Rig, cell: dict) -> tuple[list[int], int]:
         raise CellVoid(f"worker probe: {exc}") from exc
 
 
+def start_env_prefix(rig: Rig, target: Target) -> str:
+    """Return shell-escaped KEY=VAL environment prefixes for target.env and DB_HOST."""
+    env = dict(target.env)
+    if rig.db is not None:
+        env["DB_HOST"] = rig.db.private_ip
+    if not env:
+        return ""
+    return " ".join(f"{key}={shlex.quote(value)}" for key, value in sorted(env.items())) + " "
+
+
 def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: Path, processes: int, binary_dir: str) -> None:
     """Start the target from the rapira binary in binary_dir and copy its rendered configs."""
-    cmd = box_cmd("target.sh", "start", cell["key"], processes, binary_dir, *target.start)
-    if rig.db is not None:
-        cmd = f"DB_HOST={shlex.quote(rig.db.private_ip)} {cmd}"
+    cmd = start_env_prefix(rig, target) + box_cmd("target.sh", "start", cell["key"], processes, binary_dir, *target.start)
     try:
         out = boxes.run(rig.server, cmd)
     except SshError as exc:

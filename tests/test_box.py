@@ -51,6 +51,7 @@ import struct
 import sys
 import threading
 import tomllib
+import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -66,6 +67,18 @@ workers = pool["workers"] if zts else pool["processes"]
 if os.environ.get("BOX_STUB_SHORT") == "1":
     workers -= 1
 host, port = listen.rsplit(":", 1)
+
+
+def post_otel_span():
+    if "otel" in config and os.environ.get("BOX_STUB_OTEL_POST") == "1":
+        req = urllib.request.Request(
+            config["otel"]["endpoint"].rstrip("/") + "/v1/traces",
+            data=b"\x0a\x00",
+            headers={"Content-Type": "application/x-protobuf"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            resp.read()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -109,6 +122,7 @@ class GrpcHandler(socketserver.BaseRequestHandler):
 
 
 server = HTTPServer((host or "0.0.0.0", int(port)), GrpcHandler if grpc else Handler)
+post_otel_span()
 Path("/opt/bench/run/stub-started").touch()
 
 if zts:
@@ -124,6 +138,7 @@ if zts:
         threading.Thread(target=run_worker, args=(index,), daemon=True).start()
 
     def stop_zts(_signum, _frame):
+        post_otel_span()
         stop_event.set()
         os._exit(0)
 
@@ -250,6 +265,46 @@ LIFECYCLE_CASES = [
         "workers": PROCS,
         "stub_only": True,
     },
+    {
+        "name": "rapira ZTS http otel starts and stops local sink",
+        "bindir": "abc1234",
+        "zts": True,
+        "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"],
+        "env": {"OTEL_TRACES_SAMPLER": "always_on", "BOX_STUB_OTEL_POST": "1"},
+        "configs": {"toml": [
+            'mode = "dispatcher"',
+            "workers = 2",
+            "[otel]",
+            'endpoint = "http://127.0.0.1:4318"',
+            'protocol = "http/protobuf"',
+            'service_name = "rapira-bench"',
+            'opentelemetry_sdk = "error"',
+        ]},
+        "probe": HELLO,
+        "workers": PROCS,
+        "stub_only": True,
+        "otel": True,
+    },
+    {
+        "name": "rapira ZTS grpc otel respects custom template and runs local sink",
+        "bindir": "abc1234",
+        "zts": True,
+        "args": ["grpc", "@RIG@/apps/grpc/php/dispatcher.php", "@RIG@/servers/rapira/grpc-otel.toml.tpl"],
+        "env": {"OTEL_TRACES_SAMPLER": "always_on", "BOX_STUB_OTEL_POST": "1"},
+        "configs": {"toml": [
+            "[grpc]",
+            f'descriptor_set = "{RIG}/apps/grpc/bench.binpb"',
+            f'entrypoint = "{RIG}/apps/grpc/php/dispatcher.php"',
+            "workers = 2",
+            "[otel]",
+            'endpoint = "http://127.0.0.1:4318"',
+            'opentelemetry_sdk = "error"',
+        ]},
+        "probe": None,
+        "workers": PROCS,
+        "stub_only": True,
+        "otel": True,
+    },
 ]
 
 FAIL_CASES = [
@@ -282,6 +337,26 @@ FAIL_CASES = [
         "error": ":8080 is busy",
         "stub_started": False,
         "stub_only": False,
+    },
+    {
+        "name": "rapira otel sink port busy",
+        "bindir": "abc1234",
+        "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"],
+        "env": {"OTEL_TRACES_SAMPLER": "always_on"},
+        "hold_before": 4318,
+        "error": ":4318 is busy",
+        "stub_started": False,
+        "stub_only": False,
+    },
+    {
+        "name": "rapira otel worker count failure cleans up sink",
+        "bindir": "abc1234",
+        "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"],
+        "env": {"BOX_STUB_SHORT": "1", "OTEL_TRACES_SAMPLER": "always_on"},
+        "hold_before": None,
+        "error": "rapira has 1 workers, expected 2",
+        "stub_started": True,
+        "stub_only": True,
     },
     {
         "name": "rapira unknown mode",
@@ -361,13 +436,13 @@ class BoxLifecycleTests(unittest.TestCase):
         (BENCH / "apps/grpc/vendor/autoload.php").write_text("<?php\n")
 
     def force_cleanup(self):
-        subprocess.run(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "opt/bench"], check=False)
+        subprocess.run(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "opt/bench|otel-sink[.]py"], check=False)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and self.leftovers():
             time.sleep(0.05)
 
     def leftovers(self):
-        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "opt/bench"], capture_output=True, text=True, check=False).stdout.split()
+        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "opt/bench|otel-sink[.]py"], capture_output=True, text=True, check=False).stdout.split()
 
     def target(self, *arguments, env=None):
         return subprocess.run(
@@ -441,8 +516,41 @@ class BoxLifecycleTests(unittest.TestCase):
                 rss, pss = (int(value) for value in memory.stdout.split())
                 self.assertGreater(rss, 0)
                 self.assertGreater(pss, 0)
+                sink_pid_file = BENCH / f"run/otel-sink-{TAG}.pid"
+                sink_pid = None
+                if case.get("otel"):
+                    self.assertTrue(sink_pid_file.is_file())
+                    sink_pid = int(sink_pid_file.read_text())
+                    self.assertTrue(listening(4318))
+                    self.assertNotIn(sink_pid, masters)
+                    self.assertNotIn(sink_pid, workers)
                 self.assert_success(self.target("stop", TAG))
-                self.assert_stopped(masters + workers)
+                log_out = self.target("log", TAG)
+                self.assert_success(log_out)
+                self.assertEqual(log_out.stdout, "")
+                if case.get("otel"):
+                    self.assert_stopped(masters + workers + [sink_pid])
+                    self.assertFalse(listening(4318))
+                    self.assertFalse(sink_pid_file.exists())
+                    sink_log = (BENCH / f"log/otel-sink-{TAG}.log").read_text()
+                    self.assertIn("posts=2 bytes=4", sink_log)
+                else:
+                    self.assert_stopped(masters + workers)
+                    self.assertFalse(sink_pid_file.exists())
+
+    def test_failed_render_on_otel_template_does_not_start_sink(self):
+        self.reset()
+        broken = RIG / "servers/rapira/broken-otel.toml.tpl"
+        broken.write_text('[otel]\nendpoint = "@@OTEL_ENDPOINT@@"\nextra = "@@UNREPLACED@@"\n')
+        result = self.target(
+            "start", TAG, PROCS, BENCH / "rapira/abc1234",
+            "dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/broken-otel.toml.tpl",
+        )
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertIn("placeholder without a value", result.stderr)
+        self.assertEqual([], self.leftovers())
+        self.assertFalse(listening(4318))
+        self.assertFalse((BENCH / f"run/otel-sink-{TAG}.pid").exists())
 
     def test_failed_start_leaves_nothing(self):
         for case in FAIL_CASES:
@@ -463,6 +571,9 @@ class BoxLifecycleTests(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertEqual([], self.leftovers())
                 self.assert_stopped([])
+                self.assertFalse((BENCH / f"run/otel-sink-{TAG}.pid").exists())
+                if case["hold_before"] != 4318:
+                    self.assertFalse(listening(4318))
 
 
 class ReplyHandler(BaseHTTPRequestHandler):

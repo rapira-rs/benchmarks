@@ -1,5 +1,6 @@
 """Load the target registry and a suite file, and plan the cells of a run."""
 
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +11,10 @@ PROTOS = ("http1", "grpc")
 MIN_DURATION_S = 15
 STAGE_KINDS = ("rate", "cap")
 BUILDS = ("base", "new")
+ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+RESERVED_ENV_KEYS = frozenset(
+    {"BENCH", "DB_HOST", "GRPC_VENDOR", "LLVM_PROFILE_FILE", "OTEL_SINK_PORT", "PHPRC", "PHP_INI_SCAN_DIR", "PORT", "RIG"}
+)
 
 
 class SuiteError(ValueError):
@@ -28,6 +33,7 @@ class Target:
     body: str | None = None
     script: str | None = None
     probes: str | None = None
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -71,9 +77,26 @@ class PlannedCell:
         return f"r{self.round_no}-{self.build}-{self.stage}-{self.target.name}"
 
 
+def _validate_env(name: str, raw: object) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise SuiteError(f"target {name}: env must be a table")
+    env: dict[str, str] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or not ENV_NAME_RE.fullmatch(key):
+            raise SuiteError(f"target {name}: invalid env key {key!r}")
+        if key in RESERVED_ENV_KEYS:
+            raise SuiteError(f"target {name}: env cannot override {key}")
+        if not isinstance(value, str):
+            raise SuiteError(f"target {name}: env {key} value must be a string")
+        env[key] = value
+    return env
+
+
 def _target(name: str, table: dict) -> Target:
     fields = dict(table)
     fields["start"] = tuple(fields.get("start", ()))
+    if "env" in fields:
+        fields["env"] = _validate_env(name, fields["env"])
     try:
         target = Target(name=name, **fields)
     except TypeError as exc:

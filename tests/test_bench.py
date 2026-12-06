@@ -993,6 +993,73 @@ class PlanRunTest(unittest.TestCase):
         self.assertTrue(all(cmd.startswith("DB_HOST=10.0.0.4 ") for cmd in start_cmds), start_cmds)
         self.assertEqual([shlex.split(cmd)[5] for cmd in start_cmds], ["32", "32", "32", "24", "24"])
 
+    def test_target_env_prefixes_start_and_records_non_empty_env(self):
+        db_host = Host("db", "3.0.0.4", "10.0.0.4")
+        cases = [
+            {
+                "name": "otel env without db prefixes target.sh start and records env",
+                "rig": RIG,
+                "env": {"OTEL_TRACES_SAMPLER": "always_on"},
+                "start_prefix": "OTEL_TRACES_SAMPLER=always_on ",
+                "expect_env_key": True,
+            },
+            {
+                "name": "otel env with db sorts keys cleanly",
+                "rig": replace(RIG, db=db_host, db_type="c3d-highcpu-8"),
+                "env": {"OTEL_TRACES_SAMPLER": "always_off"},
+                "start_prefix": "DB_HOST=10.0.0.4 OTEL_TRACES_SAMPLER=always_off ",
+                "expect_env_key": True,
+            },
+            {
+                "name": "env value with spaces and metacharacters is shell-quoted",
+                "rig": RIG,
+                "env": {"OTEL_RESOURCE_ATTRIBUTES": "env=bench;note=a b"},
+                "start_prefix": "OTEL_RESOURCE_ATTRIBUTES='env=bench;note=a b' ",
+                "expect_env_key": True,
+            },
+            {
+                "name": "empty env omits env field in run.json",
+                "rig": RIG,
+                "env": {},
+                "start_prefix": "",
+                "expect_env_key": False,
+            },
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                tgt = replace(WORKER, env=case["env"])
+                s = Suite(
+                    name="test", rounds=1, smoke=False, connections={"http1": 1000, "grpc": 100}, grpc_streams=100,
+                    targets=(tgt,),
+                    stages={
+                        "rate": Stage(warmup_s=10, duration_s=60, processes=None, rates={tgt.name: 250000}),
+                        "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={tgt.name: 300000}),
+                    },
+                )
+                prefix_len = len(shlex.split(case["start_prefix"]))
+                table = replies({
+                    ("server", case["start_prefix"] + START): (
+                        lambda cmd, _n=prefix_len: f"config=/opt/bench/run/{shlex.split(cmd)[_n + 3]}.toml\npid=100\n"
+                    ),
+                })
+                if case["rig"].db is not None:
+                    table[("db", SNAPSHOT)] = window_counter(35, 100)
+                boxes = FakeBoxes(table)
+                path = run_suite(
+                    case["rig"], s, boxes, Path(tmp), suite_path=SUITE_FILE, run_id="r-env", builds=BUILDS,
+                    servers={}, apps={}, server_vcpus=SERVER_VCPUS, loader_threads=THREADS,
+                )
+                run = json.loads(path.read_text())
+                start_cmds = [cmd for host, cmd in boxes.calls if host == "server" and "target.sh start" in cmd]
+                self.assertTrue(all(cmd.startswith(case["start_prefix"] + START) for cmd in start_cmds), start_cmds)
+                self.assertEqual(tgt.env, case["env"])
+                for cell in run["cells"]:
+                    cell_target = cell["target"]
+                    if case["expect_env_key"]:
+                        self.assertEqual(cell_target["env"], case["env"])
+                    else:
+                        self.assertNotIn("env", cell_target)
+
     def test_server_versions_reads_db_json_when_db_present(self):
         db_host = Host("db", "3.0.0.4", "10.0.0.4")
         boxes = FakeBoxes({
