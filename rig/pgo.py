@@ -3,7 +3,6 @@
 https://doc.rust-lang.org/rustc/profile-guided-optimization.html
 """
 
-import shlex
 import time
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from rig.bench import (
     load_jobs,
     plan_run,
     probe_cmd,
+    start_env_prefix,
 )
 from rig.merge import merge, parse_result
 from rig.registry import Suite
@@ -52,9 +52,7 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
         tag = f"pgo-{target.name}"
         base_url = f"http://{rig.server.private_ip}:{PORT}"
         procs = stage.workers_for(target.name, server_vcpus)
-        start_cmd = box_cmd("pgo.sh", "start", tag, procs, *target.start)
-        if rig.db is not None:
-            start_cmd = f"DB_HOST={shlex.quote(rig.db.private_ip)} {start_cmd}"
+        start_cmd = start_env_prefix(rig, target) + box_cmd("pgo.sh", "start", tag, procs, *target.start)
         boxes.run(rig.server, start_cmd)
         try:
             probes = boxes.run_many([(loader, probe_cmd(target, base_url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)

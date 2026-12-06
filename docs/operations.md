@@ -93,7 +93,9 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 
 ## Suites and validation
 
-`suites/targets.toml` defines each target (`app`, `mode`, `proto`, `start`, `url`, `expect`, and optional `body`, `script`, and `probes`). A suite file defines `name`, `rounds`, `smoke`, `targets`, optional `base`, `[connections]`, `[grpc]`, `[stages.rate]`, and `[stages.cap]`.
+`suites/targets.toml` defines each target (`app`, `mode`, `proto`, `start`, `url`, `expect`, and optional `body`, `script`, `probes`, and `env`). A suite file defines `name`, `rounds`, `smoke`, `targets`, optional `base`, `[connections]`, `[grpc]`, `[stages.rate]`, and `[stages.cap]`.
+
+Run `SUITE=otel` with OpenTelemetry-capable builds for both `BASE` and `REF` (or `NIGHTLY`), because `suites/otel.toml` stays separate from `suites/ci.toml` (`base = "2aa0751"` predates `[otel]`). Each OTel target sets `OTEL_TRACES_SAMPLER` via `target.env`, starts the local HTTP/1.1 OTLP sink (`box/otel-sink.py` on `127.0.0.1:4318`) with isolated `otel-sink-<tag>` PID and log files, and sets `[log.targets] opentelemetry_sdk = "error"` so synthetic queue-drop warnings do not void `always_on` cells.
 
 The driver rejects a suite before creating instances or a run directory if:
 

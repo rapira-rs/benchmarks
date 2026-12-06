@@ -186,3 +186,29 @@ class RunPgoTest(unittest.TestCase):
         self.assertEqual(starts, [
             "DB_HOST=10.0.0.4 bash bench-rig/box/pgo.sh start pgo-db-rapira-dispatcher 32 dispatcher @RIG@/apps/db/dispatcher.php @RIG@/servers/rapira/db.toml.tpl",
         ])
+
+    def test_run_pgo_passes_target_env(self):
+        otel_target = Target(
+            name="hello-rapira-dispatcher-otel-on", app="hello", mode="dispatcher", proto="http1",
+            start=("dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"),
+            url="/?name=you", expect="apps/hello/expect.txt",
+            env={"OTEL_TRACES_SAMPLER": "always_on"},
+        )
+        otel_suite = Suite(
+            name="test", rounds=1, smoke=False, connections={"http1": 1000, "grpc": 100}, grpc_streams=100,
+            targets=(otel_target,),
+            stages={
+                "rate": Stage(warmup_s=10, duration_s=60, processes=None, rates={otel_target.name: 250000}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={otel_target.name: 300000}),
+            },
+        )
+        boxes = FakeBoxes(replies({
+            **PGO_REPLIES,
+            ("server", f"OTEL_TRACES_SAMPLER=always_on {TRAIN}"): "pid=100\n",
+        }))
+        with tempfile.TemporaryDirectory() as tmp:
+            run_pgo(RIG, otel_suite, boxes, Path(tmp), server_vcpus=SERVER_VCPUS, loader_threads=THREADS)
+        starts = [cmd for host, cmd in boxes.calls if host == "server" and "pgo.sh start" in cmd]
+        self.assertEqual(starts, [
+            "OTEL_TRACES_SAMPLER=always_on bash bench-rig/box/pgo.sh start pgo-hello-rapira-dispatcher-otel-on 8 dispatcher @RIG@/apps/hello/dispatcher.php @RIG@/servers/rapira/http-otel.toml.tpl",
+        ])

@@ -500,7 +500,10 @@ const CATEGORY_CASES = [
   { name: "web dispatcher belongs to web", target: "web-rapira-dispatcher", expected: "web" },
   { name: "db worker belongs to db", target: "db-rapira-worker", expected: "db" },
   { name: "hello static belongs to hello", target: "hello-rapira-dispatcher-static", expected: "hello" },
+  { name: "hello otel belongs to hello", target: "hello-rapira-dispatcher-otel-on", expected: "hello" },
+  { name: "web otel belongs to web", target: "web-rapira-dispatcher-otel-off", expected: "web" },
   { name: "grpc target belongs to grpc", target: "grpc-rapira", expected: "grpc" },
+  { name: "grpc otel belongs to grpc", target: "grpc-rapira-otel-on", expected: "grpc" },
   { name: "unknown prefix belongs to other", target: "custom-app", expected: "other" },
 ];
 
@@ -509,7 +512,11 @@ const TARGET_META_CASES = [
   { name: "db worker metadata", target: "db-rapira-worker", expected: { category: "db", subtitle: "PostgreSQL · worker" } },
   { name: "db dispatcher fiber metadata", target: "db-rapira-dispatcher-fiber", expected: { category: "db", subtitle: "PostgreSQL · dispatcher + fiber" } },
   { name: "hello dispatcher static metadata", target: "hello-rapira-dispatcher-static", expected: { category: "hello", subtitle: "Hello HTTP · dispatcher + static" } },
+  { name: "hello dispatcher otel on metadata", target: "hello-rapira-dispatcher-otel-on", expected: { category: "hello", subtitle: "Hello HTTP · dispatcher + otel + on" } },
+  { name: "web dispatcher otel off metadata", target: "web-rapira-dispatcher-otel-off", expected: { category: "web", subtitle: "Mixed HTTP · dispatcher + otel + off" } },
   { name: "grpc target metadata", target: "grpc-rapira", expected: { category: "grpc", subtitle: "gRPC echo · dispatcher" } },
+  { name: "grpc otel off metadata", target: "grpc-rapira-otel-off", expected: { category: "grpc", subtitle: "gRPC echo · dispatcher + otel + off" } },
+  { name: "grpc otel on metadata", target: "grpc-rapira-otel-on", expected: { category: "grpc", subtitle: "gRPC echo · dispatcher + otel + on" } },
   { name: "unknown multi-part target metadata", target: "custom-app", expected: { category: "other", subtitle: "Benchmark · app" } },
   { name: "single-part target metadata", target: "single", expected: { category: "other", subtitle: "Benchmark" } },
 ];

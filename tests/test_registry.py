@@ -49,6 +49,10 @@ TARGET_ERROR_CASES = [
     {"name": "missing url", "toml": "[t]\n" + BASE.replace('url = "/"\n', ""), "message": "url"},
     {"name": "script on grpc target", "toml": VALID_TARGET + 'script = "apps/web/load.lua"\n', "message": "script requires proto http1"},
     {"name": "probes on grpc target", "toml": VALID_TARGET + 'probes = "apps/web/probes.toml"\n', "message": "probes requires proto http1"},
+    {"name": "non-table env", "toml": "[t]\n" + BASE + 'env = "always_on"\n', "message": "env must be a table"},
+    {"name": "non-string env value", "toml": "[t]\n" + BASE + "[t.env]\nOTEL_TRACES_SAMPLER = 1\n", "message": "value must be a string"},
+    {"name": "invalid env key", "toml": "[t]\n" + BASE + '[t.env]\n"bad-key" = "1"\n', "message": "invalid env key"},
+    {"name": "env overrides DB_HOST", "toml": "[t]\n" + BASE + '[t.env]\nDB_HOST = "10.0.0.1"\n', "message": "env cannot override DB_HOST"},
 ]
 
 
@@ -347,6 +351,10 @@ class LoadTargetsTest(unittest.TestCase):
             },
         )
 
+    def test_target_loads_env(self):
+        got = load_targets(self.write("[t]\n" + BASE + '[t.env]\nOTEL_TRACES_SAMPLER = "always_on"\n'))
+        self.assertEqual(got["t"].env, {"OTEL_TRACES_SAMPLER": "always_on"})
+
     def test_invalid_target(self):
         for case in TARGET_ERROR_CASES:
             with self.subTest(name=case["name"]):
@@ -410,7 +418,18 @@ class ShippedSuitesTest(unittest.TestCase):
         self.assertTrue(suite.base)
         self.assertFalse(suite.smoke)
         self.assertGreaterEqual(suite.rounds, 1)
-        self.assertEqual(set(self.registry) - {t.name for t in suite.targets}, {"db-rapira-dispatcher-fiber"})
+        self.assertEqual(
+            set(self.registry) - {t.name for t in suite.targets},
+            {
+                "db-rapira-dispatcher-fiber",
+                "hello-rapira-dispatcher-otel-off",
+                "hello-rapira-dispatcher-otel-on",
+                "web-rapira-dispatcher-otel-off",
+                "web-rapira-dispatcher-otel-on",
+                "grpc-rapira-otel-off",
+                "grpc-rapira-otel-on",
+            },
+        )
 
     def test_shipped_suites_cover_registry(self):
         covered = set()

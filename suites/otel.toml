@@ -1,0 +1,54 @@
+# OpenTelemetry overhead comparison suite.
+# Requires a Rapira build with [otel] support (rapira-rs/rapira#53) for both base and new.
+name = "otel"
+rounds = 3
+smoke = false
+targets = [
+  "hello-rapira-dispatcher",
+  "hello-rapira-dispatcher-otel-off",
+  "hello-rapira-dispatcher-otel-on",
+  "web-rapira-dispatcher",
+  "web-rapira-dispatcher-otel-off",
+  "web-rapira-dispatcher-otel-on",
+  "grpc-rapira",
+  "grpc-rapira-otel-off",
+  "grpc-rapira-otel-on",
+]
+
+[connections]
+http1 = 1000
+grpc = 100
+
+[grpc]
+streams = 100
+
+[stages.rate]
+warmup_s = 11
+duration_s = 15
+
+[stages.rate.rates]
+hello-rapira-dispatcher = 200000
+hello-rapira-dispatcher-otel-off = 200000
+hello-rapira-dispatcher-otel-on = 200000
+web-rapira-dispatcher = 34000
+web-rapira-dispatcher-otel-off = 34000
+web-rapira-dispatcher-otel-on = 34000
+grpc-rapira = 153000
+grpc-rapira-otel-off = 153000
+grpc-rapira-otel-on = 153000
+
+[stages.cap]
+warmup_s = 5
+duration_s = 15
+processes = 2
+
+[stages.cap.rates]
+hello-rapira-dispatcher = 770000
+hello-rapira-dispatcher-otel-off = 770000
+hello-rapira-dispatcher-otel-on = 770000
+web-rapira-dispatcher = 190000
+web-rapira-dispatcher-otel-off = 190000
+web-rapira-dispatcher-otel-on = 190000
+grpc-rapira = 340000
+grpc-rapira-otel-off = 340000
+grpc-rapira-otel-on = 340000

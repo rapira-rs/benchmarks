@@ -98,3 +98,64 @@ url = "/db?id=1"
 expect = "apps/db/expect/db.json"
 script = "apps/db/load.lua"
 probes = "apps/db/probes.toml"
+
+# OpenTelemetry overhead targets: compare disabled, always_off (W3C traceparent only), and always_on (OTLP export).
+[hello-rapira-dispatcher-otel-off]
+app = "hello"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"]
+url = "/?name=you"
+expect = "apps/hello/expect.txt"
+env = { OTEL_TRACES_SAMPLER = "always_off" }
+
+[hello-rapira-dispatcher-otel-on]
+app = "hello"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"]
+url = "/?name=you"
+expect = "apps/hello/expect.txt"
+env = { OTEL_TRACES_SAMPLER = "always_on" }
+
+[web-rapira-dispatcher-otel-off]
+app = "web"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web-otel.toml.tpl"]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+script = "apps/web/load.lua"
+probes = "apps/web/probes.toml"
+env = { OTEL_TRACES_SAMPLER = "always_off" }
+
+[web-rapira-dispatcher-otel-on]
+app = "web"
+mode = "dispatcher"
+proto = "http1"
+start = ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web-otel.toml.tpl"]
+url = "/api/item?id=1"
+expect = "apps/web/expect/item.json"
+script = "apps/web/load.lua"
+probes = "apps/web/probes.toml"
+env = { OTEL_TRACES_SAMPLER = "always_on" }
+
+[grpc-rapira-otel-off]
+app = "grpc"
+mode = "dispatcher"
+proto = "grpc"
+start = ["grpc", "@RIG@/apps/grpc/php/dispatcher.php", "@RIG@/servers/rapira/grpc-otel.toml.tpl"]
+url = "/bench.v1.EchoService/Echo"
+expect = "apps/grpc/expect.grpc"
+body = "apps/grpc/echo.grpc"
+env = { OTEL_TRACES_SAMPLER = "always_off" }
+
+[grpc-rapira-otel-on]
+app = "grpc"
+mode = "dispatcher"
+proto = "grpc"
+start = ["grpc", "@RIG@/apps/grpc/php/dispatcher.php", "@RIG@/servers/rapira/grpc-otel.toml.tpl"]
+url = "/bench.v1.EchoService/Echo"
+expect = "apps/grpc/expect.grpc"
+body = "apps/grpc/echo.grpc"
+env = { OTEL_TRACES_SAMPLER = "always_on" }
