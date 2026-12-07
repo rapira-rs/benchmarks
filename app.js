@@ -23,10 +23,13 @@ const TIP_OFFSET = 10;
 // holds the A/A results.
 const NOISE_FLOOR_PCT = { capacity: 2.5, p99: 3, rss: 2 };
 // The floors of one target that replace the floor of the measure: the largest |paired delta| of the target in its
-// A/A calibration run, rounded up to 0.5%.
+// A/A calibration run, rounded up to 0.5%. OTel targets inherit their base workload floors until a dedicated OTel
+// A/A calibration run replaces them.
 const TARGET_NOISE_FLOOR_PCT = {
   "grpc-rapira": { p99: 19.5 },
+  "grpc-rapira-otel-on": { p99: 19.5 },
   "web-rapira-dispatcher": { rss: 11.0 },
+  "web-rapira-dispatcher-otel-on": { rss: 11.0 },
   "web-rapira-worker": { rss: 3.5 },
   "db-rapira-dispatcher": { capacity: 4.0 },
 };
