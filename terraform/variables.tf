@@ -71,7 +71,7 @@ variable "image" {
 variable "ttl_minutes" {
   description = "Maximum VM lifetime in minutes. GCE deletes each VM and its boot disk when max_run_duration expires."
   type        = number
-  default     = 90
+  default     = 120
 
   validation {
     condition     = var.ttl_minutes >= 5
