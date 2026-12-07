@@ -2,8 +2,8 @@
 # Every target runs a pair of rate cells and a pair of cap cells in each round: one cell of the base build and one of the new build.
 # A rate is the total req/s of a target over all loaders. By default, the cap stage runs stages.cap.processes workers and the rate stage runs one worker per server vCPU; stages.<kind>.workers overrides the count per target.
 name = "ci"
-# The baseline build: ZTS PHP 8.6 nightly build in the binaries release of this repository.
-base = "2aa0751"
+# The baseline build: ZTS PHP 8.6 nightly build with [otel] support in the binaries release of this repository.
+base = "6b7406e"
 rounds = 3
 smoke = false
 targets = [
@@ -11,8 +11,11 @@ targets = [
   "hello-rapira-worker",
   "hello-rapira-dispatcher",
   "hello-rapira-dispatcher-static",
+  "hello-rapira-dispatcher-otel-on",
   "grpc-rapira",
+  "grpc-rapira-otel-on",
   "web-rapira-dispatcher",
+  "web-rapira-dispatcher-otel-on",
   "web-rapira-worker",
   "db-rapira-dispatcher",
   "db-rapira-worker",
@@ -34,8 +37,11 @@ hello-rapira-classic = 110000
 hello-rapira-worker = 200000
 hello-rapira-dispatcher = 200000
 hello-rapira-dispatcher-static = 150000
+hello-rapira-dispatcher-otel-on = 200000
 grpc-rapira = 153000
+grpc-rapira-otel-on = 153000
 web-rapira-dispatcher = 34000
+web-rapira-dispatcher-otel-on = 34000
 web-rapira-worker = 34000
 db-rapira-dispatcher = 32000
 db-rapira-worker = 32000
@@ -54,8 +60,11 @@ hello-rapira-classic = 270000
 hello-rapira-worker = 750000
 hello-rapira-dispatcher = 770000
 hello-rapira-dispatcher-static = 510000
+hello-rapira-dispatcher-otel-on = 770000
 grpc-rapira = 340000
+grpc-rapira-otel-on = 340000
 web-rapira-dispatcher = 190000
+web-rapira-dispatcher-otel-on = 190000
 web-rapira-worker = 140000
 db-rapira-dispatcher = 80000
 db-rapira-worker = 80000

@@ -2,6 +2,13 @@
 
 Dated records and the decisions the code cannot show. Methodology lives in METHOD.md, operations in docs/operations.md. Numbers from different rigs or instance sizes never mix into one table.
 
+## CI OpenTelemetry targets and baseline rotation, 2026-12-07
+
+- Rotated `base` in `suites/ci.toml` from `2aa0751` to `6b7406e` (`rapira-v0.10.0-nightly.6b7406e-php8.6-linux-x86_64.tar.gz`, which includes `[otel]` support) and added `hello-rapira-dispatcher-otel-on`, `web-rapira-dispatcher-otel-on`, and `grpc-rapira-otel-on` to `suites/ci.toml`.
+- Kept `suites/otel.toml` for full three-way comparisons (disabled, `always_off`, and `always_on`).
+- Increased CI `Run the ci suite` timeout from 80 to 110 minutes, `bench` job timeout and `TTL` from 150 to 180 minutes, and default local `TTL` in `Makefile` and `terraform/variables.tf` from 90 to 120 minutes.
+- Added `grpc-rapira-otel-on` (`19.5%` p99) and `web-rapira-dispatcher-otel-on` (`11.0%` RSS) to `TARGET_NOISE_FLOOR_PCT` in `board/app.js`, inheriting the base workload floors until a dedicated OTel A/A calibration run replaces them.
+
 ## Read-only PostgreSQL database workloads, 2026-12-03
 
 - Added a conditional fourth GCE VM (`c3d-highcpu-8`, `role = "db"`, same `COLLOCATED` placement policy and `threads_per_core = 1`), `box/provision-db.sh` (PostgreSQL 18.6 on Fedora 44, seeded read-only `world` 10,000 rows + `fortune` 12 rows + `VACUUM FREEZE ANALYZE`), `pdo_pgsql` in `ensure_php_zts()`, per-target worker overrides (`stages.<kind>.workers`), and `db-rapira-dispatcher` and `db-rapira-worker` (`apps/db/`, `servers/rapira/db.toml.tpl`).

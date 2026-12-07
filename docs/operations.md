@@ -58,7 +58,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `ROUNDS`: overrides the round count of the suite (must be at least 1).
 - `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`), `DB_TYPE` (`c3d-highcpu-8`): the default rig uses 32 billed vCPUs without database targets, or 40 billed vCPUs when the suite includes a `db` target (`threads_per_core = 1`: 8 physical cores on the server, 4 physical cores per loader, and 4 physical cores on the PostgreSQL VM).
 - `REGION` (`europe-west4`), `ZONE` (`europe-west4-a`), `IMAGE` (optional pinned Fedora 44 GCE image such as `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`; when unset, Terraform resolves the newest `fedora-cloud-44-x86-64` image).
-- `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `90` locally (`150` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
+- `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `120` locally (`180` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
 - `TF_BACKEND`: `local` (default) or `gcs`.
 - `FRAME_POINTERS=1`: adds `-C force-frame-pointers=yes` to server builds for `perf` profiling.
 - `RUN`: run directory for `make report` (defaults to the newest run in `runs/`).
@@ -95,7 +95,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 
 `suites/targets.toml` defines each target (`app`, `mode`, `proto`, `start`, `url`, `expect`, and optional `body`, `script`, `probes`, and `env`). A suite file defines `name`, `rounds`, `smoke`, `targets`, optional `base`, `[connections]`, `[grpc]`, `[stages.rate]`, and `[stages.cap]`.
 
-Run `SUITE=otel` with OpenTelemetry-capable builds for both `BASE` and `REF` (or `NIGHTLY`), because `suites/otel.toml` stays separate from `suites/ci.toml` (`base = "2aa0751"` predates `[otel]`). Each OTel target sets `OTEL_TRACES_SAMPLER` via `target.env`, starts the local HTTP/1.1 OTLP sink (`box/otel-sink.py` on `127.0.0.1:4318`) with isolated `otel-sink-<tag>` PID and log files, and sets `[log.targets] opentelemetry_sdk = "error"` so synthetic queue-drop warnings do not void `always_on` cells.
+`suites/ci.toml` includes the three `*-otel-on` targets against `base = "6b7406e"`. Run `SUITE=otel` with OpenTelemetry-capable builds for both `BASE` and `REF` (or `NIGHTLY`) to run the 9-target comparison of disabled, `always_off`, and `always_on` variants. Each OTel target sets `OTEL_TRACES_SAMPLER` via `target.env`, starts the local HTTP/1.1 OTLP sink (`box/otel-sink.py` on `127.0.0.1:4318`) with isolated `otel-sink-<tag>` PID and log files, and sets `[log.targets] opentelemetry_sdk = "error"` so synthetic queue-drop warnings do not void `always_on` cells.
 
 The driver rejects a suite before creating instances or a run directory if:
 
@@ -141,14 +141,14 @@ gcloud compute images list --project=fedora-cloud --filter="family=fedora-cloud-
 
 Use `TF_BACKEND=gcs` with `TF_CLI_ARGS_init='-backend-config=gcs.tfbackend -backend-config=bucket=<bucket> -backend-config=prefix=<rig>'` for shared state (keep both set for `make down`). CI uses `prefix = "rig"` from `terraform/gcs.tfbackend`; local rigs must not reuse `prefix=rig`.
 
-In `europe-west4`, the 4-VM `ci` rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8` + `1x c3d-highcpu-8` DB) costs about 1.50 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders + 0.30 USD/h DB, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~65 minutes including PGO) costs about 1.63 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
+In `europe-west4`, the 4-VM `ci` rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8` + `1x c3d-highcpu-8` DB) costs about 1.50 USD/hour on demand (about 0.60 USD/h server + 2 x 0.30 USD/h loaders + 0.30 USD/h DB, plus `pd-balanced` boot disks and ephemeral IPv4 addresses). A full CI run (~85 minutes including PGO) costs about 2.13 USD. Every VM boots with native GCE `max_run_duration` and `instance_termination_action = "DELETE"` so Google Cloud deletes the VM and its boot disk automatically if teardown fails.
 
 ## CI workflows and bootstrap
 
 Three workflows run in GitHub Actions:
 
 - `.github/workflows/ci.yml`: runs on every pull request and push to `main`. Four jobs run in parallel: `tests` (`ruff`, `bash -n`, `shellcheck -x`, `php -l`, `node --check`, `make test`), `board-browser` (Playwright Chromium tests), `box-container` (`tests/box.Dockerfile` run with `--init`), and `terraform` (`fmt` and `validate` on `terraform/` and `terraform/ci/`).
-- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 150-minute timeout with step timeouts of 30 min (rig up/provision), 80 min (ci suite), and 25 min (PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
+- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build. Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 180-minute timeout with step timeouts of 30 min (rig up/provision), 110 min (ci suite), and 25 min (PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails.
 - `.github/workflows/pages.yml`: triggered manually by `workflow_dispatch` to redeploy the `gh-pages` branch to GitHub Pages without running a GCE benchmark.
 
 Bootstrap Google Cloud once with `terraform/ci/` (after enabling `compute.googleapis.com`, `iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `storage.googleapis.com`):

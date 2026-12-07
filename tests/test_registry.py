@@ -427,11 +427,8 @@ class ShippedSuitesTest(unittest.TestCase):
             {
                 "db-rapira-dispatcher-fiber",
                 "hello-rapira-dispatcher-otel-off",
-                "hello-rapira-dispatcher-otel-on",
                 "web-rapira-dispatcher-otel-off",
-                "web-rapira-dispatcher-otel-on",
                 "grpc-rapira-otel-off",
-                "grpc-rapira-otel-on",
             },
         )
 
