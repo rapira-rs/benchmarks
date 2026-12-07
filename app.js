@@ -84,7 +84,9 @@ function targetMeta(name) {
     other: "Benchmark",
   }[category];
   if (category === "grpc") {
-    return { category, subtitle: appLabel + " · dispatcher" };
+    const suffix = parts.slice(2);
+    const mode = suffix.length ? "dispatcher + " + suffix.join(" + ") : "dispatcher";
+    return { category, subtitle: appLabel + " · " + mode };
   }
   const suffix = parts.slice(2);
   const mode = suffix.length ? suffix.join(" + ") : parts.slice(1).join(" ");
