@@ -120,6 +120,18 @@
    "status": "complete",
    "smoke": false,
    "pr": 424
+  },
+  {
+   "id": "20261209T184254Z-ci-bdf8ec3",
+   "schema": "rapira-bench-run/4",
+   "started": "2026-12-09T18:42:55Z",
+   "suite": "ci",
+   "rapira_sha": "bdf8ec3b27d25223ba82fbc9e417791b79bbb4b8",
+   "base_sha": "6b7406e292c31f2f5f9b0efa7a438f4b14caf122",
+   "rapira_version": "0.11.0-nightly.bdf8ec3",
+   "status": "complete",
+   "smoke": false,
+   "pr": 427
   }
  ]
 }
