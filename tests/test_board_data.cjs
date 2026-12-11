@@ -238,6 +238,8 @@ const TONE_CASES = [
   { name: "db dispatcher capacity under 4.0% floor is gray", point: makePoint(3, 3.9, 2.0, 5.0), target: "db-rapira-dispatcher", measure: "capacity", rounds: 3, expected: "" },
   { name: "db dispatcher capacity at +4.0% floor is better", point: makePoint(3, 4.0, 2.0, 5.0), target: "db-rapira-dispatcher", measure: "capacity", rounds: 3, expected: "better" },
   { name: "db worker capacity uses 2.5% floor", point: makePoint(3, 2.5, 2.0, 3.5), target: "db-rapira-worker", measure: "capacity", rounds: 3, expected: "better" },
+  { name: "db dispatcher fiber capacity under 2.5% floor is gray", point: makePoint(3, 2.4, 2.0, 3.5), target: "db-rapira-dispatcher-fiber", measure: "capacity", rounds: 3, expected: "" },
+  { name: "db dispatcher fiber capacity uses 2.5% floor", point: makePoint(3, 2.5, 2.0, 3.5), target: "db-rapira-dispatcher-fiber", measure: "capacity", rounds: 3, expected: "better" },
   { name: "grpc otel on p99 under 19.5% floor is gray", point: makePoint(3, 19.4, 17.0, 21.0), target: "grpc-rapira-otel-on", measure: "p99", rounds: 3, expected: "" },
   { name: "grpc otel on p99 at +19.5% floor is worse", point: makePoint(3, 19.5, 17.0, 21.0), target: "grpc-rapira-otel-on", measure: "p99", rounds: 3, expected: "worse" },
   { name: "web dispatcher otel on rss under 11.0% floor is gray", point: makePoint(3, 10.9, 9.0, 12.0), target: "web-rapira-dispatcher-otel-on", measure: "rss", rounds: 3, expected: "" },

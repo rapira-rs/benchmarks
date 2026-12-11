@@ -19,6 +19,7 @@ targets = [
   "web-rapira-worker",
   "db-rapira-dispatcher",
   "db-rapira-worker",
+  "db-rapira-dispatcher-fiber",
 ]
 
 [connections]
@@ -45,10 +46,12 @@ web-rapira-dispatcher-otel-on = 34000
 web-rapira-worker = 34000
 db-rapira-dispatcher = 32000
 db-rapira-worker = 32000
+db-rapira-dispatcher-fiber = 32000
 
 [stages.rate.workers]
 db-rapira-dispatcher = 32
 db-rapira-worker = 32
+db-rapira-dispatcher-fiber = 8
 
 [stages.cap]
 warmup_s = 5
@@ -68,7 +71,9 @@ web-rapira-dispatcher-otel-on = 190000
 web-rapira-worker = 140000
 db-rapira-dispatcher = 80000
 db-rapira-worker = 80000
+db-rapira-dispatcher-fiber = 110000
 
 [stages.cap.workers]
 db-rapira-dispatcher = 8
 db-rapira-worker = 8
+db-rapira-dispatcher-fiber = 8
