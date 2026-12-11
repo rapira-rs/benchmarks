@@ -33,7 +33,7 @@ processes = 2
 
 [stages.cap.rates]
 db-rapira-dispatcher = 80000
-db-rapira-dispatcher-fiber = 80000
+db-rapira-dispatcher-fiber = 110000
 
 [stages.cap.workers]
 db-rapira-dispatcher = 8

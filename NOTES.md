@@ -2,6 +2,21 @@
 
 Dated records and the decisions the code cannot show. Methodology lives in METHOD.md, operations in docs/operations.md. Numbers from different rigs or instance sizes never mix into one table.
 
+## CI Fiber PostgreSQL target and GCE A/A calibration, 2026-12-11
+
+- Added `db-rapira-dispatcher-fiber` (`apps/db/fiber.php`, 32 pooled Fibers and 32 pre-opened non-blocking `ext-pgsql` connections per worker) to `suites/ci.toml` against the active baseline `6b7406e`, which already includes multi-unit `tryReceive()` (`rapira-rs/rapira#413`).
+- Calibration ran on `dev-fiber-cal` (`1x c3d-highcpu-16` server, `2x c3d-highcpu-8` loaders, `1x c3d-highcpu-8` PostgreSQL VM, `europe-west4-a`, `COLLOCATED` placement policy, `threads_per_core = 1`, image `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`, kernel `7.3.3-200.fc44.x86_64`, `NIGHTLY=6b7406e`, `BASE=6b7406e`, `PHP 8.6.1-dev` `php-src@c3ea317`, `PostgreSQL 18.6`).
+- Pass 1 (`20261211T110237Z-fiber-6b7406e`, 1 round, `rate=32000`, `cap=80000`, `workers=8`): `db-rapira-dispatcher-fiber` held `rate=32000` (`p99 = 2.56 -> 2.53 ms`, `RSS = 60.8 -> 60.7 MiB`, `server_busy = 44-45%`, `db_busy = 37%`, `loader_busy = 12-13%`) and achieved `52,956 -> 53,574 req/s` (`+1.2%`) at `cap=80000` (`server_busy = 70-71%`, `db_busy = 96%`, `loader_busy = 13-14%`). Because `80000 < 1.5 * 53574`, updated `cap` rate to `110000` (`ceil_to_10000(2 * achieved_capacity)`) in `suites/fiber.toml`.
+- Pass 2 check (`20261211T110707Z-fiber-6b7406e`, 1 round, `cap=110000`, `workers=8`): `db-rapira-dispatcher-fiber` achieved `53,827 -> 53,640 req/s` (`-0.3%`, `server_busy = 71%`, `db_busy = 96%`, `loader_busy = 14%`) and held `rate=32000` (`server_busy = 44%`, `db_busy = 36-37%`).
+- Full 3-round A/A run (`20261211T111114Z-fiber-6b7406e`, 24/24 ok cells, 0 voids, zero flags) and PGO verification (`python3 -m rig pgo --suite fiber`, producing `merged.profdata` and `pgo.json` across both targets):
+
+| target | rate (req/s) | rate workers | cap (req/s) | cap workers | capacity (base -> new, range) | p99 (base -> new, range) | RSS (base -> new, range) |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| `db-rapira-dispatcher` | 32000 | 32 | 80000 | 8 | 39417 -> 40288 (+0.7%..+2.6%) | 2.52 -> 2.49 ms (-1.7%..+0.2%) | 65.5 -> 65.3 MiB (-0.2%..+0.0%) |
+| `db-rapira-dispatcher-fiber` | 32000 | 8 | 110000 | 8 | 53068 -> 52932 (-0.8%..+0.3%) | 2.50 -> 2.53 ms (-1.1%..+1.0%) | 60.6 -> 60.8 MiB (-1.0%..+0.7%) |
+
+- Maximum `|paired delta|` across all 3 pairs on `db-rapira-dispatcher-fiber` was `0.76%` for capacity, `1.12%` for p99, and `1.04%` for RSS (`1.0%`, `1.5%`, and `1.5%` rounded up to `0.5%`), all below the global `board/app.js` noise floors (`2.5%`, `3.0%`, `2.0%`), so `TARGET_NOISE_FLOOR_PCT` needs no target override. Set `db-rapira-dispatcher-fiber` to `rate = 32000` (8 workers) and `cap = 110000` (8 workers) in `suites/ci.toml`.
+
 ## CI OpenTelemetry targets and baseline rotation, 2026-12-07
 
 - Rotated `base` in `suites/ci.toml` from `2aa0751` to `6b7406e` (`rapira-v0.10.0-nightly.6b7406e-php8.6-linux-x86_64.tar.gz`, which includes `[otel]` support) and added `hello-rapira-dispatcher-otel-on`, `web-rapira-dispatcher-otel-on`, and `grpc-rapira-otel-on` to `suites/ci.toml`.

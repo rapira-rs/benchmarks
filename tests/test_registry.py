@@ -425,7 +425,6 @@ class ShippedSuitesTest(unittest.TestCase):
         self.assertEqual(
             set(self.registry) - {t.name for t in suite.targets},
             {
-                "db-rapira-dispatcher-fiber",
                 "hello-rapira-dispatcher-otel-off",
                 "web-rapira-dispatcher-otel-off",
                 "grpc-rapira-otel-off",
