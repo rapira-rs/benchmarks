@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import re
 import shlex
@@ -718,3 +719,409 @@ class PreparePgoReleaseTest(unittest.TestCase):
             self.assertEqual(prune_out.read_text().splitlines(), ["pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz"])
             self.assertTrue((out_dir / asset).is_file())
             self.assertTrue((out_dir / "pgo-index.json").is_file())
+
+
+def make_pgo_archive(
+    profdata_bytes: bytes,
+    meta: dict,
+    *,
+    extra_member: tuple[str, bytes] | None = None,
+    symlink_member: bool = False,
+) -> tuple[bytes, str, str]:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        if symlink_member:
+            info = tarfile.TarInfo("merged.profdata")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/etc/passwd"
+            tar.addfile(info)
+        else:
+            info = tarfile.TarInfo("merged.profdata")
+            info.size = len(profdata_bytes)
+            tar.addfile(info, io.BytesIO(profdata_bytes))
+        meta_bytes = json.dumps(meta).encode("utf-8")
+        meta_info = tarfile.TarInfo("pgo.json")
+        meta_info.size = len(meta_bytes)
+        tar.addfile(meta_info, io.BytesIO(meta_bytes))
+        if extra_member is not None:
+            name, data = extra_member
+            extra_info = tarfile.TarInfo(name)
+            extra_info.size = len(data)
+            tar.addfile(extra_info, io.BytesIO(data))
+    archive_bytes = buf.getvalue()
+    return archive_bytes, hashlib.sha256(archive_bytes).hexdigest(), hashlib.sha256(profdata_bytes).hexdigest()
+
+
+FETCH_PGO_CASES = [
+    {
+        "name": "selects newest matching profile and writes provenance",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": None,
+    },
+    {
+        "name": "fails closed on toolchain mismatch with PGO=0 and pgo_only hint",
+        "rustc_vv": "rustc 1.101.0 (aaaaaaaaa 2026-12-01)\nrelease: 1.101.0\nLLVM version: 24.0.0\n",
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": r"PGO=0.*pgo_only=true",
+    },
+    {
+        "name": "fails closed on unsupported index schema",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/99",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": "unsupported PGO index schema",
+    },
+    {
+        "name": "fails closed on archive SHA-256 mismatch",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": True,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": "SHA-256 mismatch for pgo-",
+    },
+    {
+        "name": "fails closed on merged.profdata SHA-256 mismatch",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": True,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": "merged.profdata SHA-256 mismatch",
+    },
+    {
+        "name": "fails closed on unexpected archive member",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": ("../escape.txt", b"bad"),
+        "symlink_member": False,
+        "error": "unexpected archive members",
+    },
+    {
+        "name": "fails closed on non-regular symlink archive member",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {},
+        "extra_member": None,
+        "symlink_member": True,
+        "error": "non-regular archive member",
+    },
+    {
+        "name": "fails closed on pgo.json metadata mismatch",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "target": "x86_64-unknown-linux-gnu",
+        "index_schema": "rapira-pgo-index/1",
+        "tamper_archive": False,
+        "tamper_profdata_sha": False,
+        "meta_override": {"sha": "9" * 40},
+        "extra_member": None,
+        "symlink_member": False,
+        "error": "pgo.json sha mismatch",
+    },
+]
+
+PGO_PROVENANCE_CASES = [
+    {
+        "name": "local profdata without sibling pgo.json records local provenance",
+        "exists": True,
+        "sibling": None,
+        "expect_sha": None,
+        "expect_created_at": None,
+        "error": None,
+    },
+    {
+        "name": "local profdata with matching sibling pgo.json copies sha and created_at",
+        "exists": True,
+        "sibling": {
+            "sha": "2" * 40,
+            "target": "x86_64-unknown-linux-gnu",
+            "created_at": "2026-12-15T12:00:00Z",
+            "rustc_release": "1.100.1",
+            "llvm_version": "23.1.5",
+        },
+        "expect_sha": "2" * 40,
+        "expect_created_at": "2026-12-15T12:00:00Z",
+        "error": None,
+    },
+    {
+        "name": "mismatched sibling rustc_release fails closed",
+        "exists": True,
+        "sibling": {
+            "sha": "2" * 40,
+            "target": "x86_64-unknown-linux-gnu",
+            "rustc_release": "1.99.0",
+            "llvm_version": "23.1.5",
+        },
+        "expect_sha": None,
+        "expect_created_at": None,
+        "error": "rustc_release mismatch",
+    },
+    {
+        "name": "mismatched sibling profdata_sha256 fails closed",
+        "exists": True,
+        "sibling": {
+            "target": "x86_64-unknown-linux-gnu",
+            "rustc_release": "1.100.1",
+            "llvm_version": "23.1.5",
+            "profdata_sha256": "0" * 64,
+        },
+        "expect_sha": None,
+        "expect_created_at": None,
+        "error": "profdata_sha256 mismatch",
+    },
+    {
+        "name": "partial sibling pgo.json missing rustc_release fails closed",
+        "exists": True,
+        "sibling": {
+            "target": "x86_64-unknown-linux-gnu",
+            "llvm_version": "23.1.5",
+        },
+        "expect_sha": None,
+        "expect_created_at": None,
+        "error": "rustc_release mismatch",
+    },
+    {
+        "name": "missing profdata file fails closed",
+        "exists": False,
+        "sibling": None,
+        "expect_sha": None,
+        "expect_created_at": None,
+        "error": "does not exist",
+    },
+]
+
+
+class FetchPgoTest(unittest.TestCase):
+    def test_prepare_pgo_release_round_trips_into_fetch_pgo(self):
+        sha = "35af0e31c5bffbe8a085aa3ed543f673b0575741"
+        raw_profdata = b"round-trip-profdata-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pgo_dir = root / "pgo"
+            pgo_dir.mkdir()
+            profdata = pgo_dir / "merged.profdata"
+            profdata.write_bytes(raw_profdata)
+            helper.write_pgo(
+                pgo_dir / "pgo.json",
+                profdata,
+                sha,
+                "x86_64-unknown-linux-gnu",
+                RUSTC_VV_SAMPLE,
+                "LLVM version 23.1.5-rust-1.100.1-stable",
+                "PHP 8.6.1-dev (cli) (ZTS)",
+                "1",
+                "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
+                "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
+                "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
+                ["hello-rapira-worker"],
+            )
+            dist = root / "dist"
+            published = rig_pgo.prepare_pgo_release(pgo_dir, dist, existing_index=None, release_assets=[])
+            got_profdata, got_prov = helper.fetch_pgo(
+                root / "cache",
+                "x86_64-unknown-linux-gnu",
+                RUSTC_VV_SAMPLE,
+                (dist / "pgo-index.json").as_uri(),
+                dist.as_uri(),
+            )
+            self.assertEqual(got_profdata.read_bytes(), raw_profdata)
+            prov = json.loads(got_prov.read_text())
+            self.assertEqual(prov["profile_sha"], sha)
+            self.assertEqual(prov["profile_asset"], published["asset"])
+            self.assertEqual(prov["profile_asset_sha256"], published["asset_sha256"])
+            self.assertEqual(prov["profdata_sha256"], hashlib.sha256(raw_profdata).hexdigest())
+
+    def _build_fixture(self, *, index_schema="rapira-pgo-index/1", tamper_archive=False, tamper_profdata_sha=False, meta_override=None, extra_member=None, symlink_member=False):
+        sha = "2222222222222222222222222222222222222222"
+        profdata_bytes = b"indexed-profdata-new"
+        profdata_sha = hashlib.sha256(profdata_bytes).hexdigest()
+        meta = {
+            "sha": sha,
+            "target": "x86_64-unknown-linux-gnu",
+            "created_at": "2026-12-15T14:00:00Z",
+            "profdata_sha256": profdata_sha,
+            "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "rustc_release": "1.100.1",
+            "llvm_version": "23.1.5",
+            **(meta_override or {}),
+        }
+        archive_bytes, asset_sha, _ = make_pgo_archive(
+            profdata_bytes,
+            meta,
+            extra_member=extra_member,
+            symlink_member=symlink_member,
+        )
+        asset_name = f"pgo-{sha[:7]}-{asset_sha[:8]}-linux-x86_64.tar.gz"
+        older_entry = make_index_entry("1" * 40, "2026-12-14T10:00:00Z")
+        wrong_arch = make_index_entry("3" * 40, "2026-12-15T15:00:00Z", target="aarch64-unknown-linux-gnu")
+        newest_entry = {
+            **make_index_entry(sha, "2026-12-15T14:00:00Z", digest=asset_sha[:8]),
+            "asset": asset_name,
+            "asset_sha256": asset_sha,
+            "profdata_sha256": ("f" * 64) if tamper_profdata_sha else profdata_sha,
+        }
+        index_bytes = json.dumps({"schema": index_schema, "profiles": [older_entry, wrong_arch, newest_entry]}).encode()
+        served_archive = (archive_bytes + b"x") if tamper_archive else archive_bytes
+        urls = {
+            "https://example.test/pgo/pgo-index.json": index_bytes,
+            f"https://example.test/pgo/{asset_name}": served_archive,
+        }
+        return urls, newest_entry, profdata_bytes
+
+    def test_fetch_pgo(self):
+        for case in FETCH_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                urls, entry, profdata_bytes = self._build_fixture(
+                    index_schema=case["index_schema"],
+                    tamper_archive=case["tamper_archive"],
+                    tamper_profdata_sha=case["tamper_profdata_sha"],
+                    meta_override=case["meta_override"],
+                    extra_member=case["extra_member"],
+                    symlink_member=case["symlink_member"],
+                )
+                calls = []
+
+                def fetcher(url, *, _urls=urls, _calls=calls):
+                    _calls.append(url)
+                    return _urls[url]
+
+                out_root = Path(tmp) / "pgo-cache"
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        helper.fetch_pgo(
+                            out_root,
+                            case["target"],
+                            case["rustc_vv"],
+                            "https://example.test/pgo/pgo-index.json",
+                            "https://example.test/pgo",
+                            fetcher=fetcher,
+                        )
+                    self.assertFalse((out_root / entry["profdata_sha256"][:16]).exists())
+                else:
+                    profdata_path, prov_path = helper.fetch_pgo(
+                        out_root,
+                        case["target"],
+                        case["rustc_vv"],
+                        "https://example.test/pgo/pgo-index.json",
+                        "https://example.test/pgo",
+                        fetcher=fetcher,
+                    )
+                    self.assertEqual(len(calls), 2)
+                    self.assertEqual(profdata_path.read_bytes(), profdata_bytes)
+                    prov = json.loads(prov_path.read_text())
+                    self.assertEqual(prov["profile_sha"], entry["sha"])
+                    self.assertEqual(prov["profile_asset"], entry["asset"])
+                    self.assertEqual(prov["profile_asset_sha256"], entry["asset_sha256"])
+                    self.assertEqual(prov["profdata_sha256"], entry["profdata_sha256"])
+                    self.assertEqual(prov["target"], "x86_64-unknown-linux-gnu")
+                    self.assertEqual(prov["rustc_release"], "1.100.1")
+                    self.assertEqual(prov["llvm_version"], "23.1.5")
+
+    def test_fetch_pgo_cache_hit_and_corruption_recovery(self):
+        urls, _entry, profdata_bytes = self._build_fixture()
+        calls = []
+
+        def fetcher(url):
+            calls.append(url)
+            return urls[url]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_root = Path(tmp) / "pgo-cache"
+            args = (out_root, "x86_64-unknown-linux-gnu", RUSTC_VV_SAMPLE, "https://example.test/pgo/pgo-index.json", "https://example.test/pgo")
+            first = helper.fetch_pgo(*args, fetcher=fetcher)
+            self.assertEqual(len(calls), 2)
+            second = helper.fetch_pgo(*args, fetcher=fetcher)
+            self.assertEqual(second, first)
+            self.assertEqual(len(calls), 3)
+            first[0].write_bytes(b"corrupted-cache")
+            third = helper.fetch_pgo(*args, fetcher=fetcher)
+            self.assertEqual(third, first)
+            self.assertEqual(len(calls), 5)
+            self.assertEqual(third[0].read_bytes(), profdata_bytes)
+
+    def test_pgo_provenance(self):
+        raw_profdata = b"local-profdata-bytes"
+        profdata_sha = hashlib.sha256(raw_profdata).hexdigest()
+        for case in PGO_PROVENANCE_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                profdata = root / "merged.profdata"
+                if case["exists"]:
+                    profdata.write_bytes(raw_profdata)
+                if case["sibling"] is not None:
+                    sibling = dict(case["sibling"])
+                    sibling.setdefault("profdata_sha256", profdata_sha)
+                    (root / "pgo.json").write_text(json.dumps(sibling))
+                out = root / "out/local-provenance.json"
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        helper.pgo_provenance(profdata, "x86_64-unknown-linux-gnu", RUSTC_VV_SAMPLE, out)
+                else:
+                    got_profdata, got_prov = helper.pgo_provenance(profdata, "x86_64-unknown-linux-gnu", RUSTC_VV_SAMPLE, out)
+                    self.assertEqual(got_profdata, profdata.resolve())
+                    self.assertEqual(got_prov, out.resolve())
+                    prov = json.loads(got_prov.read_text())
+                    self.assertEqual(prov["source"], "local")
+                    self.assertEqual(prov["profdata_sha256"], profdata_sha)
+                    self.assertEqual(prov["target"], "x86_64-unknown-linux-gnu")
+                    self.assertEqual(prov["rustc_release"], "1.100.1")
+                    self.assertEqual(prov["llvm_version"], "23.1.5")
+                    self.assertEqual(prov.get("profile_sha"), case["expect_sha"])
+                    self.assertEqual(prov.get("created_at"), case["expect_created_at"])
+
+    def test_pgo_provenance_cli_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profdata = root / "merged.profdata"
+            profdata.write_bytes(b"cli-local-profdata")
+            out = root / "prov.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(helper.__file__).resolve()),
+                    "pgo-provenance",
+                    str(profdata),
+                    "x86_64-unknown-linux-gnu",
+                    RUSTC_VV_SAMPLE,
+                    str(out),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            got_profdata, got_prov = proc.stdout.strip().split("\t")
+            self.assertEqual(Path(got_profdata), profdata.resolve())
+            self.assertEqual(Path(got_prov), out.resolve())
+            self.assertEqual(json.loads(out.read_text())["source"], "local")

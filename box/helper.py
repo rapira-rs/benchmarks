@@ -2,15 +2,21 @@
 
 import gzip
 import hashlib
+import http.client
 import importlib
+import io
 import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import tomllib
+import urllib.error
 import urllib.request
 import zlib
 from pathlib import Path
@@ -18,6 +24,14 @@ from pathlib import Path
 PROBE_KEYS = frozenset({"url", "expect", "method", "body", "content_type", "encoding"})
 PROBE_METHODS = ("GET", "POST")
 PROBE_ENCODINGS = ("", "gzip", "zstd")
+PGO_INDEX_SCHEMA = "rapira-pgo-index/1"
+PGO_RELEASE_BASE = "https://github.com/rapira-rs/benchmarks/releases/download/pgo"
+PGO_INDEX_URL = f"{PGO_RELEASE_BASE}/pgo-index.json"
+PGO_ASSET_RE = re.compile(r"^pgo-[0-9a-f]{7}-[0-9a-f]{8}-linux-(?:x86_64|aarch64)\.tar\.gz$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
+PGO_ARCHIVE_MEMBERS = frozenset({"merged.profdata", "pgo.json"})
+FETCH_ERRORS = (http.client.HTTPException, OSError)
 
 
 def render(template: Path, output: Path, pairs: list[str]) -> None:
@@ -57,11 +71,26 @@ def record_version(path: Path, name: str, text: str) -> None:
     _write_json(path, doc, sort_keys=True)
 
 
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def _load_pgo_provenance(directory: str) -> dict | None:
+    pgo_path = Path(directory) / "share/rapira/pgo.json"
+    if not pgo_path.is_file():
+        return None
+    doc = json.loads(pgo_path.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise TypeError(f"{pgo_path} must contain a JSON object")
+    return doc
+
+
 def write_meta(
     path: Path, role: str, directory: str, ref: str, sha: str, version: str, build: str, asset: str, rustflags: str,
 ) -> None:
     meta = json.loads(path.read_text()) if path.exists() else {}
-    digest = hashlib.sha256((Path(directory) / "bin/rapira").read_bytes()).hexdigest()
+    digest = _sha256_file(Path(directory) / "bin/rapira")
     meta[role] = {
         "ref": ref,
         "sha": sha,
@@ -70,6 +99,7 @@ def write_meta(
         "asset": asset or None,
         "binary_sha256": digest,
         "rustflags": rustflags if build == "server" else None,
+        "pgo": _load_pgo_provenance(directory),
         "dir": directory,
     }
     meta["kernel"] = platform.release()
@@ -163,7 +193,7 @@ def write_pgo(
     if not target:
         raise ValueError("PGO target must not be empty")
     rustc, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
-    profdata_sha256 = hashlib.sha256(profdata.read_bytes()).hexdigest()
+    profdata_sha256 = _sha256_file(profdata)
     _write_json(path, {
         "sha": sha,
         "target": target,
@@ -179,6 +209,220 @@ def write_pgo(
         "use": {"rustflags": use},
         "targets": targets,
     })
+
+
+def _fetch_bytes(url: str, *, retries: int = 3, timeout: float = 30.0) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        request = urllib.request.Request(url, headers={"User-Agent": "rapira-benchmarks-pgo"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 429:
+                raise
+            last_exc = exc
+        except FETCH_ERRORS as exc:
+            last_exc = exc
+        if attempt + 1 < retries:
+            time.sleep(2**attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
+def _select_pgo_entry(index: dict, *, target: str, rustc_release: str, llvm_version: str) -> dict:
+    if not isinstance(index, dict) or index.get("schema") != PGO_INDEX_SCHEMA:
+        schema = index.get("schema") if isinstance(index, dict) else type(index).__name__
+        raise ValueError(f"unsupported PGO index schema {schema!r}")
+    profiles = index.get("profiles")
+    if not isinstance(profiles, list):
+        raise TypeError("PGO index profiles must be a list")
+
+    matches = [
+        row for row in profiles
+        if isinstance(row, dict)
+        and row.get("target") == target
+        and row.get("rustc_release") == rustc_release
+        and row.get("llvm_version") == llvm_version
+        and isinstance(row.get("asset"), str)
+        and PGO_ASSET_RE.fullmatch(row["asset"])
+        and isinstance(row.get("sha"), str)
+        and COMMIT_RE.fullmatch(row["sha"])
+        and isinstance(row.get("asset_sha256"), str)
+        and SHA256_RE.fullmatch(row["asset_sha256"])
+        and isinstance(row.get("profdata_sha256"), str)
+        and SHA256_RE.fullmatch(row["profdata_sha256"])
+        and isinstance(row.get("created_at"), str)
+        and row["created_at"]
+    ]
+    if not matches:
+        available = list(
+            dict.fromkeys(
+                f"{row.get('target', '?')} rustc {row.get('rustc_release', '?')} / LLVM {row.get('llvm_version', '?')}"
+                for row in profiles
+                if isinstance(row, dict)
+            )
+        )
+        avail_str = ", ".join(available) if available else "none"
+        raise ValueError(
+            f"no PGO profile matches {target} rustc {rustc_release} / LLVM {llvm_version} "
+            f"(available: {avail_str}); set PGO=0 to build without PGO or run bench.yml with pgo_only=true"
+        )
+    matches.sort(key=lambda row: (row["created_at"], row["sha"], row["asset"]), reverse=True)
+    return matches[0]
+
+
+def fetch_pgo(
+    out_root: Path,
+    target: str,
+    rustc_vv: str,
+    index_url: str = "",
+    release_base_url: str = "",
+    *,
+    fetcher=_fetch_bytes,
+) -> tuple[Path, Path]:
+    rustc_banner, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
+    resolved_index_url = index_url or PGO_INDEX_URL
+    resolved_release_base = (release_base_url or PGO_RELEASE_BASE).rstrip("/")
+    try:
+        index = json.loads(fetcher(resolved_index_url).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid JSON in PGO index {resolved_index_url}: {exc}") from None
+    entry = _select_pgo_entry(index, target=target, rustc_release=rustc_release, llvm_version=llvm_version)
+
+    dest_dir = out_root / entry["profdata_sha256"][:16]
+    cached_profdata = dest_dir / "merged.profdata"
+    cached_prov = dest_dir / "provenance.json"
+    if cached_profdata.is_file() and cached_prov.is_file():
+        try:
+            prov = json.loads(cached_prov.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            prov = None
+        if (
+            isinstance(prov, dict)
+            and prov.get("profile_sha") == entry["sha"]
+            and prov.get("profile_asset") == entry["asset"]
+            and prov.get("profile_asset_sha256") == entry["asset_sha256"]
+            and prov.get("profdata_sha256") == entry["profdata_sha256"]
+            and prov.get("target") == entry["target"]
+            and prov.get("rustc_release") == rustc_release
+            and prov.get("llvm_version") == llvm_version
+            and _sha256_file(cached_profdata) == entry["profdata_sha256"]
+        ):
+            return cached_profdata.resolve(), cached_prov.resolve()
+
+    raw_archive = fetcher(f"{resolved_release_base}/{entry['asset']}")
+    actual_archive_sha = hashlib.sha256(raw_archive).hexdigest()
+    if actual_archive_sha != entry["asset_sha256"]:
+        raise ValueError(
+            f"SHA-256 mismatch for {entry['asset']}: expected {entry['asset_sha256']}, got {actual_archive_sha}"
+        )
+
+    out_root.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix="pgo-extract-", dir=str(out_root)))
+    try:
+        try:
+            with tarfile.open(fileobj=io.BytesIO(raw_archive), mode="r:gz") as tar:
+                members = tar.getmembers()
+                names = {m.name for m in members}
+                if len(members) != len(PGO_ARCHIVE_MEMBERS) or names != PGO_ARCHIVE_MEMBERS:
+                    raise ValueError(f"unexpected archive members in {entry['asset']}: {[m.name for m in members]}")
+                for member in members:
+                    if not member.isfile():
+                        raise ValueError(f"non-regular archive member {member.name!r} in {entry['asset']}")
+                    extracted = tar.extractfile(member)
+                    if extracted is None:
+                        raise ValueError(f"failed to read {member.name!r} from {entry['asset']}")
+                    with extracted, (staging / member.name).open("wb") as out:
+                        shutil.copyfileobj(extracted, out)
+        except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
+            raise ValueError(f"failed to extract {entry['asset']}: {exc}") from None
+
+        profdata_path = staging / "merged.profdata"
+        actual_profdata_sha = _sha256_file(profdata_path)
+        if actual_profdata_sha != entry["profdata_sha256"]:
+            raise ValueError(
+                f"merged.profdata SHA-256 mismatch in {entry['asset']}: expected {entry['profdata_sha256']}, got {actual_profdata_sha}"
+            )
+
+        try:
+            meta = json.loads((staging / "pgo.json").read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid pgo.json in {entry['asset']}: {exc}") from None
+        if not isinstance(meta, dict):
+            raise TypeError(f"pgo.json in {entry['asset']} must be a JSON object")
+        expected_meta = {
+            "sha": entry["sha"],
+            "target": entry["target"],
+            "rustc_release": rustc_release,
+            "llvm_version": llvm_version,
+            "profdata_sha256": entry["profdata_sha256"],
+        }
+        for key, expected in expected_meta.items():
+            if meta.get(key) != expected:
+                raise ValueError(f"pgo.json {key} mismatch in {entry['asset']}: expected {expected!r}, got {meta.get(key)!r}")
+
+        provenance = {
+            "profile_sha": entry["sha"],
+            "profile_asset": entry["asset"],
+            "profile_asset_sha256": entry["asset_sha256"],
+            "profdata_sha256": entry["profdata_sha256"],
+            "target": entry["target"],
+            "created_at": entry["created_at"],
+            "rustc": rustc_banner,
+            "rustc_release": rustc_release,
+            "llvm_version": llvm_version,
+        }
+        _write_json(staging / "provenance.json", provenance)
+
+        if dest_dir.exists():
+            shutil.rmtree(dest_dir)
+        staging.rename(dest_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+    return (dest_dir / "merged.profdata").resolve(), (dest_dir / "provenance.json").resolve()
+
+
+def pgo_provenance(profdata: Path, target: str, rustc_vv: str, out_path: Path) -> tuple[Path, Path]:
+    resolved_profdata = profdata.resolve()
+    if not resolved_profdata.is_file():
+        raise ValueError(f"PGO profile {resolved_profdata} does not exist")
+    rustc_banner, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
+    profdata_sha256 = _sha256_file(resolved_profdata)
+    provenance: dict[str, object] = {
+        "source": "local",
+        "profdata_sha256": profdata_sha256,
+        "target": target,
+        "rustc": rustc_banner,
+        "rustc_release": rustc_release,
+        "llvm_version": llvm_version,
+    }
+    sibling = resolved_profdata.with_name("pgo.json")
+    if sibling.is_file():
+        try:
+            meta = json.loads(sibling.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"invalid sibling {sibling}: {exc}") from None
+        if not isinstance(meta, dict):
+            raise TypeError(f"sibling {sibling} must be a JSON object")
+        expected = {
+            "target": target,
+            "rustc_release": rustc_release,
+            "llvm_version": llvm_version,
+            "profdata_sha256": profdata_sha256,
+        }
+        for key, want in expected.items():
+            if meta.get(key) != want:
+                raise ValueError(f"sibling {sibling} {key} mismatch: expected {want!r}, got {meta.get(key)!r}")
+        if isinstance(meta.get("sha"), str) and meta["sha"]:
+            provenance["profile_sha"] = meta["sha"]
+        if isinstance(meta.get("created_at"), str) and meta["created_at"]:
+            provenance["created_at"] = meta["created_at"]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(out_path, provenance)
+    return resolved_profdata, out_path.resolve()
 
 
 def load_probes(path: Path) -> list[dict[str, str]]:
@@ -278,6 +522,18 @@ def main(argv: list[str]) -> int:
             write_loader(Path(args[0]), *args[1:5])
         elif cmd == "write-pgo":
             write_pgo(Path(args[0]), Path(args[1]), *args[2:11], args[11:])
+        elif cmd == "fetch-pgo":
+            profdata, prov = fetch_pgo(
+                Path(args[0]),
+                args[1],
+                args[2],
+                args[3] if len(args) > 3 else "",
+                args[4] if len(args) > 4 else "",
+            )
+            print(f"{profdata}\t{prov}")
+        elif cmd == "pgo-provenance":
+            profdata, prov = pgo_provenance(Path(args[0]), args[1], args[2], Path(args[3]))
+            print(f"{profdata}\t{prov}")
         elif cmd == "print-meta":
             meta = json.loads(Path(args[0]).read_text())
             print(json.dumps(meta["new"]))
@@ -294,7 +550,7 @@ def main(argv: list[str]) -> int:
             decompress(args[0], Path(args[1]), Path(args[2]))
         else:
             raise ValueError(f"unknown helper command {cmd}")
-    except (ValueError, TypeError, KeyError, IndexError, OSError) as exc:
+    except (ValueError, TypeError, KeyError, IndexError, *FETCH_ERRORS) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     return 0
