@@ -80,7 +80,9 @@ ensure_php_zts() {
     return 0
   fi
   echo "==> build PHP 8.6 ZTS ($PHP_SRC_COMMIT)"
-  sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git libpq-devel
+  if command -v dnf >/dev/null 2>&1; then
+    sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git libpq-devel
+  fi
   rm -rf "$src" "$PHP_ZTS_PREFIX"
   install -d "$src" "$PHP_ZTS_PREFIX"
   git -C "$src" init -q
@@ -111,6 +113,14 @@ ensure_php_zts() {
     'exit((bool) PHP_ZTS && extension_loaded("Zend OPcache") && extension_loaded("pdo_pgsql") && extension_loaded("pgsql") && PHP_VERSION_ID >= 80601 ? 0 : 1);' ||
     die "built ZTS PHP in $PHP_ZTS_PREFIX failed verification"
   echo "$marker_val" >"$marker"
+}
+
+# host_triple SRC prints the rustc host target triple selected by SRC's toolchain.
+host_triple() {
+  local src=$1 triple
+  triple=$(cd "$src" && rustc -vV | awk '/^host:/ { print $2 }')
+  [ -n "$triple" ] || die "rustc -vV did not report host target"
+  printf '%s\n' "$triple"
 }
 
 # resolve_pgo SRC OUT_ROOT prints "<abs_profdata>\t<abs_provenance_json>" when PGO is enabled, or empty when PGO=0.
@@ -144,8 +154,7 @@ resolve_pgo() {
 build_rapira() {
   local src=$1 dest=$2 rustflags=$3 pgo_json=${4:-} triple
   ensure_php_zts
-  triple=$(cd "$src" && rustc -vV | awk '/^host:/ { print $2 }')
-  [ -n "$triple" ] || die "rustc -vV did not report host target"
+  triple=$(host_triple "$src")
   rustflags="$rustflags -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib"
   # --target keeps -Cprofile-use and release RUSTFLAGS out of build.rs and proc-macros.
   (cd "$src" && env \

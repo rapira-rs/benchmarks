@@ -2,6 +2,7 @@
 # Runs one load process at a shared start time for one stage.
 # Prints the tool output with the RESULT line extended by the tool and late_ms fields.
 #
+#   load.sh wrk EPOCH THREADS CONNS WARMUP_S DURATION_S URL [SCRIPT]
 #   load.sh wrk2 EPOCH RATE THREADS CONNS WARMUP_S DURATION_S URL [SCRIPT]
 #   load.sh h2load EPOCH RATE THREADS CONNS STREAMS WARMUP_S DURATION_S URL BODY_FILE
 #
@@ -17,7 +18,8 @@ RIG=$(cd "$(dirname "$0")/.." && pwd)
 HELPER=$RIG/box/helper.py
 
 usage() {
-  echo "usage: load.sh wrk2 EPOCH RATE THREADS CONNS WARMUP_S DURATION_S URL [SCRIPT]" >&2
+  echo "usage: load.sh wrk EPOCH THREADS CONNS WARMUP_S DURATION_S URL [SCRIPT]" >&2
+  echo "       load.sh wrk2 EPOCH RATE THREADS CONNS WARMUP_S DURATION_S URL [SCRIPT]" >&2
   echo "       load.sh h2load EPOCH RATE THREADS CONNS STREAMS WARMUP_S DURATION_S URL BODY_FILE" >&2
   exit 2
 }
@@ -28,6 +30,15 @@ rig_path() {
   /*) printf '%s\n' "$1" ;;
   *) printf '%s\n' "$RIG/$1" ;;
   esac
+}
+
+run_wrk() {
+  [ $# -eq 6 ] || [ $# -eq 7 ] || usage
+  local epoch=$1 threads=$2 conns=$3 warmup=$4 duration=$5 url=$6 script
+  script=$(rig_path "${7:-loader/wrk2-report.lua}")
+  late_ms=$(python3 "$HELPER" wait-epoch "$epoch")
+  wrk -t "$threads" -c "$conns" -d "$((warmup + duration))s" --latency \
+    -s "$script" "$url" >"$out" 2>&1 || true
 }
 
 run_wrk2() {
@@ -64,6 +75,7 @@ late_ms=0
 ulimit -n 65536
 
 case $tool in
+wrk) run_wrk "$@" ;;
 wrk2) run_wrk2 "$@" ;;
 h2load) run_h2load "$@" ;;
 *) usage ;;

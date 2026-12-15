@@ -60,6 +60,8 @@ FAKE_TOOL = textwrap.dedent("""\
     sys.exit(int(os.environ["FAKE_EXIT"]))
     """)
 
+# 2 s of warm-up and 10 s of measurement: wrk runs 12 s.
+WRK_ARGV = ["-t", "4", "-c", "64", "-d", "12s", "--latency", "-s", str(REPORT), URL]
 # 10 s of warm-up and 60 s of measurement: wrk2 runs 70 s.
 WRK2_ARGV = ["-t", "8", "-c", "5000", "-d", "70s", "-R", "250000", "--latency", "-s", str(REPORT), URL]
 # 100000 req/s over 100 connections is 1000 req/s per client. LOG stands for the temporary log file.
@@ -69,12 +71,33 @@ H2LOAD_ARGV = [
 ]
 
 CUSTOM_SCRIPT = str(ROOT / "apps" / "web" / "load.lua")
+WRK_CUSTOM_ARGV = ["-t", "4", "-c", "64", "-d", "12s", "--latency", "-s", CUSTOM_SCRIPT, URL]
 WRK2_CUSTOM_ARGV = ["-t", "8", "-c", "5000", "-d", "70s", "-R", "250000", "--latency", "-s", CUSTOM_SCRIPT, URL]
 
 # EPOCH in args is replaced with time.time() + epoch_offset. late_ms is the
 # inclusive range the script must report. A future epoch is 0.5 s ahead, which
 # is more than the start-up time of bash and python3, so late_ms is 0.
 LOAD_CASES = [
+    {
+        "name": "wrk get with a future epoch",
+        "args": ["wrk", "EPOCH", "4", "64", "2", "10", URL],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
+    {
+        "name": "wrk with relative custom lua script",
+        "args": ["wrk", "EPOCH", "4", "64", "2", "10", URL, "apps/web/load.lua"],
+        "epoch_offset": 0.5,
+        "output": TOOL_OUTPUT,
+        "lines": HUMAN_LINES,
+        "argv": WRK_CUSTOM_ARGV,
+        "result": REPORTER_RESULT,
+        "late_ms": (0, 0),
+    },
     {
         "name": "wrk2 get with a future epoch",
         "args": ["wrk2", "EPOCH", "250000", "8", "5000", "10", "60", URL],
@@ -140,12 +163,15 @@ LOAD_CASES = [
 
 # The tool fails and prints no RESULT line. load.sh keeps the output and exits 0.
 MISSING_RESULT_CASES = [
+    {"name": "wrk failure", "args": ["wrk", "0", "4", "64", "2", "10", URL]},
     {"name": "wrk2 failure", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL]},
     {"name": "h2load failure", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL, BODY_FILE]},
 ]
 
 USAGE_CASES = [
     {"name": "unknown tool", "args": ["k6", "0", "1", "1", "1", "1", "1", URL]},
+    {"name": "wrk without a url", "args": ["wrk", "0", "4", "64", "2", "10"]},
+    {"name": "wrk with an extra argument", "args": ["wrk", "0", "4", "64", "2", "10", URL, "loader/wrk2-report.lua", "GET"]},
     {"name": "wrk2 without a url", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60"]},
     {"name": "wrk2 with an extra argument", "args": ["wrk2", "0", "250000", "8", "5000", "10", "60", URL, "loader/wrk2-report.lua", "GET"]},
     {"name": "h2load without a body file", "args": ["h2load", "0", "100000", "8", "100", "100", "10", "60", GRPC_URL]},
@@ -161,7 +187,7 @@ class LoadScriptTest(unittest.TestCase):
         tmp = Path(self.tmp.name)
         bin_dir = tmp / "bin"
         bin_dir.mkdir()
-        for name in ("wrk2", "h2load"):
+        for name in ("wrk", "wrk2", "h2load"):
             path = bin_dir / name
             path.write_text(FAKE_TOOL)
             path.chmod(0o755)

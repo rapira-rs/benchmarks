@@ -15,7 +15,6 @@ CORE_REPO=${CORE_REPO:-https://github.com/rapira-rs/rapira}
 CORE=$HOME/core
 PGO=$BENCH/pgo
 DEST=$BENCH/rapira/pgo
-TRIPLE=x86_64-unknown-linux-gnu
 # rapira uses the io-uring feature of Tokio, which needs this cfg: https://docs.rs/tokio/latest/tokio/#unstable-features
 TOKIO_FLAGS="--cfg tokio_unstable"
 # Workers leave through _exit, which skips the profile write at exit. Continuous mode (%c) keeps the counters in a
@@ -27,20 +26,34 @@ PROFILE_FILE_PATTERN="$PGO/data/rapira-<tag>-%p%c.profraw"
 USE_FLAGS="$TOKIO_FLAGS -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp"
 
 new_sha() {
-  python3 "$HELPER" json-get "$BENCH/meta.json" new sha
+  if [ -n "${PGO_SHA:-}" ]; then
+    printf '%s\n' "$PGO_SHA"
+  else
+    python3 "$HELPER" json-get "$BENCH/meta.json" new sha
+  fi
+}
+
+load_cargo_env() {
+  if [ -f "$HOME/.cargo/env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.cargo/env"
+  elif [ -d "$HOME/.cargo/bin" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
+  fi
 }
 
 build() {
-  local sha
+  local sha triple
   sha=$(new_sha)
   # The build packages of a REF build in provision-server.sh.
-  sudo dnf -y install clang clang-devel gcc make cmake git
+  if command -v dnf >/dev/null 2>&1; then
+    sudo dnf -y install clang clang-devel gcc make cmake git
+  fi
   ensure_php_zts
-  if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
+  if [ ! -x "$HOME/.cargo/bin/rustup" ] && ! command -v rustup >/dev/null 2>&1; then
     curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
   fi
-  # shellcheck disable=SC1091
-  . "$HOME/.cargo/env"
+  load_cargo_env
   if [ ! -d "$CORE/.git" ]; then
     git clone "$CORE_REPO" "$CORE"
   fi
@@ -48,6 +61,7 @@ build() {
   git -C "$CORE" checkout -q "$sha"
   # The rust-toolchain.toml of the checkout selects the toolchain of the build, so llvm-tools must match it.
   (cd "$CORE" && rustup component add llvm-tools)
+  triple=$(host_triple "$CORE")
   rm -rf "$PGO"
   install -d "$PGO/data"
   printf '%s\n' "$sha" >"$PGO/sha"
@@ -56,9 +70,9 @@ build() {
     RUSTFLAGS="$GENERATE_FLAGS -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib" \
     PHP_CONFIG="$PHP_ZTS_PREFIX/bin/php-config" \
     CARGO_TARGET_DIR="$HOME/pgo-target" \
-    cargo build --release --locked --bin rapira --target "$TRIPLE")
+    cargo build --release --locked --bin rapira --target "$triple")
   install -d "$DEST/bin"
-  install -m 0755 "$HOME/pgo-target/$TRIPLE/release/rapira" "$DEST/bin/rapira"
+  install -m 0755 "$HOME/pgo-target/$triple/release/rapira" "$DEST/bin/rapira"
 }
 
 check_symbol() {
@@ -69,12 +83,12 @@ check_symbol() {
 }
 
 merge() {
-  local protos=${1:?protos} profdata sha rustc_vv php_ver php_zts
+  local protos=${1:?protos} profdata sha triple rustc_vv php_ver php_zts
   shift
-  # shellcheck disable=SC1091
-  . "$HOME/.cargo/env"
+  load_cargo_env
   sha=$(cat "$PGO/sha")
-  profdata=$(cd "$CORE" && rustc --print sysroot)/lib/rustlib/$TRIPLE/bin/llvm-profdata
+  triple=$(host_triple "$CORE")
+  profdata=$(cd "$CORE" && rustc --print sysroot)/lib/rustlib/$triple/bin/llvm-profdata
   "$profdata" merge -o "$PGO/merged.profdata" "$PGO"/data/*.profraw
   # Every HTTP request runs rapira_http::intake::check_request; every gRPC response runs rapira_grpc::serve::status_in_trailers.
   case ",$protos," in
@@ -86,7 +100,7 @@ merge() {
   rustc_vv=$(cd "$CORE" && rustc -vV)
   php_ver=$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)
   php_zts=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo (int) PHP_ZTS;')
-  python3 "$HELPER" write-pgo "$PGO/pgo.json" "$PGO/merged.profdata" "$sha" "$TRIPLE" \
+  python3 "$HELPER" write-pgo "$PGO/pgo.json" "$PGO/merged.profdata" "$sha" "$triple" \
     "$rustc_vv" "$("$profdata" --version | grep -m1 -o 'LLVM version .*')" \
     "$php_ver" "$php_zts" "$GENERATE_FLAGS" "$PROFILE_FILE_PATTERN" "$USE_FLAGS" "$@"
 }

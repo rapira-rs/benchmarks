@@ -371,9 +371,112 @@ jobs:
             fi
           done
 
+  pgo_arm64:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    outputs:
+      pgo_ready: ${{ steps.pgo.outcome == 'success' && steps.pgo_upload.outcome == 'success' }}
+      sha7: ${{ steps.resolve.outputs.sha7 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the nightly commit for ARM64 PGO
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PGO_ONLY: ${{ inputs.pgo_only }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
+          sha7=${sha:0:7}
+          if [ "$PGO_ONLY" != true ]; then
+            if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then
+              if grep -q 'HTTP 404' index.err; then
+                echo '{"runs": []}' > index.json
+              else
+                cat index.err >&2
+                exit 1
+              fi
+            fi
+            skip=$(python3 -c 'import json, sys; runs = json.load(open("index.json"))["runs"]; print(str(any(r["rapira_sha"].startswith(sys.argv[1]) and not r["smoke"] for r in runs)).lower())' "$sha7")
+            if [ "$skip" = true ]; then
+              echo "$sha7 is already on the board"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "sha7=$sha7" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare local ARM64 PGO environment
+        if: steps.resolve.outputs.skip == 'false'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential autoconf bison re2c pkg-config clang libclang-dev cmake git libpq-dev \
+            wrk nghttp2-client postgresql postgresql-client php-cli php-xml composer unzip zstd iproute2 procps curl python3
+          # Refresh preinstalled stable so the ARM64 profile matches the latest rustc/LLVM used by release workflows.
+          rustup update stable --no-self-update
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/bench /opt/bench/run /opt/bench/log /opt/bench/apps /opt/bench/rapira
+          install -m 0644 servers/php.ini /opt/bench/php.ini
+          RIG="$PWD" BENCH=/opt/bench bash -euo pipefail -c '. box/provision-server.sh && install_grpc_runtime'
+          sudo service postgresql start
+          (cd / && sudo -u postgres psql -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET max_connections = 512;")
+          sudo service postgresql restart
+          for _ in $(seq 1 30); do
+            pg_isready -q && break
+            sleep 0.5
+          done
+          pg_isready -q
+          RIG="$PWD" bash -euo pipefail -c '. box/provision-db.sh && seed_database'
+
+      - name: Restore PHP 8.6 ZTS embed cache
+        id: php_cache
+        if: steps.resolve.outputs.skip == 'false'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/bench/php-8.6-zts
+          key: php-zts-arm64-${{ hashFiles('box/lib.sh') }}
+
+      - name: Build PHP 8.6 ZTS embed
+        if: steps.resolve.outputs.skip == 'false' && steps.php_cache.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        run: RIG="$PWD" BENCH=/opt/bench bash -euo pipefail -c '. box/lib.sh && ensure_php_zts'
+
+      - name: Save PHP 8.6 ZTS embed cache
+        if: steps.resolve.outputs.skip == 'false' && steps.php_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/bench/php-8.6-zts
+          key: php-zts-arm64-${{ hashFiles('box/lib.sh') }}
+
+      - name: Make the ARM64 PGO profile
+        id: pgo
+        if: steps.resolve.outputs.skip == 'false'
+        timeout-minutes: 30
+        env:
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: python3 -m rig pgo-local --suite ci --sha "$SHA" --out pgo-arm64
+
+      - name: Upload the ARM64 PGO profile
+        id: pgo_upload
+        if: steps.pgo.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: pgo-${{ steps.resolve.outputs.sha7 }}-arm64
+          path: pgo-arm64/
+          if-no-files-found: error
+          retention-days: 90
+
   publish_pgo:
-    needs: bench
-    if: ${{ !cancelled() && needs.bench.outputs.pgo_ready == 'true' }}
+    needs: [bench, pgo_arm64]
+    if: ${{ !cancelled() && (needs.bench.outputs.pgo_ready == 'true' || needs.pgo_arm64.outputs.pgo_ready == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -383,16 +486,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Download x86_64 PGO profile
+        if: needs.bench.outputs.pgo_ready == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: pgo-${{ needs.bench.outputs.sha7 }}
-          path: pgo
+          path: pgo-inputs/x86_64
+
+      - name: Download ARM64 PGO profile
+        if: needs.pgo_arm64.outputs.pgo_ready == 'true'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: pgo-${{ needs.pgo_arm64.outputs.sha7 }}-arm64
+          path: pgo-inputs/aarch64
 
       - name: Publish the PGO profile
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          pgo_dir_args=()
+          for dir in pgo-inputs/*; do
+            [ -d "$dir" ] || continue
+            pgo_dir_args+=(--pgo-dir "$dir")
+          done
+          if [ "${#pgo_dir_args[@]}" -eq 0 ]; then
+            echo "::error::no PGO profile directories to publish"
+            exit 1
+          fi
           # Only HTTP 404 means the pgo release does not exist yet. Other API errors stop the job.
           if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/pgo" --jq '[.assets[].name]' > pgo-assets.json 2> pgo-release.err; then
             if grep -q 'HTTP 404' pgo-release.err; then
@@ -408,11 +529,14 @@ jobs:
             gh release download pgo -R "$GITHUB_REPOSITORY" -D . -p pgo-index.json --clobber
             index_args=(--index pgo-index.json)
           fi
-          asset=$(python3 -m rig pgo-release --pgo-dir pgo --out-dir pgo-dist --assets pgo-assets.json "${index_args[@]}" --prune-out pgo-prune.txt)
+          assets=$(python3 -m rig pgo-release "${pgo_dir_args[@]}" --out-dir pgo-dist --assets pgo-assets.json "${index_args[@]}" --prune-out pgo-prune.txt)
           # Upload each immutable profile archive before pgo-index.json so live index entries stay valid.
-          if ! python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' pgo-assets.json "$asset"; then
-            gh release upload pgo "pgo-dist/$asset" -R "$GITHUB_REPOSITORY"
-          fi
+          while IFS= read -r asset; do
+            [ -z "$asset" ] && continue
+            if ! python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' pgo-assets.json "$asset"; then
+              gh release upload pgo "pgo-dist/$asset" -R "$GITHUB_REPOSITORY"
+            fi
+          done <<<"$assets"
           gh release upload pgo pgo-dist/pgo-index.json --clobber -R "$GITHUB_REPOSITORY"
           while IFS= read -r old_asset; do
             [ -z "$old_asset" ] && continue
