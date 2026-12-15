@@ -9,6 +9,8 @@
 #   BASE_DIR        optional directory with the captured base archive, checksum, and base.json.
 #   WITH_GRPC       1 installs Composer and the PHP protobuf runtime for the gRPC target.
 #   FRAME_POINTERS  1 builds rapira with frame pointers for a perf session.
+#   PGO             1 (default) applies a published PGO profile to REF builds; 0 disables PGO.
+#   PGO_PROFILE     optional path to a local merged.profdata file on the box instead of fetching.
 #
 # Results:
 #   /opt/bench/rapira/<sha7>/bin/rapira        the new build
@@ -28,6 +30,8 @@ BASE=${BASE:-}
 BASE_DIR=${BASE_DIR:-}
 WITH_GRPC=${WITH_GRPC:-0}
 FRAME_POINTERS=${FRAME_POINTERS:-0}
+PGO=${PGO:-1}
+PGO_PROFILE=${PGO_PROFILE:-}
 CORE_SLUG=${CORE_SLUG:-rapira-rs/rapira}
 CORE_REPO=${CORE_REPO:-https://github.com/$CORE_SLUG}
 CACHE_SLUG=rapira-rs/benchmarks
@@ -192,22 +196,27 @@ resolve_ref() {
   esac
 }
 
-# build_one DIR SHA RUSTFLAGS builds rapira at SHA into DIR/bin/rapira and skips a build that is already there.
+# build_one DIR SHA RUSTFLAGS [PGO_JSON] [PGO_SHA256] builds rapira at SHA into DIR/bin/rapira and skips a matching build.
 build_one() {
-  local dir=$1 sha=$2 rustflags=$3
+  local dir=$1 sha=$2 rustflags=$3 pgo_json=${4:-} pgo_sha256=${5:-}
   local marker=$dir/build.marker
-  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$PHP_SRC_COMMIT|$rustflags" ] && [ -x "$dir/bin/rapira" ]; then
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$PHP_SRC_COMMIT|$rustflags|$pgo_sha256" ] && [ -x "$dir/bin/rapira" ]; then
+    if [ -n "$pgo_json" ]; then
+      install -d "$dir/share/rapira"
+      install -m 0644 "$pgo_json" "$dir/share/rapira/pgo.json"
+    else
+      rm -f "$dir/share/rapira/pgo.json"
+    fi
     echo "==> $dir already built at $sha"
     return 0
   fi
   echo "==> build $dir at $sha"
-  git -C "$CORE" checkout -q "$sha"
-  build_rapira "$CORE" "$dir" "$rustflags"
-  echo "$sha|$PHP_SRC_COMMIT|$rustflags" >"$marker"
+  build_rapira "$CORE" "$dir" "$rustflags" "$pgo_json"
+  echo "$sha|$PHP_SRC_COMMIT|$rustflags|$pgo_sha256" >"$marker"
 }
 
 build_server() {
-  local root_kb sha sha7 version rustflags
+  local root_kb sha sha7 version rustflags pgo_resolved pgo_profdata pgo_json pgo_sha256
   rustflags=$(rapira_rustflags)
   root_kb=$(df -Pk / | awk 'NR==2 {print $2}')
   if [ "$root_kb" -lt $((30 * 1024 * 1024)) ]; then
@@ -225,8 +234,18 @@ build_server() {
   git -C "$CORE" fetch origin --tags --prune --force
   sha=$(resolve_ref "$REF")
   sha7=$(git -C "$CORE" rev-parse --short=7 "$sha")
+  git -C "$CORE" checkout -q "$sha"
+  pgo_resolved=$(resolve_pgo "$CORE" "$HOME/pgo-cache")
   ensure_php_zts
-  build_one "$BENCH/rapira/$sha7" "$sha" "$rustflags"
+  pgo_profdata=""
+  pgo_json=""
+  pgo_sha256=""
+  if [ -n "$pgo_resolved" ]; then
+    IFS=$'\t' read -r pgo_profdata pgo_json <<<"$pgo_resolved"
+    rustflags="$rustflags -Cprofile-use=$pgo_profdata -Cllvm-args=-disable-vp"
+    pgo_sha256=$(python3 "$HELPER" json-get "$pgo_json" profdata_sha256)
+  fi
+  build_one "$BENCH/rapira/$sha7" "$sha" "$rustflags" "$pgo_json" "$pgo_sha256"
   version=$(git -C "$CORE" describe --tags --always "$sha")
   record_version php "$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)"
   write_meta new "$BENCH/rapira/$sha7" "$REF" "$sha" "$version" server "" "$rustflags"

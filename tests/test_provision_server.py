@@ -121,6 +121,90 @@ GRPC_RUNTIME_CASES = [
     },
 ]
 
+SAMPLE_TARBALL_PGO = {
+    "profile_sha": SHA,
+    "profile_asset": "pgo-abc1234-12345678-linux-x86_64.tar.gz",
+    "profile_asset_sha256": "a" * 64,
+    "profdata_sha256": "b" * 64,
+    "target": "x86_64-unknown-linux-gnu",
+    "rustc_release": "1.100.1",
+    "llvm_version": "23.1.5",
+}
+
+TARBALL_PGO_CASES = [
+    {"name": "nightly with share/rapira/pgo.json records pgo provenance", "fn": "install_nightly", "role": "new", "env_key": "NIGHTLY", "dir_key": "NIGHTLY_DIR", "capture": "nightly.json", "pgo": SAMPLE_TARBALL_PGO},
+    {"name": "base with share/rapira/pgo.json records pgo provenance", "fn": "install_base", "role": "base", "env_key": "BASE", "dir_key": "BASE_DIR", "capture": "base.json", "pgo": SAMPLE_TARBALL_PGO},
+    {"name": "base without share/rapira/pgo.json records null pgo", "fn": "install_base", "role": "base", "env_key": "BASE", "dir_key": "BASE_DIR", "capture": "base.json", "pgo": None},
+]
+
+BUILD_SERVER_PGO_CASES = [
+    {
+        "name": "default PGO=1 fetches profile, passes --target and -Cprofile-use, writes provenance, and hits marker on rerun",
+        "pgo": "1",
+        "local_profile": False,
+        "rustc_release": "1.100.1",
+        "llvm_version": "23.1.5",
+        "success": True,
+        "expect_pgo_source": "published",
+        "expect_zts_called": True,
+        "rerun_mutate_profile": False,
+        "expect_cargo_calls": 1,
+    },
+    {
+        "name": "PGO=0 disables PGO, removes stale share/rapira/pgo.json, and records null pgo",
+        "pgo": "0",
+        "local_profile": False,
+        "rustc_release": "1.100.1",
+        "llvm_version": "23.1.5",
+        "success": True,
+        "expect_pgo_source": None,
+        "expect_zts_called": True,
+        "rerun_mutate_profile": False,
+        "expect_cargo_calls": 1,
+    },
+    {
+        "name": "PGO_PROFILE uses local profile and invalidates build.marker when profile bytes change",
+        "pgo": "1",
+        "local_profile": True,
+        "rustc_release": "1.100.1",
+        "llvm_version": "23.1.5",
+        "success": True,
+        "expect_pgo_source": "local",
+        "expect_zts_called": True,
+        "rerun_mutate_profile": True,
+        "expect_cargo_calls": 2,
+    },
+    {
+        "name": "toolchain mismatch fails closed before ensure_php_zts or cargo",
+        "pgo": "1",
+        "local_profile": False,
+        "rustc_release": "1.101.0",
+        "llvm_version": "24.0.0",
+        "success": False,
+        "expect_pgo_source": None,
+        "expect_zts_called": False,
+        "rerun_mutate_profile": False,
+        "expect_cargo_calls": 0,
+    },
+    {
+        "name": "PGO=0 with PGO_PROFILE fails closed before ensure_php_zts or cargo",
+        "pgo": "0",
+        "local_profile": True,
+        "rustc_release": "1.100.1",
+        "llvm_version": "23.1.5",
+        "success": False,
+        "expect_pgo_source": None,
+        "expect_zts_called": False,
+        "rerun_mutate_profile": False,
+        "expect_cargo_calls": 0,
+    },
+]
+
+BUILD_LOCAL_PGO_CASES = [
+    {"name": "sync with PGO_PROFILE applies profile and writes local provenance", "pgo": "1", "use_profile": True, "expect_pgo": True},
+    {"name": "sync with PGO=0 skips PGO and clears stale pgo.json", "pgo": "0", "use_profile": False, "expect_pgo": False},
+]
+
 RELEASE_COMMANDS = r'''
 curl() {
   printf 'curl\n' >> "$HOME/requests"
@@ -152,7 +236,7 @@ ldd() {
 '''
 
 
-def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1"):
+def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1", pgo_meta=None):
     directory.mkdir()
     with tarfile.open(directory / asset, "w:gz") as archive:
         files = {
@@ -161,6 +245,8 @@ def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1"):
             "rapira/lib/rapira/libphp.so": b"bundled-libphp",
             "rapira/lib/rapira/libextra.so": b"bundled-extra",
         }
+        if pgo_meta is not None:
+            files["rapira/share/rapira/pgo.json"] = json.dumps(pgo_meta).encode("utf-8")
         for name, content in files.items():
             info = tarfile.TarInfo(name)
             info.size = len(content)
@@ -211,6 +297,7 @@ class ProvisionServerTest(unittest.TestCase):
                     self.assertEqual(meta["new"]["asset"], ASSET)
                     self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
                     self.assertIsNone(meta["new"]["rustflags"])
+                    self.assertIsNone(meta["new"]["pgo"])
                     versions = json.loads((bench / "versions.json").read_text())
                     self.assertEqual(versions, {"php": f"PHP 8.6.1 ({ASSET})"})
                 else:
@@ -309,6 +396,7 @@ EOF
                     meta = json.loads((bench / "meta.json").read_text())
                     self.assertEqual(meta["base"]["dir"], str(bench / "rapira/base-abc1234"))
                     self.assertEqual(meta["base"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
+                    self.assertIsNone(meta["base"]["pgo"])
                 else:
                     self.assertFalse(installed.exists())
 
@@ -359,7 +447,24 @@ EOF
             self.assertEqual(meta["base"]["asset"], ASSET)
             self.assertEqual(meta["new"]["rustflags"], "--cfg tokio_unstable")
             self.assertIsNone(meta["new"]["asset"])
+            self.assertIsNone(meta["base"]["pgo"])
+            self.assertIsNone(meta["new"]["pgo"])
             self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(b"new-bin").hexdigest())
+
+    def test_tarball_pgo_provenance_recorded_in_meta(self):
+        for case in TARBALL_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
+                captured = home / "captured"
+                release(captured, b"rapira binary", pgo_meta=case["pgo"])
+                (captured / case["capture"]).write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+                env = dict(os.environ, HOME=tmp, BENCH=str(bench), **{case["env_key"]: "abc1234", case["dir_key"]: str(captured)})
+                proc = run_provision_fn(f"{case['fn']}\n", env)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                meta = json.loads((bench / "meta.json").read_text())
+                self.assertEqual(meta[case["role"]]["pgo"], case["pgo"])
 
     def test_build_server_updates_a_moved_nightly_tag(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -398,11 +503,233 @@ record_version() { printf '%s=%s\n' "$1" "$2" > "$HOME/recorded-version"; }
 write_meta() { return 0; }
 build_server
 '''
-            proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench), REF="nightly", NIGHTLY=""))
+            proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench), REF="nightly", NIGHTLY="", PGO="0"))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual((home / "built-sha").read_text().strip(), expected)
             self.assertEqual((home / "recorded-version").read_text().strip(), "php=PHP 8.6.1-dev (cli) (ZTS)")
             self.assertEqual(git("-C", str(core), "rev-parse", "nightly"), expected)
+
+    def _setup_fake_rust_toolchain(self, home: Path, rustc_release: str = "1.100.1", llvm_version: str = "23.1.5") -> Path:
+        bin_dir = home / ".cargo/bin"
+        bin_dir.mkdir(parents=True)
+        (home / ".cargo/env").write_text(f'export PATH="{bin_dir}:$PATH"\n')
+        rustc = bin_dir / "rustc"
+        rustc.write_text(
+            "#!/usr/bin/env bash\n"
+            f'printf "rustc {rustc_release} (20ddd0171 2026-11-25)\\nhost: x86_64-unknown-linux-gnu\\nrelease: {rustc_release}\\nLLVM version: {llvm_version}\\n"\n'
+        )
+        rustc.chmod(0o755)
+        cargo = bin_dir / "cargo"
+        cargo.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "log = pathlib.Path(os.environ['HOME'], 'cargo-calls.jsonl')\n"
+            "with log.open('a') as f:\n"
+            "    f.write(json.dumps({'args': sys.argv[1:], 'rustflags': os.environ.get('RUSTFLAGS', '')}) + '\\n')\n"
+            "target = sys.argv[sys.argv.index('--target') + 1]\n"
+            "out = pathlib.Path(os.environ['CARGO_TARGET_DIR'], target, 'release', 'rapira')\n"
+            "out.parent.mkdir(parents=True, exist_ok=True)\n"
+            "out.write_bytes(b'built-rapira-' + os.environ.get('RUSTFLAGS', '').encode())\n"
+            "out.chmod(0o755)\n"
+        )
+        cargo.chmod(0o755)
+        return bin_dir
+
+    def _setup_local_pgo_release(self, release_dir: Path, sha: str) -> tuple[str, str]:
+        release_dir.mkdir(parents=True)
+        profdata_bytes = b"published-profdata-bytes"
+        profdata_sha = hashlib.sha256(profdata_bytes).hexdigest()
+        meta = {
+            "sha": sha,
+            "target": "x86_64-unknown-linux-gnu",
+            "created_at": "2026-12-15T14:00:00Z",
+            "profdata_sha256": profdata_sha,
+            "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+            "rustc_release": "1.100.1",
+            "llvm_version": "23.1.5",
+        }
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            for name, content in (("merged.profdata", profdata_bytes), ("pgo.json", json.dumps(meta).encode())):
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        archive_bytes = buf.getvalue()
+        asset_sha = hashlib.sha256(archive_bytes).hexdigest()
+        asset_name = f"pgo-{sha[:7]}-{asset_sha[:8]}-linux-x86_64.tar.gz"
+        (release_dir / asset_name).write_bytes(archive_bytes)
+        index = {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                {
+                    **meta,
+                    "sha7": sha[:7],
+                    "asset": asset_name,
+                    "asset_sha256": asset_sha,
+                },
+            ],
+        }
+        (release_dir / "pgo-index.json").write_text(json.dumps(index))
+        return profdata_sha, asset_name
+
+    def test_build_server_pgo_modes_and_marker_invalidation(self):
+        for case in BUILD_SERVER_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
+                origin = home / "origin"
+                subprocess.run(["git", "init", "-q", "-b", "main", str(origin)], check=True)
+                subprocess.run(
+                    ["git", "-C", str(origin), "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "init"],
+                    check=True,
+                )
+                commit = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+                sha7 = commit[:7]
+                self._setup_fake_rust_toolchain(home, case["rustc_release"], case["llvm_version"])
+                release_dir = home / "pgo-release"
+                pub_sha, pub_asset = self._setup_local_pgo_release(release_dir, commit)
+
+                pgo_profile_rel = ""
+                local_prof_file = home / "pgo-profile/merged.profdata"
+                if case["local_profile"]:
+                    local_prof_file.parent.mkdir(parents=True)
+                    local_prof_file.write_bytes(b"local-profdata-v1")
+                    (local_prof_file.parent / "pgo.json").write_text(json.dumps({
+                        "sha": commit,
+                        "target": "x86_64-unknown-linux-gnu",
+                        "created_at": "2026-12-15T12:00:00Z",
+                        "rustc_release": "1.100.1",
+                        "llvm_version": "23.1.5",
+                        "profdata_sha256": hashlib.sha256(b"local-profdata-v1").hexdigest(),
+                    }))
+                    pgo_profile_rel = "pgo-profile/merged.profdata"
+
+                if case["pgo"] == "0" and not case["local_profile"]:
+                    stale = bench / "rapira" / sha7 / "share/rapira"
+                    stale.mkdir(parents=True)
+                    (stale / "pgo.json").write_text('{"stale": true}\n')
+
+                commands = r'''
+cd "$HOME"
+df() { printf 'Filesystem 1024-blocks\nroot 41943040\n'; }
+ensure_php_zts() {
+  printf 'called\n' >> "$HOME/zts-called"
+  install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
+  cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
+#!/usr/bin/env bash
+echo "PHP 8.6.1-dev (cli) (ZTS)"
+EOF
+  chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
+}
+build_server
+'''
+                env = dict(
+                    os.environ,
+                    HOME=tmp,
+                    BENCH=str(bench),
+                    CORE_REPO=str(origin),
+                    REF="main",
+                    NIGHTLY="",
+                    PGO=case["pgo"],
+                    PGO_PROFILE=pgo_profile_rel,
+                    PGO_INDEX_URL=(release_dir / "pgo-index.json").as_uri(),
+                    PGO_RELEASE_BASE_URL=release_dir.as_uri(),
+                )
+                proc = run_provision_fn(commands, env)
+                self.assertEqual(proc.returncode == 0, case["success"], proc.stdout + proc.stderr)
+                self.assertEqual((home / "zts-called").exists(), case["expect_zts_called"])
+                if not case["success"]:
+                    self.assertFalse((home / "cargo-calls.jsonl").exists())
+                    continue
+
+                if case["rerun_mutate_profile"]:
+                    local_prof_file.write_bytes(b"local-profdata-v2")
+                    (local_prof_file.parent / "pgo.json").unlink()
+                proc2 = run_provision_fn(commands, env)
+                self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+
+                calls = [json.loads(line) for line in (home / "cargo-calls.jsonl").read_text().splitlines()]
+                self.assertEqual(len(calls), case["expect_cargo_calls"])
+                for entry in calls:
+                    self.assertIn("--target", entry["args"])
+                    self.assertEqual(entry["args"][entry["args"].index("--target") + 1], "x86_64-unknown-linux-gnu")
+                    if case["expect_pgo_source"] is None:
+                        self.assertNotIn("-Cprofile-use=", entry["rustflags"])
+                    else:
+                        self.assertIn("-Cprofile-use=", entry["rustflags"])
+                        self.assertIn("-Cllvm-args=-disable-vp", entry["rustflags"])
+
+                meta = json.loads((bench / "meta.json").read_text())
+                pgo_file = bench / "rapira" / sha7 / "share/rapira/pgo.json"
+                if case["expect_pgo_source"] is None:
+                    self.assertFalse(pgo_file.exists())
+                    self.assertIsNone(meta["new"]["pgo"])
+                elif case["expect_pgo_source"] == "published":
+                    self.assertTrue(pgo_file.is_file())
+                    self.assertEqual(meta["new"]["pgo"]["profile_sha"], commit)
+                    self.assertEqual(meta["new"]["pgo"]["profile_asset"], pub_asset)
+                    self.assertEqual(meta["new"]["pgo"]["profdata_sha256"], pub_sha)
+                else:
+                    self.assertTrue(pgo_file.is_file())
+                    self.assertEqual(meta["new"]["pgo"]["source"], "local")
+                    self.assertEqual(meta["new"]["pgo"]["profdata_sha256"], hashlib.sha256(b"local-profdata-v2").hexdigest())
+
+    def test_build_local_script_applies_pgo_and_clears_stale_provenance(self):
+        for case in BUILD_LOCAL_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                (bench / "rapira/local/share/rapira").mkdir(parents=True)
+                (bench / "rapira/local/share/rapira/pgo.json").write_text('{"stale": true}\n')
+                (home / "core-sync").mkdir()
+                self._setup_fake_rust_toolchain(home)
+                php_zts = bench / "php-8.6-zts"
+                (php_zts / "bin").mkdir(parents=True)
+                (php_zts / "lib").mkdir(parents=True)
+                php_cfg = php_zts / "bin/php-config"
+                php_cfg.write_text("#!/usr/bin/env bash\necho ok\n")
+                php_cfg.chmod(0o755)
+                (php_zts / "lib/libphp.so").write_bytes(b"zts")
+                # Match box/lib.sh ensure_php_zts cache marker so build-local.sh does not rebuild PHP.
+                marker_line = next(line for line in (ROOT / "box/lib.sh").read_text().splitlines() if line.startswith("PHP_SRC_COMMIT="))
+                php_commit = marker_line.split("=", 1)[1].strip()
+                (php_zts / "build.marker").write_text(f"{php_commit}|pdo_pgsql|pgsql\n")
+
+                profile_rel = ""
+                if case["use_profile"]:
+                    prof = home / "pgo-profile/merged.profdata"
+                    prof.parent.mkdir(parents=True)
+                    prof.write_bytes(b"sync-profdata")
+                    profile_rel = "pgo-profile/merged.profdata"
+
+                env = dict(
+                    os.environ,
+                    HOME=tmp,
+                    BENCH=str(bench),
+                    PGO=case["pgo"],
+                    PGO_PROFILE=profile_rel,
+                )
+                proc = subprocess.run(
+                    ["bash", str(ROOT / "box/build-local.sh")],
+                    cwd=home,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                call = json.loads((home / "cargo-calls.jsonl").read_text().splitlines()[0])
+                self.assertIn("--target", call["args"])
+                meta = json.loads((bench / "meta.json").read_text())
+                if case["expect_pgo"]:
+                    self.assertIn("-Cprofile-use=", call["rustflags"])
+                    self.assertEqual(meta["new"]["pgo"]["source"], "local")
+                    self.assertEqual(meta["new"]["pgo"]["profdata_sha256"], hashlib.sha256(b"sync-profdata").hexdigest())
+                else:
+                    self.assertNotIn("-Cprofile-use=", call["rustflags"])
+                    self.assertFalse((bench / "rapira/local/share/rapira/pgo.json").exists())
+                    self.assertIsNone(meta["new"]["pgo"])
 
     def test_install_grpc_runtime_clears_php_ini_overrides(self):
         fake_composer = (

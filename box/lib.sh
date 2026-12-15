@@ -113,19 +113,55 @@ ensure_php_zts() {
   echo "$marker_val" >"$marker"
 }
 
-# build_rapira SRC DEST RUSTFLAGS builds rapira from SRC into DEST/bin/rapira.
+# resolve_pgo SRC OUT_ROOT prints "<abs_profdata>\t<abs_provenance_json>" when PGO is enabled, or empty when PGO=0.
+# Runs rustc -vV inside SRC so rust-toolchain.toml selects the matching compiler version.
+resolve_pgo() {
+  local src=$1 out_root=$2 pgo=${PGO:-1} profile=${PGO_PROFILE:-} rustc_vv triple
+  case "$pgo" in
+  0)
+    [ -z "$profile" ] || die "PGO_PROFILE cannot be set when PGO=0"
+    return 0
+    ;;
+  1) ;;
+  *) die "PGO must be 0 or 1, got '$pgo'" ;;
+  esac
+  rustc_vv=$(cd "$src" && rustc -vV)
+  triple=$(printf '%s\n' "$rustc_vv" | awk '/^host:/ { print $2 }')
+  [ -n "$triple" ] || die "rustc -vV did not report host target"
+  if [ -n "$profile" ]; then
+    case "$profile" in
+    /*) ;;
+    *) profile="$PWD/$profile" ;;
+    esac
+    [ -f "$profile" ] || die "PGO_PROFILE $profile does not exist"
+    python3 "$HELPER" pgo-provenance "$profile" "$triple" "$rustc_vv" "$out_root/local-provenance.json"
+    return 0
+  fi
+  python3 "$HELPER" fetch-pgo "$out_root" "$triple" "$rustc_vv" "${PGO_INDEX_URL:-}" "${PGO_RELEASE_BASE_URL:-}"
+}
+
+# build_rapira SRC DEST RUSTFLAGS [PGO_JSON] builds rapira from SRC into DEST/bin/rapira.
 build_rapira() {
-  local src=$1 dest=$2 rustflags=$3
+  local src=$1 dest=$2 rustflags=$3 pgo_json=${4:-} triple
   ensure_php_zts
+  triple=$(cd "$src" && rustc -vV | awk '/^host:/ { print $2 }')
+  [ -n "$triple" ] || die "rustc -vV did not report host target"
   rustflags="$rustflags -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib"
+  # --target keeps -Cprofile-use and release RUSTFLAGS out of build.rs and proc-macros.
   (cd "$src" && env \
     RUSTFLAGS="$rustflags" \
     CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
     PHP_CONFIG="$PHP_ZTS_PREFIX/bin/php-config" \
     CARGO_TARGET_DIR="$HOME/core-target" \
-    cargo build --release --locked --bin rapira)
+    cargo build --release --locked --bin rapira --target "$triple")
   install -d "$dest/bin"
-  install -m 0755 "$HOME/core-target/release/rapira" "$dest/bin/rapira"
+  install -m 0755 "$HOME/core-target/$triple/release/rapira" "$dest/bin/rapira"
+  if [ -n "$pgo_json" ]; then
+    install -d "$dest/share/rapira"
+    install -m 0644 "$pgo_json" "$dest/share/rapira/pgo.json"
+  else
+    rm -f "$dest/share/rapira/pgo.json"
+  fi
 }
 
 port_busy() {

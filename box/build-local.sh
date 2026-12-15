@@ -18,7 +18,14 @@ fi
 . "$HOME/.cargo/env"
 
 rustflags=$(rapira_rustflags)
-build_rapira "$SRC" "$DEST" "$rustflags"
+pgo_resolved=$(resolve_pgo "$SRC" "$HOME/pgo-cache")
+pgo_profdata=""
+pgo_json=""
+if [ -n "$pgo_resolved" ]; then
+  IFS=$'\t' read -r pgo_profdata pgo_json <<<"$pgo_resolved"
+  rustflags="$rustflags -Cprofile-use=$pgo_profdata -Cllvm-args=-disable-vp"
+fi
+build_rapira "$SRC" "$DEST" "$rustflags" "$pgo_json"
 # The driver reads the install directory of the new build from "dir" of the new record in $BENCH/meta.json.
 python3 "$HELPER" write-meta "$BENCH/meta.json" new "$DEST" local local local server "" "$rustflags"
 
