@@ -11,7 +11,9 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from box import helper
 from tests.test_base import write_suites
+from tests.test_pgo import make_index_entry
 from tests.test_provision_server import ASSET, SHA, SUMS, VERSION, release
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,9 +43,65 @@ READY_CASES = [
 ]
 
 INDEX_CASES = [
-    {"name": "HTTP 404 treats missing index as empty and proceeds", "index_mode": "404", "returncode": 0, "skip": "false"},
-    {"name": "HTTP 504 fails resolve instead of running a duplicate bench", "index_mode": "504", "returncode": 1, "skip": None},
-    {"name": "commit already on the board skips", "index_mode": "present", "returncode": 0, "skip": "true"},
+    {"name": "HTTP 404 treats missing index as empty and proceeds", "index_mode": "404", "pgo_only": "false", "returncode": 0, "skip": "false"},
+    {"name": "HTTP 504 fails resolve instead of running a duplicate bench", "index_mode": "504", "pgo_only": "false", "returncode": 1, "skip": None},
+    {"name": "commit already on the board skips on full bench", "index_mode": "present", "pgo_only": "false", "returncode": 0, "skip": "true"},
+    {"name": "pgo_only proceeds even when commit is already on the board", "index_mode": "present", "pgo_only": "true", "returncode": 0, "skip": "false"},
+]
+
+PGO_READY_CASES = [
+    {"name": "full run with PGO upload and cleanup publishes PGO release", "outcomes": {}, "status": "success", "pgo_ready": True, "publish_pgo": True},
+    {"name": "pgo_only run with skipped suite publishes PGO release", "outcomes": {"suite": "skipped", "binary": "skipped", "run": "skipped", "raw": "skipped"}, "status": "success", "pgo_ready": True, "publish_pgo": True},
+    {"name": "failed PGO step blocks PGO publish", "outcomes": {"pgo": "failure", "pgo_upload": "skipped"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "failed PGO artifact upload blocks PGO publish", "outcomes": {"pgo_upload": "failure"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "failed destroy recovered by nuke still publishes PGO release", "outcomes": {"down": "failure", "nuke": "success"}, "status": "failure", "pgo_ready": True, "publish_pgo": True},
+    {"name": "failed destroy and failed nuke block PGO publish", "outcomes": {"down": "failure", "nuke": "failure"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "cancelled workflow blocks PGO publish", "outcomes": {}, "status": "cancelled", "pgo_ready": True, "publish_pgo": False},
+]
+
+PGO_PUBLISH_CASES = [
+    {
+        "name": "HTTP 404 creates pgo release and uploads archive before index",
+        "mode": "404",
+        "existing_index": None,
+        "assets": [],
+        "rc": 0,
+        "created": True,
+        "uploads": [f"pgo-dist/pgo-{SHA[:7]}-linux-x86_64.tar.gz", "pgo-dist/pgo-index.json"],
+        "deleted": [],
+    },
+    {
+        "name": "existing release updates index, uploads archive before index, and prunes old assets",
+        "mode": "existing",
+        "existing_index": {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                make_index_entry(f"{i:07x}" + "0" * 33, f"2026-12-{i + 1:02d}T00:00:00Z")
+                for i in range(1, 12)
+            ],
+        },
+        "assets": [
+            "pgo-index.json",
+            *[f"pgo-{i:07x}-linux-x86_64.tar.gz" for i in range(1, 12)],
+        ],
+        "rc": 0,
+        "created": False,
+        "uploads": [f"pgo-dist/pgo-{SHA[:7]}-linux-x86_64.tar.gz", "pgo-dist/pgo-index.json"],
+        "deleted": [
+            "pgo-0000001-linux-x86_64.tar.gz",
+            "pgo-0000002-linux-x86_64.tar.gz",
+        ],
+    },
+    {
+        "name": "HTTP 504 fails without creating release or uploading",
+        "mode": "504",
+        "existing_index": None,
+        "assets": [],
+        "rc": 1,
+        "created": False,
+        "uploads": [],
+        "deleted": [],
+    },
 ]
 
 UP_CASES = [
@@ -184,6 +242,38 @@ proc = subprocess.run(["jq", "-r", jq_expr], input=payload, text=True, capture_o
 sys.stdout.write(proc.stdout)
 '''
 
+GH_PGO_PUBLISH = '''
+import json, os, sys
+from pathlib import Path
+
+log_path = Path("gh_log.json")
+log = json.loads(log_path.read_text()) if log_path.exists() else {"created": False, "uploads": [], "deleted": []}
+args = sys.argv[1:]
+if args[0] == "api" and args[1].endswith("/releases/tags/pgo"):
+    mode = os.environ["PGO_RELEASE_MODE"]
+    if mode == "404":
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
+    if mode == "504":
+        print("gh: Gateway Timeout (HTTP 504)", file=sys.stderr)
+        sys.exit(1)
+    print(os.environ["PGO_ASSETS_JSON"])
+elif args[:3] == ["release", "create", "pgo"]:
+    log["created"] = True
+    log_path.write_text(json.dumps(log))
+elif args[:3] == ["release", "download", "pgo"]:
+    dest = Path(args[args.index("-D") + 1])
+    (dest / "pgo-index.json").write_text(os.environ["EXISTING_INDEX_JSON"])
+elif args[:3] == ["release", "upload", "pgo"]:
+    log["uploads"].extend(arg for arg in args[3:] if arg.startswith("pgo-dist/"))
+    log_path.write_text(json.dumps(log))
+elif args[:3] == ["release", "delete-asset", "pgo"]:
+    log["deleted"].append(args[3])
+    log_path.write_text(json.dumps(log))
+else:
+    sys.exit("unexpected gh: " + repr(args))
+'''
+
 MAKE = '''
 import json, os, sys
 from pathlib import Path
@@ -224,11 +314,11 @@ def expression(value, context, status):
     value = value.removeprefix("${{").removesuffix("}}").strip()
     if not value:
         return False
-    value = re.sub(r"\b(?:steps|needs)\.[\w.]+", lambda match: repr(context.get(match.group(0), "")), value)
+    value = re.sub(r"\b(?:steps|needs|inputs)\.[\w.]+", lambda match: repr(context.get(match.group(0), "")), value)
     value = value.replace("always()", "True").replace("cancelled()", repr(status == "cancelled")).replace("success()", repr(status == "success"))
     value = value.replace("&&", " and ").replace("||", " or ")
     value = re.sub(r"!(?!=)", "not ", value)
-    return eval(value.strip(), {"__builtins__": {}}, {})
+    return eval(value.strip(), {"__builtins__": {}}, {"true": True, "false": False})
 
 
 def executable(path, body):
@@ -269,7 +359,7 @@ class WorkflowTest(unittest.TestCase):
                 publish = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish, case["publish"])
 
-    def _run_resolve(self, root, index_mode="empty"):
+    def _run_resolve(self, root, index_mode="empty", pgo_only="false"):
         release(root / "release", b"captured binary")
         base_rel = root / "base-release"
         release(base_rel, b"base binary", asset=BASE_ASSET, sums=BASE_SUMS)
@@ -290,6 +380,7 @@ class WorkflowTest(unittest.TestCase):
             GITHUB_REPOSITORY="example/benchmarks",
             INPUT_SHA="",
             INPUT_VERSION="",
+            PGO_ONLY=pgo_only,
             GITHUB_OUTPUT=str(root / "outputs"),
             RUNNER_TEMP=str(root / "runner"),
         )
@@ -317,10 +408,84 @@ class WorkflowTest(unittest.TestCase):
         for case in INDEX_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                proc, _ = self._run_resolve(root, index_mode=case["index_mode"])
+                proc, _ = self._run_resolve(root, index_mode=case["index_mode"], pgo_only=case["pgo_only"])
                 self.assertEqual(proc.returncode, case["returncode"], proc.stdout + proc.stderr)
                 if case["skip"] is not None:
                     self.assertIn(f"skip={case['skip']}", (root / "outputs").read_text().splitlines())
+
+    def test_pgo_publish_readiness_and_pgo_only_step_guards(self):
+        for name in ("Upload the new binary", "Run the ci suite", "Upload the run file", "Upload the raw evidence"):
+            cond = field(step(name), "if", 8)
+            self.assertFalse(expression(cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": True}, "success"), name)
+            self.assertTrue(expression(cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": False}, "success"), name)
+        pgo_cond = field(step("Make the PGO profile"), "if", 8)
+        self.assertTrue(expression(pgo_cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": True}, "success"))
+        for case in PGO_READY_CASES:
+            with self.subTest(name=case["name"]):
+                outcomes = {
+                    "suite": "success", "binary": "success", "run": "success", "raw": "success",
+                    "pgo": "success", "pgo_upload": "success", "down": "success", "nuke": "skipped",
+                    **case["outcomes"],
+                }
+                steps = {
+                    "suite": "Run the ci suite", "binary": "Upload the new binary", "run": "Upload the run file",
+                    "raw": "Upload the raw evidence", "pgo": "Make the PGO profile", "pgo_upload": "Upload the PGO profile",
+                    "down": "Destroy the rig", "nuke": "Remove labeled leftovers",
+                }
+                context = {f"steps.{field(step(steps[name]), 'id', 8)}.outcome": outcome for name, outcome in outcomes.items()}
+                pgo_ready = expression(field(job("bench"), "pgo_ready", 6), context, case["status"])
+                self.assertEqual(pgo_ready, case["pgo_ready"])
+                context["needs.bench.outputs.pgo_ready"] = str(pgo_ready).lower()
+                condition = field(job("publish_pgo"), "if", 4)
+                has_status = re.search(r"\b(?:always|cancelled|success|failure)\(\)", condition)
+                publish_pgo = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
+                self.assertEqual(publish_pgo, case["publish_pgo"])
+
+    def test_publish_pgo_release_step(self):
+        publish_pgo_job = job("publish_pgo")
+        self.assertEqual(field(publish_pgo_job, "actions", 6), "read")
+        self.assertEqual(field(publish_pgo_job, "contents", 6), "write")
+        publish_script = script("Publish the PGO profile")
+        for case in PGO_PUBLISH_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", GH_PGO_PUBLISH)
+                pgo_dir = root / "pgo"
+                pgo_dir.mkdir()
+                profdata = pgo_dir / "merged.profdata"
+                profdata.write_bytes(b"pgo-profile-bytes")
+                helper.write_pgo(
+                    pgo_dir / "pgo.json",
+                    profdata,
+                    SHA[:40],
+                    "x86_64-unknown-linux-gnu",
+                    "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
+                    "LLVM version 23.1.5-rust-1.100.1-stable",
+                    "PHP 8.6.1-dev (cli) (ZTS)",
+                    "1",
+                    "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
+                    "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
+                    "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
+                    ["hello-rapira-worker"],
+                    created_at="2026-12-15T12:00:00Z",
+                )
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    PYTHONPATH=str(ROOT),
+                    GITHUB_REPOSITORY="example/benchmarks",
+                    PGO_RELEASE_MODE=case["mode"],
+                    PGO_ASSETS_JSON=json.dumps(case["assets"]),
+                    EXISTING_INDEX_JSON=json.dumps(case["existing_index"]) if case["existing_index"] else "",
+                )
+                proc = subprocess.run(["bash", "-e", "-c", publish_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                log_path = root / "gh_log.json"
+                log = json.loads(log_path.read_text()) if log_path.exists() else {"created": False, "uploads": [], "deleted": []}
+                self.assertEqual(log["created"], case["created"])
+                self.assertEqual(log["uploads"], case["uploads"])
+                self.assertEqual(log["deleted"], case["deleted"])
 
     def test_capacity_retry_uses_captured_directories(self):
         for case in UP_CASES:
