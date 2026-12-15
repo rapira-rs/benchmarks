@@ -187,6 +187,18 @@ BUILD_SERVER_PGO_CASES = [
         "expect_cargo_calls": 0,
     },
     {
+        "name": "PGO_PROFILE with mismatched sibling rustc_release fails closed before ensure_php_zts or cargo",
+        "pgo": "1",
+        "local_profile": True,
+        "rustc_release": "1.101.0",
+        "llvm_version": "24.0.0",
+        "success": False,
+        "expect_pgo_source": None,
+        "expect_zts_called": False,
+        "rerun_mutate_profile": False,
+        "expect_cargo_calls": 0,
+    },
+    {
         "name": "PGO=0 with PGO_PROFILE fails closed before ensure_php_zts or cargo",
         "pgo": "0",
         "local_profile": True,
@@ -201,8 +213,9 @@ BUILD_SERVER_PGO_CASES = [
 ]
 
 BUILD_LOCAL_PGO_CASES = [
-    {"name": "sync with PGO_PROFILE applies profile and writes local provenance", "pgo": "1", "use_profile": True, "expect_pgo": True},
-    {"name": "sync with PGO=0 skips PGO and clears stale pgo.json", "pgo": "0", "use_profile": False, "expect_pgo": False},
+    {"name": "sync with PGO_PROFILE applies profile and writes local provenance", "pgo": "1", "use_profile": True, "sibling_rustc": None, "success": True, "expect_pgo": True},
+    {"name": "sync with mismatched sibling pgo.json fails closed before cargo", "pgo": "1", "use_profile": True, "sibling_rustc": "1.99.0", "success": False, "expect_pgo": False},
+    {"name": "sync with PGO=0 skips PGO and clears stale pgo.json", "pgo": "0", "use_profile": False, "sibling_rustc": None, "success": True, "expect_pgo": False},
 ]
 
 RELEASE_COMMANDS = r'''
@@ -701,6 +714,13 @@ build_server
                     prof = home / "pgo-profile/merged.profdata"
                     prof.parent.mkdir(parents=True)
                     prof.write_bytes(b"sync-profdata")
+                    if case["sibling_rustc"] is not None:
+                        (prof.parent / "pgo.json").write_text(json.dumps({
+                            "target": "x86_64-unknown-linux-gnu",
+                            "rustc_release": case["sibling_rustc"],
+                            "llvm_version": "23.1.5",
+                            "profdata_sha256": hashlib.sha256(b"sync-profdata").hexdigest(),
+                        }))
                     profile_rel = "pgo-profile/merged.profdata"
 
                 env = dict(
@@ -718,7 +738,10 @@ build_server
                     capture_output=True,
                     check=False,
                 )
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.returncode == 0, case["success"], proc.stdout + proc.stderr)
+                if not case["success"]:
+                    self.assertFalse((home / "cargo-calls.jsonl").exists())
+                    continue
                 call = json.loads((home / "cargo-calls.jsonl").read_text().splitlines()[0])
                 self.assertIn("--target", call["args"])
                 meta = json.loads((bench / "meta.json").read_text())

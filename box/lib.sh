@@ -135,9 +135,9 @@ resolve_pgo() {
     esac
     [ -f "$profile" ] || die "PGO_PROFILE $profile does not exist"
     python3 "$HELPER" pgo-provenance "$profile" "$triple" "$rustc_vv" "$out_root/local-provenance.json"
-    return 0
+  else
+    python3 "$HELPER" fetch-pgo "$out_root" "$triple" "$rustc_vv" "${PGO_INDEX_URL:-}" "${PGO_RELEASE_BASE_URL:-}"
   fi
-  python3 "$HELPER" fetch-pgo "$out_root" "$triple" "$rustc_vv" "${PGO_INDEX_URL:-}" "${PGO_RELEASE_BASE_URL:-}"
 }
 
 # build_rapira SRC DEST RUSTFLAGS [PGO_JSON] builds rapira from SRC into DEST/bin/rapira.
