@@ -22,7 +22,7 @@ TOKIO_FLAGS="--cfg tokio_unstable"
 # mapped file that the forked workers share. On Linux it needs counter relocation, and it does not support value profiling:
 # https://clang.llvm.org/docs/UsersManual.html#cmdoption-fprofile-continuous
 GENERATE_FLAGS="$TOKIO_FLAGS -Cprofile-generate=$PGO/data -Cllvm-args=-runtime-counter-relocation -Cllvm-args=-disable-vp"
-PROFILE_FILE="$PGO/data/rapira-%p%c.profraw"
+PROFILE_FILE_PATTERN="$PGO/data/rapira-<tag>-%p%c.profraw"
 # A build that reads a profile without value sites must also disable value profiling.
 USE_FLAGS="$TOKIO_FLAGS -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp"
 
@@ -50,6 +50,7 @@ build() {
   (cd "$CORE" && rustup component add llvm-tools)
   rm -rf "$PGO"
   install -d "$PGO/data"
+  printf '%s\n' "$sha" >"$PGO/sha"
   # --target keeps the flags out of the build scripts.
   (cd "$CORE" && env \
     RUSTFLAGS="$GENERATE_FLAGS -C link-arg=-Wl,-rpath,$PHP_ZTS_PREFIX/lib" \
@@ -68,10 +69,11 @@ check_symbol() {
 }
 
 merge() {
-  local protos=${1:?protos} profdata php_ver php_zts
+  local protos=${1:?protos} profdata sha rustc_vv php_ver php_zts
   shift
   # shellcheck disable=SC1091
   . "$HOME/.cargo/env"
+  sha=$(cat "$PGO/sha")
   profdata=$(cd "$CORE" && rustc --print sysroot)/lib/rustlib/$TRIPLE/bin/llvm-profdata
   "$profdata" merge -o "$PGO/merged.profdata" "$PGO"/data/*.profraw
   # Every HTTP request runs rapira_http::intake::check_request; every gRPC response runs rapira_grpc::serve::status_in_trailers.
@@ -81,11 +83,12 @@ merge() {
   case ",$protos," in
   *,grpc,*) check_symbol "$profdata" status_in_trailers gRPC ;;
   esac
+  rustc_vv=$(cd "$CORE" && rustc -vV)
   php_ver=$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)
   php_zts=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo (int) PHP_ZTS;')
-  python3 "$HELPER" write-pgo "$PGO/pgo.json" "$(new_sha)" "$(cd "$CORE" && rustc -V)" \
-    "$("$profdata" --version | grep -m1 -o 'LLVM version .*')" \
-    "$php_ver" "$php_zts" "$GENERATE_FLAGS" "$PROFILE_FILE" "$USE_FLAGS" "$@"
+  python3 "$HELPER" write-pgo "$PGO/pgo.json" "$PGO/merged.profdata" "$sha" "$TRIPLE" \
+    "$rustc_vv" "$("$profdata" --version | grep -m1 -o 'LLVM version .*')" \
+    "$php_ver" "$php_zts" "$GENERATE_FLAGS" "$PROFILE_FILE_PATTERN" "$USE_FLAGS" "$@"
 }
 
 cmd=${1:?build|start|merge}
@@ -93,7 +96,8 @@ shift
 case "$cmd" in
 build) build ;;
 start)
-  LLVM_PROFILE_FILE=$PROFILE_FILE exec bash "$(dirname "$0")/target.sh" start "${1:?tag}" "${2:?processes}" "$DEST" "${@:3}"
+  tag=${1:?tag}
+  LLVM_PROFILE_FILE="$PGO/data/rapira-${tag}-%p%c.profraw" exec bash "$(dirname "$0")/target.sh" start "$tag" "${2:?processes}" "$DEST" "${@:3}"
   ;;
 merge) merge "$@" ;;
 *) die "unknown command $cmd" ;;

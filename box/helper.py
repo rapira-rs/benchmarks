@@ -128,13 +128,54 @@ def write_loader(path: Path, instance_id: str, commit: str, wrk2: str, h2load: s
     _write_json(path, {"instance_id": instance_id, "wrk2_commit": commit, "wrk2_version": wrk2, "h2load_version": h2load})
 
 
+def parse_rustc_vv(text: str) -> tuple[str, str, str]:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines or not lines[0].startswith("rustc "):
+        raise ValueError("rustc -vV output is missing the rustc banner")
+    fields = {}
+    for line in lines[1:]:
+        if ":" in line:
+            key, value = line.split(":", 1)
+            fields[key.strip()] = value.strip()
+    release = fields.get("release", "")
+    llvm_version = fields.get("LLVM version", "")
+    if not release:
+        raise ValueError("rustc -vV output is missing release")
+    if not llvm_version:
+        raise ValueError("rustc -vV output is missing LLVM version")
+    return lines[0], release, llvm_version
+
+
 def write_pgo(
-    path: Path, sha: str, rustc: str, llvm: str, php_ver: str, php_zts: str, generate: str, profile_file: str, use: str, targets: list[str],
+    path: Path,
+    profdata: Path,
+    sha: str,
+    target: str,
+    rustc_vv: str,
+    llvm_profdata: str,
+    php_ver: str,
+    php_zts: str,
+    generate: str,
+    profile_file: str,
+    use: str,
+    targets: list[str],
+    *,
+    created_at: str | None = None,
 ) -> None:
+    if not target:
+        raise ValueError("PGO target must not be empty")
+    rustc, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
+    profdata_sha256 = hashlib.sha256(profdata.read_bytes()).hexdigest()
+    timestamp = created_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _write_json(path, {
         "sha": sha,
+        "target": target,
+        "created_at": timestamp,
+        "profdata_sha256": profdata_sha256,
         "rustc": rustc,
-        "llvm_profdata": llvm,
+        "rustc_release": rustc_release,
+        "llvm_version": llvm_version,
+        "llvm_profdata": llvm_profdata,
         "php": php_ver,
         "php_zts": php_zts == "1",
         "generate": {"rustflags": generate, "llvm_profile_file": profile_file},
@@ -239,7 +280,7 @@ def main(argv: list[str]) -> int:
         elif cmd == "write-loader":
             write_loader(Path(args[0]), *args[1:5])
         elif cmd == "write-pgo":
-            write_pgo(Path(args[0]), *args[1:9], args[9:])
+            write_pgo(Path(args[0]), Path(args[1]), *args[2:11], args[11:])
         elif cmd == "print-meta":
             meta = json.loads(Path(args[0]).read_text())
             print(json.dumps(meta["new"]))

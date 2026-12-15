@@ -1,9 +1,15 @@
+import hashlib
+import json
+import re
 import shlex
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from box import helper
 from rig.pgo import run_pgo
 from rig.registry import Stage, Suite, Target
 from rig.ssh import Host, SshError
@@ -212,3 +218,167 @@ class RunPgoTest(unittest.TestCase):
         self.assertEqual(starts, [
             "OTEL_TRACES_SAMPLER=always_on bash bench-rig/box/pgo.sh start pgo-hello-rapira-dispatcher-otel-on 8 dispatcher @RIG@/apps/hello/dispatcher.php @RIG@/servers/rapira/http-otel.toml.tpl",
         ])
+
+
+RUSTC_VV_SAMPLE = """\
+rustc 1.100.1 (20ddd0171 2026-11-25)
+binary: rustc
+commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+commit-date: 2026-11-25
+host: x86_64-unknown-linux-gnu
+release: 1.100.1
+LLVM version: 23.1.5
+"""
+
+RUSTC_VV_CASES = [
+    {
+        "name": "valid stable rustc -vV extracts banner, release, and LLVM version",
+        "text": RUSTC_VV_SAMPLE,
+        "expect": ("rustc 1.100.1 (20ddd0171 2026-11-25)", "1.100.1", "23.1.5"),
+        "error": None,
+    },
+    {
+        "name": "missing rustc banner fails",
+        "text": "release: 1.100.1\nLLVM version: 23.1.5\n",
+        "expect": None,
+        "error": "rustc banner",
+    },
+    {
+        "name": "missing release line fails",
+        "text": "rustc 1.100.1 (20ddd0171 2026-11-25)\nLLVM version: 23.1.5\n",
+        "expect": None,
+        "error": "release",
+    },
+    {
+        "name": "missing LLVM version line fails",
+        "text": "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\n",
+        "expect": None,
+        "error": "LLVM version",
+    },
+]
+
+WRITE_PGO_CASES = [
+    {
+        "name": "writes full metadata including toolchain versions, target, timestamp, and profdata sha256",
+        "target": "x86_64-unknown-linux-gnu",
+        "php_zts": "1",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "expect_zts": True,
+        "error": None,
+    },
+    {
+        "name": "records php_zts false when value is 0",
+        "target": "aarch64-unknown-linux-gnu",
+        "php_zts": "0",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "expect_zts": False,
+        "error": None,
+    },
+    {
+        "name": "blank target fails validation",
+        "target": "",
+        "php_zts": "1",
+        "rustc_vv": RUSTC_VV_SAMPLE,
+        "expect_zts": None,
+        "error": "target",
+    },
+    {
+        "name": "incomplete rustc -vV fails validation",
+        "target": "x86_64-unknown-linux-gnu",
+        "php_zts": "1",
+        "rustc_vv": "rustc 1.100.1 (20ddd0171 2026-11-25)\n",
+        "expect_zts": None,
+        "error": "release",
+    },
+]
+
+
+class WritePgoTest(unittest.TestCase):
+    def test_parse_rustc_vv(self):
+        for case in RUSTC_VV_CASES:
+            with self.subTest(name=case["name"]):
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        helper.parse_rustc_vv(case["text"])
+                else:
+                    self.assertEqual(helper.parse_rustc_vv(case["text"]), case["expect"])
+
+    def test_write_pgo(self):
+        raw_profdata = b"indexed-profdata-bytes"
+        expected_sha256 = hashlib.sha256(raw_profdata).hexdigest()
+        sha = "35af0e31c5bffbe8a085aa3ed543f673b0575741"
+        for case in WRITE_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                profdata = root / "merged.profdata"
+                profdata.write_bytes(raw_profdata)
+                out = root / "pgo.json"
+                args = (
+                    out,
+                    profdata,
+                    sha,
+                    case["target"],
+                    case["rustc_vv"],
+                    "LLVM version 23.1.5-rust-1.100.1-stable",
+                    "PHP 8.6.1-dev (cli) (ZTS)",
+                    case["php_zts"],
+                    "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data -Cllvm-args=-runtime-counter-relocation -Cllvm-args=-disable-vp",
+                    "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
+                    "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
+                    ["hello-rapira-worker", "grpc-rapira"],
+                )
+                if case["error"]:
+                    with self.assertRaisesRegex(ValueError, case["error"]):
+                        helper.write_pgo(*args)
+                else:
+                    helper.write_pgo(*args)
+                    doc = json.loads(out.read_text())
+                    self.assertEqual(doc["sha"], sha)
+                    self.assertEqual(doc["target"], case["target"])
+                    self.assertRegex(doc["created_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+                    self.assertEqual(doc["profdata_sha256"], expected_sha256)
+                    self.assertEqual(doc["rustc"], "rustc 1.100.1 (20ddd0171 2026-11-25)")
+                    self.assertEqual(doc["rustc_release"], "1.100.1")
+                    self.assertEqual(doc["llvm_version"], "23.1.5")
+                    self.assertEqual(doc["llvm_profdata"], "LLVM version 23.1.5-rust-1.100.1-stable")
+                    self.assertEqual(doc["php"], "PHP 8.6.1-dev (cli) (ZTS)")
+                    self.assertIs(doc["php_zts"], case["expect_zts"])
+                    self.assertEqual(doc["targets"], ["hello-rapira-worker", "grpc-rapira"])
+
+    def test_write_pgo_cli_round_trip(self):
+        raw_profdata = b"cli-profdata-bytes"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profdata = root / "merged.profdata"
+            profdata.write_bytes(raw_profdata)
+            out = root / "pgo.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(helper.__file__).resolve()),
+                    "write-pgo",
+                    str(out),
+                    str(profdata),
+                    "35af0e31c5bffbe8a085aa3ed543f673b0575741",
+                    "x86_64-unknown-linux-gnu",
+                    RUSTC_VV_SAMPLE,
+                    "LLVM version 23.1.5-rust-1.100.1-stable",
+                    "PHP 8.6.1-dev (cli) (ZTS)",
+                    "1",
+                    "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
+                    "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
+                    "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
+                    "hello-rapira-worker",
+                    "grpc-rapira",
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            doc = json.loads(out.read_text())
+            self.assertEqual(doc["profdata_sha256"], hashlib.sha256(raw_profdata).hexdigest())
+            self.assertEqual(doc["rustc_release"], "1.100.1")
+            self.assertEqual(doc["llvm_version"], "23.1.5")
+            self.assertEqual(doc["targets"], ["hello-rapira-worker", "grpc-rapira"])
+            self.assertIsNotNone(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", doc["created_at"]))
