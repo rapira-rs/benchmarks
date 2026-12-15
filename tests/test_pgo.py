@@ -10,10 +10,11 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from box import helper
 from rig import pgo as rig_pgo
-from rig.pgo import run_pgo
+from rig.pgo import run_local_pgo, run_pgo
 from rig.registry import Stage, Suite, Target
 from rig.ssh import Host, SshError
 from tests.test_bench import (
@@ -29,6 +30,7 @@ from tests.test_bench import (
     FakeBoxes,
     load_reply,
     replies,
+    result_line,
     suite,
 )
 
@@ -661,24 +663,26 @@ class PreparePgoReleaseTest(unittest.TestCase):
                 }
                 if case["error"]:
                     with self.assertRaisesRegex(ValueError, case["error"]):
-                        rig_pgo.prepare_pgo_release(pgo_dir, out_dir, **kwargs)
+                        rig_pgo.prepare_pgo_release([pgo_dir], out_dir, **kwargs)
                     self.assertFalse((out_dir / "pgo-index.json").exists())
                     continue
-                result = rig_pgo.prepare_pgo_release(pgo_dir, out_dir, **kwargs)
+                result = rig_pgo.prepare_pgo_release([pgo_dir], out_dir, **kwargs)
                 arch = rig_pgo.LINUX_TARGETS[case["target"]]
-                expected_asset = f"pgo-{case['sha'][:7]}-{result['asset_sha256'][:8]}-{arch}.tar.gz"
-                self.assertEqual(result["asset"], expected_asset)
-                self.assertRegex(result["asset"], rig_pgo.ASSET_RE)
+                self.assertEqual(len(result["assets"]), 1)
+                asset = result["assets"][0]
+                self.assertRegex(asset, rig_pgo.ASSET_RE)
                 self.assertEqual(result["prune"], case["expect_prune"])
-                archive = out_dir / expected_asset
-                self.assertEqual(result["asset_sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
+                archive = out_dir / asset
+                archive_sha256 = hashlib.sha256(archive.read_bytes()).hexdigest()
+                expected_asset = f"pgo-{case['sha'][:7]}-{archive_sha256[:8]}-{arch}.tar.gz"
+                self.assertEqual(asset, expected_asset)
                 with tarfile.open(archive, "r:gz") as tar:
                     self.assertEqual(tar.getnames(), ["merged.profdata", "pgo.json"])
                 index = json.loads((out_dir / "pgo-index.json").read_text())
                 self.assertEqual(index["schema"], "rapira-pgo-index/1")
                 expected_kept = [expected_asset if name == "<NEW>" else name for name in case["expect_kept_assets"]]
                 self.assertEqual([row["asset"] for row in index["profiles"]], expected_kept)
-                self.assertEqual(index["profiles"][0]["asset_sha256"], result["asset_sha256"])
+                self.assertEqual(index["profiles"][0]["asset_sha256"], archive_sha256)
 
     def test_pgo_release_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -719,6 +723,220 @@ class PreparePgoReleaseTest(unittest.TestCase):
             self.assertEqual(prune_out.read_text().splitlines(), ["pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz"])
             self.assertTrue((out_dir / asset).is_file())
             self.assertTrue((out_dir / "pgo-index.json").is_file())
+
+    def test_prepare_pgo_release_multi_target_batch_and_duplicate_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            x86_dir = root / "pgo-x86"
+            arm_dir = root / "pgo-arm"
+            dup_dir = root / "pgo-x86-dup"
+            sha = "2222222222222222222222222222222222222222"
+            self._write_profile_dir(x86_dir, sha, "x86_64-unknown-linux-gnu", "2026-12-15T12:00:00Z")
+            self._write_profile_dir(arm_dir, sha, "aarch64-unknown-linux-gnu", "2026-12-15T12:05:00Z")
+            self._write_profile_dir(dup_dir, sha, "x86_64-unknown-linux-gnu", "2026-12-15T12:06:00Z")
+
+            existing = {
+                "schema": "rapira-pgo-index/1",
+                "profiles": [
+                    make_index_entry("1" * 40, "2026-12-14T10:00:00Z", target="x86_64-unknown-linux-gnu"),
+                    make_index_entry("1" * 40, "2026-12-14T10:05:00Z", target="aarch64-unknown-linux-gnu"),
+                ],
+            }
+            release_assets = [
+                "pgo-index.json",
+                "pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz",
+                "pgo-1111111-aaaaaaaa-linux-aarch64.tar.gz",
+            ]
+            out_dir = root / "dist"
+            result = rig_pgo.prepare_pgo_release(
+                [x86_dir, arm_dir],
+                out_dir,
+                existing_index=existing,
+                release_assets=release_assets,
+                keep=1,
+                keep_toolchains=1,
+            )
+            self.assertEqual(len(result["assets"]), 2)
+            self.assertTrue(result["assets"][0].endswith("-linux-x86_64.tar.gz"))
+            self.assertTrue(result["assets"][1].endswith("-linux-aarch64.tar.gz"))
+            self.assertEqual(
+                result["prune"],
+                [
+                    "pgo-1111111-aaaaaaaa-linux-aarch64.tar.gz",
+                    "pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz",
+                ],
+            )
+            index = json.loads((out_dir / "pgo-index.json").read_text())
+            self.assertEqual({row["target"] for row in index["profiles"]}, {"x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"})
+
+            dup_out = root / "dist-dup"
+            with self.assertRaisesRegex(ValueError, "duplicate PGO profile in batch"):
+                rig_pgo.prepare_pgo_release([x86_dir, dup_dir], dup_out, release_assets=[])
+            self.assertFalse(dup_out.exists())
+
+    def test_pgo_release_cli_accepts_multiple_pgo_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            x86_dir = root / "pgo-x86"
+            arm_dir = root / "pgo-arm"
+            out_dir = root / "dist"
+            sha = "2222222222222222222222222222222222222222"
+            self._write_profile_dir(x86_dir, sha, "x86_64-unknown-linux-gnu", "2026-12-15T12:00:00Z")
+            self._write_profile_dir(arm_dir, sha, "aarch64-unknown-linux-gnu", "2026-12-15T12:05:00Z")
+            proc = subprocess.run(
+                [
+                    sys.executable, "-m", "rig", "pgo-release",
+                    "--pgo-dir", str(x86_dir),
+                    "--pgo-dir", str(arm_dir),
+                    "--out-dir", str(out_dir),
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            assets = proc.stdout.strip().splitlines()
+            self.assertEqual(len(assets), 2)
+            self.assertTrue(assets[0].endswith("-linux-x86_64.tar.gz"))
+            self.assertTrue(assets[1].endswith("-linux-aarch64.tar.gz"))
+            for name in assets:
+                self.assertTrue((out_dir / name).is_file())
+
+
+LOCAL_PGO_CASES = [
+    {
+        "name": "builds, probes, loads http1 and grpc targets locally, merges, and copies profile",
+        "load_rc": 0,
+        "load_out": result_line("wrk", 5000),
+        "probe_rc": 0,
+        "error": None,
+        "expect_copied": True,
+    },
+    {
+        "name": "probe failure stops target before load and copies no profile",
+        "load_rc": 0,
+        "load_out": result_line("wrk", 5000),
+        "probe_rc": 1,
+        "error": "local command failed",
+        "expect_copied": False,
+    },
+    {
+        "name": "load process non-zero exit stops target and copies no profile",
+        "load_rc": 1,
+        "load_out": "",
+        "probe_rc": 0,
+        "error": "local command failed",
+        "expect_copied": False,
+    },
+    {
+        "name": "load transport errors stop target and copy no profile",
+        "load_rc": 0,
+        "load_out": result_line("wrk", 5000, timeout=1),
+        "probe_rc": 0,
+        "error": "load errors",
+        "expect_copied": False,
+    },
+    {
+        "name": "excessive status error rate stops target and copies no profile",
+        "load_rc": 0,
+        "load_out": result_line("wrk", 500, status=2),
+        "probe_rc": 0,
+        "error": "status error rate 2/500",
+        "expect_copied": False,
+    },
+]
+
+LOCAL_PGO_VALIDATION_CASES = [
+    {"name": "invalid sha fails before running commands", "kwargs": {"sha": "not-a-sha"}, "error": "invalid PGO commit sha"},
+    {"name": "zero duration fails before running commands", "kwargs": {"duration_s": 0}, "error": "duration_s"},
+    {"name": "non-multiple grpc_rate fails before running commands", "kwargs": {"grpc_conns": 16, "grpc_rate": 1000}, "error": "positive multiple"},
+]
+
+
+class RunLocalPgoTest(unittest.TestCase):
+    def test_run_local_pgo(self):
+        db_target = Target(
+            name="db-rapira-dispatcher",
+            app="db",
+            mode="dispatcher",
+            proto="http1",
+            start=("dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"),
+            url="/db?id=1",
+            expect="apps/db/expect/db.json",
+            script="apps/db/load.lua",
+            probes="apps/db/probes.toml",
+            env={"OTEL_TRACES_SAMPLER": "always_on"},
+        )
+        local_suite = Suite(
+            name="test",
+            rounds=1,
+            smoke=False,
+            connections={"http1": 1000, "grpc": 100},
+            grpc_streams=100,
+            targets=(db_target, GRPC),
+            stages={
+                "rate": Stage(warmup_s=10, duration_s=60, processes=None, rates={db_target.name: 10000, GRPC.name: 100000}),
+                "cap": Stage(warmup_s=5, duration_s=15, processes=2, rates={db_target.name: 40000, GRPC.name: 200000}),
+            },
+        )
+        for case in LOCAL_PGO_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = root / "bench"
+                out = root / "out"
+                seen = []
+
+                def fake_runner(argv, *, env, capture_output, text, timeout, check, _seen=seen, _bench=bench, _case=case):
+                    script_name = Path(argv[1]).name
+                    _seen.append((script_name, argv[2:], env.get("DB_HOST"), env.get("OTEL_TRACES_SAMPLER"), env.get("PGO_SHA")))
+                    if script_name == "probe.sh" and _case["probe_rc"] != 0:
+                        return subprocess.CompletedProcess(argv, _case["probe_rc"], stdout="", stderr="probe mismatch")
+                    if script_name == "load.sh":
+                        return subprocess.CompletedProcess(argv, _case["load_rc"], stdout=_case["load_out"], stderr="")
+                    if script_name == "pgo.sh" and argv[2] == "merge":
+                        (_bench / "pgo").mkdir(parents=True, exist_ok=True)
+                        (_bench / "pgo/merged.profdata").write_bytes(b"arm64-profdata")
+                        (_bench / "pgo/pgo.json").write_text('{"target": "aarch64-unknown-linux-gnu"}\n')
+                    return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+                with mock.patch("rig.pgo.subprocess.run", side_effect=fake_runner):
+                    if case["error"]:
+                        with self.assertRaisesRegex(RuntimeError, case["error"]):
+                            run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root, bench_dir=bench)
+                    else:
+                        run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root, bench_dir=bench)
+                self.assertEqual((out / "merged.profdata").exists(), case["expect_copied"])
+                self.assertEqual((out / "pgo.json").exists(), case["expect_copied"])
+                # Target stop always ran in finally even when probe or load failed.
+                self.assertTrue(any(name == "target.sh" and args[:2] == ["stop", "pgo-db-rapira-dispatcher"] for name, args, *_ in seen))
+                if not case["error"]:
+                    starts = [entry for entry in seen if entry[0] == "pgo.sh" and entry[1][0] == "start"]
+                    self.assertEqual(starts[0][2], "127.0.0.1")
+                    self.assertEqual(starts[0][3], "always_on")
+                    self.assertEqual(starts[0][4], "a" * 40)
+                    loads = [entry[1] for entry in seen if entry[0] == "load.sh"]
+                    self.assertEqual(loads[0][0], "wrk")
+                    self.assertEqual(loads[0][-1], "apps/db/load.lua")
+                    self.assertEqual(loads[1][0], "h2load")
+                    self.assertEqual(loads[1][2], "8000")
+                    merges = [entry[1] for entry in seen if entry[0] == "pgo.sh" and entry[1][0] == "merge"]
+                    self.assertEqual(merges, [["merge", "grpc,http1", "db-rapira-dispatcher", "grpc-rapira"]])
+
+    def test_run_local_pgo_validation(self):
+        for case in LOCAL_PGO_VALIDATION_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                called = []
+
+                def fail_runner(*args, _called=called, **kwargs):
+                    _called.append(args)
+                    raise AssertionError("runner should not be called")
+
+                kwargs = {"sha": "a" * 40, "rig_dir": Path(tmp), **case["kwargs"]}
+                with mock.patch("rig.pgo.subprocess.run", side_effect=fail_runner), \
+                        self.assertRaisesRegex(ValueError, case["error"]):
+                    run_local_pgo(suite([WORKER, GRPC]), Path(tmp) / "out", **kwargs)
+                self.assertEqual(called, [])
 
 
 def make_pgo_archive(
@@ -947,7 +1165,8 @@ class FetchPgoTest(unittest.TestCase):
                 ["hello-rapira-worker"],
             )
             dist = root / "dist"
-            published = rig_pgo.prepare_pgo_release(pgo_dir, dist, existing_index=None, release_assets=[])
+            published = rig_pgo.prepare_pgo_release([pgo_dir], dist, existing_index=None, release_assets=[])
+            asset = published["assets"][0]
             got_profdata, got_prov = helper.fetch_pgo(
                 root / "cache",
                 "x86_64-unknown-linux-gnu",
@@ -958,8 +1177,8 @@ class FetchPgoTest(unittest.TestCase):
             self.assertEqual(got_profdata.read_bytes(), raw_profdata)
             prov = json.loads(got_prov.read_text())
             self.assertEqual(prov["profile_sha"], sha)
-            self.assertEqual(prov["profile_asset"], published["asset"])
-            self.assertEqual(prov["profile_asset_sha256"], published["asset_sha256"])
+            self.assertEqual(prov["profile_asset"], asset)
+            self.assertEqual(prov["profile_asset_sha256"], hashlib.sha256((dist / asset).read_bytes()).hexdigest())
             self.assertEqual(prov["profdata_sha256"], hashlib.sha256(raw_profdata).hexdigest())
 
     def _build_fixture(self, *, index_schema="rapira-pgo-index/1", tamper_archive=False, tamper_profdata_sha=False, meta_override=None, extra_member=None, symlink_member=False):
