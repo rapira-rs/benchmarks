@@ -51,28 +51,55 @@ INDEX_CASES = [
 ]
 
 PGO_READY_CASES = [
-    {"name": "PGO upload and cleanup publish PGO release", "outcomes": {}, "status": "success", "pgo_ready": True, "publish_pgo": True},
-    {"name": "failed PGO step blocks PGO publish", "outcomes": {"pgo": "failure", "pgo_upload": "skipped"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
-    {"name": "failed PGO artifact upload blocks PGO publish", "outcomes": {"pgo_upload": "failure"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
-    {"name": "failed destroy recovered by nuke still publishes PGO release", "outcomes": {"down": "failure", "nuke": "success"}, "status": "failure", "pgo_ready": True, "publish_pgo": True},
-    {"name": "failed destroy and failed nuke block PGO publish", "outcomes": {"down": "failure", "nuke": "failure"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
-    {"name": "cancelled workflow blocks PGO publish", "outcomes": {}, "status": "cancelled", "pgo_ready": True, "publish_pgo": False},
+    {"name": "x86_64 PGO upload and cleanup publish PGO release", "outcomes": {}, "arm64_ready": False, "status": "success", "pgo_ready": True, "publish_pgo": True},
+    {"name": "both x86_64 and arm64 ready publish PGO release", "outcomes": {}, "arm64_ready": True, "status": "success", "pgo_ready": True, "publish_pgo": True},
+    {"name": "failed x86_64 PGO still publishes when arm64 PGO is ready", "outcomes": {"pgo": "failure", "pgo_upload": "skipped"}, "arm64_ready": True, "status": "failure", "pgo_ready": False, "publish_pgo": True},
+    {"name": "failed x86_64 PGO and unready arm64 block PGO publish", "outcomes": {"pgo": "failure", "pgo_upload": "skipped"}, "arm64_ready": False, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "failed PGO artifact upload blocks PGO publish when arm64 is unready", "outcomes": {"pgo_upload": "failure"}, "arm64_ready": False, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "failed destroy recovered by nuke still publishes PGO release", "outcomes": {"down": "failure", "nuke": "success"}, "arm64_ready": False, "status": "failure", "pgo_ready": True, "publish_pgo": True},
+    {"name": "failed destroy and failed nuke block PGO publish when arm64 is unready", "outcomes": {"down": "failure", "nuke": "failure"}, "arm64_ready": False, "status": "failure", "pgo_ready": False, "publish_pgo": False},
+    {"name": "cancelled workflow blocks PGO publish", "outcomes": {}, "arm64_ready": True, "status": "cancelled", "pgo_ready": True, "publish_pgo": False},
 ]
 
 PGO_PUBLISH_CASES = [
     {
         "name": "HTTP 404 creates pgo release and uploads immutable archive without clobber before index",
         "mode": "404",
+        "targets": ["x86_64-unknown-linux-gnu"],
         "existing_index": None,
         "assets": [],
         "rc": 0,
         "created": True,
-        "uploads": [{"file": "<ARCHIVE>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
+        "uploads": [{"file": "<ARCHIVE:x86_64-unknown-linux-gnu>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
+        "deleted": [],
+    },
+    {
+        "name": "dual x86_64 and arm64 profiles upload both immutable archives before one atomic index update",
+        "mode": "existing",
+        "targets": ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"],
+        "existing_index": {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                make_index_entry("0000001" + "0" * 33, "2025-12-02T00:00:00Z", target="x86_64-unknown-linux-gnu"),
+            ],
+        },
+        "assets": [
+            "pgo-index.json",
+            "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
+        ],
+        "rc": 0,
+        "created": False,
+        "uploads": [
+            {"file": "<ARCHIVE:aarch64-unknown-linux-gnu>", "clobber": False},
+            {"file": "<ARCHIVE:x86_64-unknown-linux-gnu>", "clobber": False},
+            {"file": "pgo-dist/pgo-index.json", "clobber": True},
+        ],
         "deleted": [],
     },
     {
         "name": "existing release updates index, uploads immutable archive before index, and prunes old assets",
         "mode": "existing",
+        "targets": ["x86_64-unknown-linux-gnu"],
         "existing_index": {
             "schema": "rapira-pgo-index/1",
             "profiles": [
@@ -86,7 +113,7 @@ PGO_PUBLISH_CASES = [
         ],
         "rc": 0,
         "created": False,
-        "uploads": [{"file": "<ARCHIVE>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
+        "uploads": [{"file": "<ARCHIVE:x86_64-unknown-linux-gnu>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
         "deleted": [
             "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
             "pgo-0000002-aaaaaaaa-linux-x86_64.tar.gz",
@@ -95,6 +122,7 @@ PGO_PUBLISH_CASES = [
     {
         "name": "retry skips already uploaded immutable archive and still updates index",
         "mode": "existing",
+        "targets": ["x86_64-unknown-linux-gnu"],
         "existing_index": {
             "schema": "rapira-pgo-index/1",
             "profiles": [
@@ -104,7 +132,7 @@ PGO_PUBLISH_CASES = [
         "assets": [
             "pgo-index.json",
             "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
-            "<ARCHIVE_NAME>",
+            "<ARCHIVE_NAME:x86_64-unknown-linux-gnu>",
         ],
         "rc": 0,
         "created": False,
@@ -114,6 +142,7 @@ PGO_PUBLISH_CASES = [
     {
         "name": "missing pgo-index.json with existing archives fails without uploading or deleting",
         "mode": "existing",
+        "targets": ["x86_64-unknown-linux-gnu"],
         "existing_index": None,
         "assets": [
             "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
@@ -126,6 +155,7 @@ PGO_PUBLISH_CASES = [
     {
         "name": "HTTP 504 fails without creating release or uploading",
         "mode": "504",
+        "targets": ["x86_64-unknown-linux-gnu"],
         "existing_index": None,
         "assets": [],
         "rc": 1,
@@ -373,6 +403,10 @@ class WorkflowTest(unittest.TestCase):
         suite_timeout = int(field(step("Run the ci suite"), "timeout-minutes", 8))
         pgo_timeout = int(field(step("Make the PGO profile"), "timeout-minutes", 8))
         self.assertGreaterEqual(job_timeout, rig_timeout + suite_timeout + pgo_timeout + 10)
+        arm64_timeout = int(field(job("pgo_arm64"), "timeout-minutes", 4))
+        php_timeout = int(field(step("Build PHP 8.6 ZTS embed"), "timeout-minutes", 8))
+        arm64_pgo_timeout = int(field(step("Make the ARM64 PGO profile"), "timeout-minutes", 8))
+        self.assertGreaterEqual(arm64_timeout, php_timeout + arm64_pgo_timeout + 10)
 
     def test_publish_readiness(self):
         for case in READY_CASES:
@@ -462,11 +496,49 @@ class WorkflowTest(unittest.TestCase):
                 context = {f"steps.{field(step(steps[name]), 'id', 8)}.outcome": outcomes[name] for name in steps}
                 pgo_ready = expression(field(job("bench"), "pgo_ready", 6), context, case["status"])
                 self.assertEqual(pgo_ready, case["pgo_ready"])
+                arm64_ctx = {
+                    "steps.pgo.outcome": "success" if case["arm64_ready"] else "failure",
+                    "steps.pgo_upload.outcome": "success" if case["arm64_ready"] else "skipped",
+                }
+                arm64_ready = expression(field(job("pgo_arm64"), "pgo_ready", 6), arm64_ctx, case["status"])
+                self.assertEqual(arm64_ready, case["arm64_ready"])
                 context["needs.bench.outputs.pgo_ready"] = str(pgo_ready).lower()
+                context["needs.pgo_arm64.outputs.pgo_ready"] = str(arm64_ready).lower()
                 condition = field(job("publish_pgo"), "if", 4)
                 has_status = re.search(r"\b(?:always|cancelled|success|failure)\(\)", condition)
                 publish_pgo = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish_pgo, case["publish_pgo"])
+
+    def test_pgo_arm64_resolve_and_hardening(self):
+        arm64_job = job("pgo_arm64")
+        self.assertEqual(field(arm64_job, "runs-on", 4), "ubuntu-26.04-arm")
+        self.assertEqual(field(arm64_job, "contents", 6), "read")
+        self.assertEqual(field(arm64_job, "persist-credentials", 10), "false")
+        pgo_step = step("Make the ARM64 PGO profile")
+        self.assertEqual(field(pgo_step, "SHA", 10), "${{ steps.resolve.outputs.sha }}")
+        self.assertNotIn("${{", field(pgo_step, "run", 8))
+        resolve_script = script("Resolve the nightly commit for ARM64 PGO")
+        for case in INDEX_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", GH)
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    SHA=SHA,
+                    INDEX_MODE=case["index_mode"],
+                    GITHUB_REPOSITORY="example/benchmarks",
+                    PGO_ONLY=case["pgo_only"],
+                    GITHUB_OUTPUT=str(root / "outputs"),
+                )
+                proc = subprocess.run(["bash", "-e", "-c", resolve_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["returncode"], proc.stdout + proc.stderr)
+                if case["skip"] is not None:
+                    outputs = (root / "outputs").read_text().splitlines()
+                    self.assertIn(f"skip={case['skip']}", outputs)
+                    if case["skip"] == "false":
+                        self.assertIn(f"sha={SHA}", outputs)
 
     def test_publish_pgo_release_step(self):
         publish_pgo_job = job("publish_pgo")
@@ -478,27 +550,38 @@ class WorkflowTest(unittest.TestCase):
                 root = Path(tmp)
                 (root / "bin").mkdir()
                 executable(root / "bin/gh", GH_PGO_PUBLISH)
-                pgo_dir = root / "pgo"
-                pgo_dir.mkdir()
-                profdata = pgo_dir / "merged.profdata"
-                profdata.write_bytes(b"pgo-profile-bytes")
-                helper.write_pgo(
-                    pgo_dir / "pgo.json",
-                    profdata,
-                    SHA[:40],
-                    "x86_64-unknown-linux-gnu",
-                    "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
-                    "LLVM version 23.1.5-rust-1.100.1-stable",
-                    "PHP 8.6.1-dev (cli) (ZTS)",
-                    "1",
-                    "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
-                    "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
-                    "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
-                    ["hello-rapira-worker"],
-                )
-                probe_dir = root / "probe-dist"
-                probe_asset = rig_pgo.prepare_pgo_release(pgo_dir, probe_dir, release_assets=[])["asset"]
-                assets = [probe_asset if name == "<ARCHIVE_NAME>" else name for name in case["assets"]]
+                probe_assets = {}
+                for target in case["targets"]:
+                    subdir = "aarch64" if target == "aarch64-unknown-linux-gnu" else "x86_64"
+                    pgo_dir = root / "pgo-inputs" / subdir
+                    pgo_dir.mkdir(parents=True)
+                    profdata = pgo_dir / "merged.profdata"
+                    profdata.write_bytes(f"pgo-profile-bytes-{subdir}".encode())
+                    helper.write_pgo(
+                        pgo_dir / "pgo.json",
+                        profdata,
+                        SHA[:40],
+                        target,
+                        "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
+                        "LLVM version 23.1.5-rust-1.100.1-stable",
+                        "PHP 8.6.1-dev (cli) (ZTS)",
+                        "1",
+                        "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
+                        "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
+                        "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
+                        ["hello-rapira-worker"],
+                    )
+                    probe_dir = root / f"probe-dist-{subdir}"
+                    probe_assets[target] = rig_pgo.prepare_pgo_release([pgo_dir], probe_dir, release_assets=[])["assets"][0]
+
+                def expand_token(value: str, *, _probe=probe_assets) -> str:
+                    if value.startswith("<ARCHIVE:") and value.endswith(">"):
+                        return f"pgo-dist/{_probe[value[len('<ARCHIVE:'):-1]]}"
+                    if value.startswith("<ARCHIVE_NAME:") and value.endswith(">"):
+                        return _probe[value[len("<ARCHIVE_NAME:"):-1]]
+                    return value
+
+                assets = [expand_token(name) for name in case["assets"]]
                 env = dict(
                     os.environ,
                     PATH=f"{root / 'bin'}:{os.environ['PATH']}",
@@ -514,7 +597,7 @@ class WorkflowTest(unittest.TestCase):
                 log = json.loads(log_path.read_text()) if log_path.exists() else {"created": False, "uploads": [], "deleted": []}
                 self.assertEqual(log["created"], case["created"])
                 expected_uploads = [
-                    {"file": f"pgo-dist/{probe_asset}" if item["file"] == "<ARCHIVE>" else item["file"], "clobber": item["clobber"]}
+                    {"file": expand_token(item["file"]), "clobber": item["clobber"]}
                     for item in case["uploads"]
                 ]
                 self.assertEqual(log["uploads"], expected_uploads)
