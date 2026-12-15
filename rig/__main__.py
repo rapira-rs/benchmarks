@@ -9,7 +9,7 @@ from pathlib import Path
 
 from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
-from rig.pgo import run_pgo
+from rig.pgo import DEFAULT_KEEP, DEFAULT_KEEP_TOOLCHAINS, prepare_pgo_release, run_pgo
 from rig.publish import publish, rebuild_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
@@ -150,6 +150,26 @@ def cmd_pgo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pgo_release(args: argparse.Namespace) -> int:
+    existing_index = load_json(args.index) if args.index else None
+    release_assets = load_json(args.assets) if args.assets else None
+    if release_assets is not None and not isinstance(release_assets, list):
+        raise ValueError("release assets file must contain a JSON list")
+    result = prepare_pgo_release(
+        Path(args.pgo_dir),
+        Path(args.out_dir),
+        existing_index=existing_index,
+        release_assets=release_assets,
+        keep=args.keep,
+        keep_toolchains=args.keep_toolchains,
+    )
+    if args.prune_out:
+        prune_text = "\n".join(result["prune"])
+        Path(args.prune_out).write_text(prune_text + ("\n" if prune_text else ""))
+    print(result["asset"])
+    return 0
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(prog="python3 -m rig")
     sub = top.add_subparsers(dest="command", required=True)
@@ -205,6 +225,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--suite", required=True)
     p.add_argument("--out", default="pgo")
     p.set_defaults(func=cmd_pgo)
+
+    p = sub.add_parser("pgo-release", help="package a PGO profile, update pgo-index.json, and list old assets to prune")
+    p.add_argument("--pgo-dir", required=True)
+    p.add_argument("--out-dir", required=True)
+    p.add_argument("--index", default="")
+    p.add_argument("--assets", default="")
+    p.add_argument("--prune-out", default="")
+    p.add_argument("--keep", type=int, default=DEFAULT_KEEP)
+    p.add_argument("--keep-toolchains", type=int, default=DEFAULT_KEEP_TOOLCHAINS)
+    p.set_defaults(func=cmd_pgo_release)
     return top
 
 
