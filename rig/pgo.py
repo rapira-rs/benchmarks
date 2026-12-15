@@ -44,7 +44,7 @@ LINUX_TARGETS = {
 }
 DEFAULT_KEEP = 10
 DEFAULT_KEEP_TOOLCHAINS = 2
-ASSET_RE = re.compile(r"^pgo-[0-9a-f]{7}-linux-(?:x86_64|aarch64)\.tar\.gz$")
+ASSET_RE = re.compile(r"^pgo-[0-9a-f]{7}-[0-9a-f]{8}-linux-(?:x86_64|aarch64)\.tar\.gz$")
 REQUIRED_META_STRINGS = ("created_at", "rustc", "rustc_release", "llvm_version", "llvm_profdata", "php", "profdata_sha256")
 
 
@@ -141,7 +141,10 @@ def _retain_profiles(profiles: list[dict], *, keep: int, keep_toolchains: int) -
             if len(seen_toolchains) >= keep_toolchains:
                 break
         retained.extend(row for row in rows if row["asset"] in kept_assets)
-    retained.sort(key=lambda row: (row["created_at"], row["sha"], row["target"]), reverse=True)
+    retained.sort(
+        key=lambda row: (row["created_at"], row["sha"], row["target"], row["rustc_release"], row["llvm_version"], row["asset"]),
+        reverse=True,
+    )
     return retained
 
 
@@ -181,10 +184,29 @@ def prepare_pgo_release(
     if actual_sha256 != meta["profdata_sha256"]:
         raise ValueError("profdata_sha256 mismatch between merged.profdata and pgo.json")
 
+    existing_archives = sorted(name for name in (release_assets or []) if ASSET_RE.fullmatch(name))
+    if existing_index is None:
+        if existing_archives:
+            raise ValueError(f"existing PGO archives found without {INDEX_NAME}: {', '.join(existing_archives[:5])}")
+        existing_profiles: list[dict] = []
+    else:
+        schema = existing_index.get("schema")
+        if schema != INDEX_SCHEMA:
+            raise ValueError(f"unsupported PGO index schema {schema!r}")
+        existing_profiles = existing_index.get("profiles")
+        if not isinstance(existing_profiles, list):
+            raise ValueError("existing PGO index profiles must be a list")
+
     sha7 = sha[:7]
-    asset = f"pgo-{sha7}-{LINUX_TARGETS[target]}.tar.gz"
     out_dir.mkdir(parents=True, exist_ok=True)
-    asset_sha256 = _pack_archive(pgo_dir, out_dir / asset)
+    tmp_archive = out_dir / f".pgo-{sha7}-{LINUX_TARGETS[target]}.tar.gz.tmp"
+    try:
+        asset_sha256 = _pack_archive(pgo_dir, tmp_archive)
+        asset = f"pgo-{sha7}-{asset_sha256[:8]}-{LINUX_TARGETS[target]}.tar.gz"
+        tmp_archive.replace(out_dir / asset)
+    except BaseException:
+        tmp_archive.unlink(missing_ok=True)
+        raise
 
     entry = {
         "sha": sha,
@@ -202,23 +224,19 @@ def prepare_pgo_release(
         "targets": targets,
     }
 
-    profiles: list[dict] = []
-    if existing_index is not None:
-        schema = existing_index.get("schema")
-        if schema != INDEX_SCHEMA:
-            raise ValueError(f"unsupported PGO index schema {schema!r}")
-        existing_profiles = existing_index.get("profiles")
-        if not isinstance(existing_profiles, list):
-            raise ValueError("existing PGO index profiles must be a list")
-        available = set(release_assets) if release_assets is not None else None
-        profiles = [
-            row for row in existing_profiles
-            if row.get("asset") != asset
-            and (row.get("sha"), row.get("target")) != (sha, target)
-            and (available is None or row.get("asset") in available)
-        ]
+    available = set(release_assets) if release_assets is not None else None
+    identity = (sha, target, meta["rustc_release"], meta["llvm_version"])
+    profiles = [
+        row for row in existing_profiles
+        if row.get("asset") != asset
+        and (row.get("sha"), row.get("target"), row.get("rustc_release"), row.get("llvm_version")) != identity
+        and (available is None or row.get("asset") in available)
+    ]
     profiles.append(entry)
-    profiles.sort(key=lambda row: (row["created_at"], row["sha"], row["target"]), reverse=True)
+    profiles.sort(
+        key=lambda row: (row["created_at"], row["sha"], row["target"], row["rustc_release"], row["llvm_version"], row["asset"]),
+        reverse=True,
+    )
     retained = _retain_profiles(profiles, keep=keep, keep_toolchains=keep_toolchains)
 
     index_doc = {"schema": INDEX_SCHEMA, "profiles": retained}

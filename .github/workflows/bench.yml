@@ -409,8 +409,10 @@ jobs:
             index_args=(--index pgo-index.json)
           fi
           asset=$(python3 -m rig pgo-release --pgo-dir pgo --out-dir pgo-dist --assets pgo-assets.json "${index_args[@]}" --prune-out pgo-prune.txt)
-          # Upload the profile archive before pgo-index.json so consumers never read an index entry for a missing asset.
-          gh release upload pgo "pgo-dist/$asset" --clobber -R "$GITHUB_REPOSITORY"
+          # Upload each immutable profile archive before pgo-index.json so live index entries stay valid.
+          if ! python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' pgo-assets.json "$asset"; then
+            gh release upload pgo "pgo-dist/$asset" -R "$GITHUB_REPOSITORY"
+          fi
           gh release upload pgo pgo-dist/pgo-index.json --clobber -R "$GITHUB_REPOSITORY"
           while IFS= read -r old_asset; do
             [ -z "$old_asset" ] && continue

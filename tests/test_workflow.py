@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from box import helper
+from rig import pgo as rig_pgo
 from tests.test_base import write_suites
 from tests.test_pgo import make_index_entry
 from tests.test_provision_server import ASSET, SHA, SUMS, VERSION, release
@@ -60,17 +61,17 @@ PGO_READY_CASES = [
 
 PGO_PUBLISH_CASES = [
     {
-        "name": "HTTP 404 creates pgo release and uploads archive before index",
+        "name": "HTTP 404 creates pgo release and uploads immutable archive without clobber before index",
         "mode": "404",
         "existing_index": None,
         "assets": [],
         "rc": 0,
         "created": True,
-        "uploads": [f"pgo-dist/pgo-{SHA[:7]}-linux-x86_64.tar.gz", "pgo-dist/pgo-index.json"],
+        "uploads": [{"file": "<ARCHIVE>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
         "deleted": [],
     },
     {
-        "name": "existing release updates index, uploads archive before index, and prunes old assets",
+        "name": "existing release updates index, uploads immutable archive before index, and prunes old assets",
         "mode": "existing",
         "existing_index": {
             "schema": "rapira-pgo-index/1",
@@ -81,15 +82,46 @@ PGO_PUBLISH_CASES = [
         },
         "assets": [
             "pgo-index.json",
-            *[f"pgo-{i:07x}-linux-x86_64.tar.gz" for i in range(1, 12)],
+            *[f"pgo-{i:07x}-aaaaaaaa-linux-x86_64.tar.gz" for i in range(1, 12)],
         ],
         "rc": 0,
         "created": False,
-        "uploads": [f"pgo-dist/pgo-{SHA[:7]}-linux-x86_64.tar.gz", "pgo-dist/pgo-index.json"],
+        "uploads": [{"file": "<ARCHIVE>", "clobber": False}, {"file": "pgo-dist/pgo-index.json", "clobber": True}],
         "deleted": [
-            "pgo-0000001-linux-x86_64.tar.gz",
-            "pgo-0000002-linux-x86_64.tar.gz",
+            "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-0000002-aaaaaaaa-linux-x86_64.tar.gz",
         ],
+    },
+    {
+        "name": "retry skips already uploaded immutable archive and still updates index",
+        "mode": "existing",
+        "existing_index": {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                make_index_entry("0000001" + "0" * 33, "2025-12-02T00:00:00Z"),
+            ],
+        },
+        "assets": [
+            "pgo-index.json",
+            "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
+            "<ARCHIVE_NAME>",
+        ],
+        "rc": 0,
+        "created": False,
+        "uploads": [{"file": "pgo-dist/pgo-index.json", "clobber": True}],
+        "deleted": [],
+    },
+    {
+        "name": "missing pgo-index.json with existing archives fails without uploading or deleting",
+        "mode": "existing",
+        "existing_index": None,
+        "assets": [
+            "pgo-0000001-aaaaaaaa-linux-x86_64.tar.gz",
+        ],
+        "rc": 1,
+        "created": False,
+        "uploads": [],
+        "deleted": [],
     },
     {
         "name": "HTTP 504 fails without creating release or uploading",
@@ -264,7 +296,8 @@ elif args[:3] == ["release", "download", "pgo"]:
     dest = Path(args[args.index("-D") + 1])
     (dest / "pgo-index.json").write_text(os.environ["EXISTING_INDEX_JSON"])
 elif args[:3] == ["release", "upload", "pgo"]:
-    log["uploads"].extend(arg for arg in args[3:] if arg.startswith("pgo-dist/"))
+    clobber = "--clobber" in args[3:]
+    log["uploads"].extend({"file": arg, "clobber": clobber} for arg in args[3:] if arg.startswith("pgo-dist/"))
     log_path.write_text(json.dumps(log))
 elif args[:3] == ["release", "delete-asset", "pgo"]:
     log["deleted"].append(args[3])
@@ -463,13 +496,16 @@ class WorkflowTest(unittest.TestCase):
                     "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
                     ["hello-rapira-worker"],
                 )
+                probe_dir = root / "probe-dist"
+                probe_asset = rig_pgo.prepare_pgo_release(pgo_dir, probe_dir, release_assets=[])["asset"]
+                assets = [probe_asset if name == "<ARCHIVE_NAME>" else name for name in case["assets"]]
                 env = dict(
                     os.environ,
                     PATH=f"{root / 'bin'}:{os.environ['PATH']}",
                     PYTHONPATH=str(ROOT),
                     GITHUB_REPOSITORY="example/benchmarks",
                     PGO_RELEASE_MODE=case["mode"],
-                    PGO_ASSETS_JSON=json.dumps(case["assets"]),
+                    PGO_ASSETS_JSON=json.dumps(assets),
                     EXISTING_INDEX_JSON=json.dumps(case["existing_index"]) if case["existing_index"] else "",
                 )
                 proc = subprocess.run(["bash", "-e", "-c", publish_script], cwd=root, env=env, text=True, capture_output=True, check=False)
@@ -477,7 +513,11 @@ class WorkflowTest(unittest.TestCase):
                 log_path = root / "gh_log.json"
                 log = json.loads(log_path.read_text()) if log_path.exists() else {"created": False, "uploads": [], "deleted": []}
                 self.assertEqual(log["created"], case["created"])
-                self.assertEqual(log["uploads"], case["uploads"])
+                expected_uploads = [
+                    {"file": f"pgo-dist/{probe_asset}" if item["file"] == "<ARCHIVE>" else item["file"], "clobber": item["clobber"]}
+                    for item in case["uploads"]
+                ]
+                self.assertEqual(log["uploads"], expected_uploads)
                 self.assertEqual(log["deleted"], case["deleted"])
 
     def test_capacity_retry_uses_captured_directories(self):

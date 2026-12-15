@@ -386,7 +386,15 @@ class WritePgoTest(unittest.TestCase):
             self.assertIsNotNone(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", doc["created_at"]))
 
 
-def make_index_entry(sha, created_at, *, target="x86_64-unknown-linux-gnu", rustc_release="1.100.1", llvm_version="23.1.5"):
+def make_index_entry(
+    sha,
+    created_at,
+    *,
+    target="x86_64-unknown-linux-gnu",
+    rustc_release="1.100.1",
+    llvm_version="23.1.5",
+    digest="aaaaaaaa",
+):
     arch = "linux-x86_64" if target == "x86_64-unknown-linux-gnu" else "linux-aarch64"
     sha7 = sha[:7]
     return {
@@ -399,8 +407,8 @@ def make_index_entry(sha, created_at, *, target="x86_64-unknown-linux-gnu", rust
         "llvm_version": llvm_version,
         "llvm_profdata": f"LLVM version {llvm_version}-rust-{rustc_release}-stable",
         "php": "PHP 8.6.1-dev (cli) (ZTS)",
-        "asset": f"pgo-{sha7}-{arch}.tar.gz",
-        "asset_sha256": "a" * 64,
+        "asset": f"pgo-{sha7}-{digest}-{arch}.tar.gz",
+        "asset_sha256": digest * 8,
         "profdata_sha256": "b" * 64,
         "targets": ["hello-rapira-worker"],
     }
@@ -408,16 +416,15 @@ def make_index_entry(sha, created_at, *, target="x86_64-unknown-linux-gnu", rust
 
 PGO_RELEASE_CASES = [
     {
-        "name": "fresh release packages linux x86_64 archive and creates index",
+        "name": "fresh release packages immutable linux x86_64 archive and creates index",
         "sha": "1111111111111111111111111111111111111111",
         "target": "x86_64-unknown-linux-gnu",
         "created_at": "2026-12-15T10:00:00Z",
         "existing": None,
-        "release_assets": [],
+        "release_assets": ["README.txt"],
         "keep": 2,
         "keep_toolchains": 2,
-        "expect_asset": "pgo-1111111-linux-x86_64.tar.gz",
-        "expect_kept_assets": ["pgo-1111111-linux-x86_64.tar.gz"],
+        "expect_kept_assets": ["<NEW>"],
         "expect_prune": [],
         "error": None,
     },
@@ -440,26 +447,51 @@ PGO_RELEASE_CASES = [
         },
         "release_assets": [
             "pgo-index.json",
-            "pgo-3333333-linux-x86_64.tar.gz",
-            "pgo-2222222-linux-x86_64.tar.gz",
-            "pgo-1111111-linux-x86_64.tar.gz",
-            "pgo-1111110-linux-x86_64.tar.gz",
-            "pgo-0000000-linux-x86_64.tar.gz",
+            "pgo-3333333-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-2222222-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-1111110-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-0000000-aaaaaaaa-linux-x86_64.tar.gz",
             "README.txt",
         ],
         "keep": 2,
         "keep_toolchains": 2,
-        "expect_asset": "pgo-4444444-linux-x86_64.tar.gz",
         "expect_kept_assets": [
-            "pgo-4444444-linux-x86_64.tar.gz",
-            "pgo-3333333-linux-x86_64.tar.gz",
-            "pgo-1111111-linux-x86_64.tar.gz",
+            "<NEW>",
+            "pgo-3333333-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz",
         ],
         "expect_prune": [
-            "pgo-0000000-linux-x86_64.tar.gz",
-            "pgo-1111110-linux-x86_64.tar.gz",
-            "pgo-2222222-linux-x86_64.tar.gz",
+            "pgo-0000000-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-1111110-aaaaaaaa-linux-x86_64.tar.gz",
+            "pgo-2222222-aaaaaaaa-linux-x86_64.tar.gz",
         ],
+        "error": None,
+    },
+    {
+        "name": "same commit rebuilt with new rustc toolchain preserves both toolchains",
+        "sha": "1111111111111111111111111111111111111111",
+        "target": "x86_64-unknown-linux-gnu",
+        "created_at": "2026-12-15T15:00:00Z",
+        "rustc_release": "1.101.0",
+        "llvm_version": "24.0.0",
+        "existing": {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                make_index_entry("1111111111111111111111111111111111111111", "2026-12-15T10:00:00Z", rustc_release="1.100.1", llvm_version="23.1.5", digest="11110000"),
+            ],
+        },
+        "release_assets": [
+            "pgo-index.json",
+            "pgo-1111111-11110000-linux-x86_64.tar.gz",
+        ],
+        "keep": 1,
+        "keep_toolchains": 2,
+        "expect_kept_assets": [
+            "<NEW>",
+            "pgo-1111111-11110000-linux-x86_64.tar.gz",
+        ],
+        "expect_prune": [],
         "error": None,
     },
     {
@@ -476,44 +508,60 @@ PGO_RELEASE_CASES = [
         },
         "release_assets": [
             "pgo-index.json",
-            "pgo-0000000-linux-x86_64.tar.gz",
+            "pgo-0000000-aaaaaaaa-linux-x86_64.tar.gz",
         ],
         "keep": 5,
         "keep_toolchains": 2,
-        "expect_asset": "pgo-2222222-linux-x86_64.tar.gz",
         "expect_kept_assets": [
-            "pgo-2222222-linux-x86_64.tar.gz",
-            "pgo-0000000-linux-x86_64.tar.gz",
+            "<NEW>",
+            "pgo-0000000-aaaaaaaa-linux-x86_64.tar.gz",
         ],
         "expect_prune": [],
         "error": None,
     },
     {
-        "name": "retention is tracked independently per Linux target and deduplicates same commit",
+        "name": "same commit and same toolchain rerun creates distinct immutable archive and prunes previous",
         "sha": "1111111111111111111111111111111111111111",
         "target": "aarch64-unknown-linux-gnu",
         "created_at": "2026-12-15T15:00:00Z",
         "existing": {
             "schema": "rapira-pgo-index/1",
             "profiles": [
-                make_index_entry("1111111111111111111111111111111111111111", "2026-12-15T10:00:00Z", target="aarch64-unknown-linux-gnu"),
-                make_index_entry("1111111111111111111111111111111111111111", "2026-12-15T09:00:00Z", target="x86_64-unknown-linux-gnu"),
+                make_index_entry("1111111111111111111111111111111111111111", "2026-12-15T10:00:00Z", target="aarch64-unknown-linux-gnu", digest="1111aaaa"),
+                make_index_entry("1111111111111111111111111111111111111111", "2026-12-15T09:00:00Z", target="x86_64-unknown-linux-gnu", digest="2222bbbb"),
             ],
         },
         "release_assets": [
             "pgo-index.json",
-            "pgo-1111111-linux-aarch64.tar.gz",
-            "pgo-1111111-linux-x86_64.tar.gz",
+            "pgo-1111111-1111aaaa-linux-aarch64.tar.gz",
+            "pgo-1111111-2222bbbb-linux-x86_64.tar.gz",
         ],
         "keep": 1,
         "keep_toolchains": 1,
-        "expect_asset": "pgo-1111111-linux-aarch64.tar.gz",
         "expect_kept_assets": [
-            "pgo-1111111-linux-aarch64.tar.gz",
-            "pgo-1111111-linux-x86_64.tar.gz",
+            "<NEW>",
+            "pgo-1111111-2222bbbb-linux-x86_64.tar.gz",
         ],
-        "expect_prune": [],
+        "expect_prune": [
+            "pgo-1111111-1111aaaa-linux-aarch64.tar.gz",
+        ],
         "error": None,
+    },
+    {
+        "name": "refuses to overwrite index or prune when existing archives lack pgo-index.json",
+        "sha": "2222222222222222222222222222222222222222",
+        "target": "x86_64-unknown-linux-gnu",
+        "created_at": "2026-12-15T15:00:00Z",
+        "existing": None,
+        "release_assets": [
+            "pgo-1111111-1111aaaa-linux-aarch64.tar.gz",
+            "pgo-1111111-2222bbbb-linux-x86_64.tar.gz",
+        ],
+        "keep": 2,
+        "keep_toolchains": 2,
+        "expect_kept_assets": None,
+        "expect_prune": None,
+        "error": "existing PGO archives found without pgo-index.json",
     },
     {
         "name": "rejects non-Linux target such as macos aarch64",
@@ -524,7 +572,6 @@ PGO_RELEASE_CASES = [
         "release_assets": [],
         "keep": 2,
         "keep_toolchains": 2,
-        "expect_asset": None,
         "expect_kept_assets": None,
         "expect_prune": None,
         "error": "unsupported PGO target",
@@ -539,7 +586,6 @@ PGO_RELEASE_CASES = [
         "release_assets": [],
         "keep": 2,
         "keep_toolchains": 2,
-        "expect_asset": None,
         "expect_kept_assets": None,
         "expect_prune": None,
         "error": "profdata_sha256 mismatch",
@@ -553,7 +599,6 @@ PGO_RELEASE_CASES = [
         "release_assets": [],
         "keep": 2,
         "keep_toolchains": 2,
-        "expect_asset": None,
         "expect_kept_assets": None,
         "expect_prune": None,
         "error": "unsupported PGO index schema",
@@ -616,17 +661,22 @@ class PreparePgoReleaseTest(unittest.TestCase):
                 if case["error"]:
                     with self.assertRaisesRegex(ValueError, case["error"]):
                         rig_pgo.prepare_pgo_release(pgo_dir, out_dir, **kwargs)
+                    self.assertFalse((out_dir / "pgo-index.json").exists())
                     continue
                 result = rig_pgo.prepare_pgo_release(pgo_dir, out_dir, **kwargs)
-                self.assertEqual(result["asset"], case["expect_asset"])
+                arch = rig_pgo.LINUX_TARGETS[case["target"]]
+                expected_asset = f"pgo-{case['sha'][:7]}-{result['asset_sha256'][:8]}-{arch}.tar.gz"
+                self.assertEqual(result["asset"], expected_asset)
+                self.assertRegex(result["asset"], rig_pgo.ASSET_RE)
                 self.assertEqual(result["prune"], case["expect_prune"])
-                archive = out_dir / case["expect_asset"]
+                archive = out_dir / expected_asset
                 self.assertEqual(result["asset_sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
                 with tarfile.open(archive, "r:gz") as tar:
                     self.assertEqual(tar.getnames(), ["merged.profdata", "pgo.json"])
                 index = json.loads((out_dir / "pgo-index.json").read_text())
                 self.assertEqual(index["schema"], "rapira-pgo-index/1")
-                self.assertEqual([row["asset"] for row in index["profiles"]], case["expect_kept_assets"])
+                expected_kept = [expected_asset if name == "<NEW>" else name for name in case["expect_kept_assets"]]
+                self.assertEqual([row["asset"] for row in index["profiles"]], expected_kept)
                 self.assertEqual(index["profiles"][0]["asset_sha256"], result["asset_sha256"])
 
     def test_pgo_release_cli(self):
@@ -644,7 +694,7 @@ class PreparePgoReleaseTest(unittest.TestCase):
                     make_index_entry("1111111111111111111111111111111111111111", "2026-12-14T10:00:00Z"),
                 ],
             }))
-            assets_file.write_text(json.dumps(["pgo-index.json", "pgo-1111111-linux-x86_64.tar.gz"]))
+            assets_file.write_text(json.dumps(["pgo-index.json", "pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz"]))
             proc = subprocess.run(
                 [
                     sys.executable, "-m", "rig", "pgo-release",
@@ -662,7 +712,9 @@ class PreparePgoReleaseTest(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertEqual(proc.stdout.strip(), "pgo-2222222-linux-x86_64.tar.gz")
-            self.assertEqual(prune_out.read_text().splitlines(), ["pgo-1111111-linux-x86_64.tar.gz"])
-            self.assertTrue((out_dir / "pgo-2222222-linux-x86_64.tar.gz").is_file())
+            asset = proc.stdout.strip()
+            self.assertRegex(asset, rig_pgo.ASSET_RE)
+            self.assertTrue(asset.startswith("pgo-2222222-"))
+            self.assertEqual(prune_out.read_text().splitlines(), ["pgo-1111111-aaaaaaaa-linux-x86_64.tar.gz"])
+            self.assertTrue((out_dir / asset).is_file())
             self.assertTrue((out_dir / "pgo-index.json").is_file())
