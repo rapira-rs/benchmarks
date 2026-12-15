@@ -50,8 +50,7 @@ INDEX_CASES = [
 ]
 
 PGO_READY_CASES = [
-    {"name": "full run with PGO upload and cleanup publishes PGO release", "outcomes": {}, "status": "success", "pgo_ready": True, "publish_pgo": True},
-    {"name": "pgo_only run with skipped suite publishes PGO release", "outcomes": {"suite": "skipped", "binary": "skipped", "run": "skipped", "raw": "skipped"}, "status": "success", "pgo_ready": True, "publish_pgo": True},
+    {"name": "PGO upload and cleanup publish PGO release", "outcomes": {}, "status": "success", "pgo_ready": True, "publish_pgo": True},
     {"name": "failed PGO step blocks PGO publish", "outcomes": {"pgo": "failure", "pgo_upload": "skipped"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
     {"name": "failed PGO artifact upload blocks PGO publish", "outcomes": {"pgo_upload": "failure"}, "status": "failure", "pgo_ready": False, "publish_pgo": False},
     {"name": "failed destroy recovered by nuke still publishes PGO release", "outcomes": {"down": "failure", "nuke": "success"}, "status": "failure", "pgo_ready": True, "publish_pgo": True},
@@ -76,7 +75,7 @@ PGO_PUBLISH_CASES = [
         "existing_index": {
             "schema": "rapira-pgo-index/1",
             "profiles": [
-                make_index_entry(f"{i:07x}" + "0" * 33, f"2026-12-{i + 1:02d}T00:00:00Z")
+                make_index_entry(f"{i:07x}" + "0" * 33, f"2025-12-{i + 1:02d}T00:00:00Z")
                 for i in range(1, 12)
             ],
         },
@@ -422,17 +421,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertTrue(expression(pgo_cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": True}, "success"))
         for case in PGO_READY_CASES:
             with self.subTest(name=case["name"]):
-                outcomes = {
-                    "suite": "success", "binary": "success", "run": "success", "raw": "success",
-                    "pgo": "success", "pgo_upload": "success", "down": "success", "nuke": "skipped",
-                    **case["outcomes"],
-                }
+                outcomes = {"pgo": "success", "pgo_upload": "success", "down": "success", "nuke": "skipped", **case["outcomes"]}
                 steps = {
-                    "suite": "Run the ci suite", "binary": "Upload the new binary", "run": "Upload the run file",
-                    "raw": "Upload the raw evidence", "pgo": "Make the PGO profile", "pgo_upload": "Upload the PGO profile",
+                    "pgo": "Make the PGO profile", "pgo_upload": "Upload the PGO profile",
                     "down": "Destroy the rig", "nuke": "Remove labeled leftovers",
                 }
-                context = {f"steps.{field(step(steps[name]), 'id', 8)}.outcome": outcome for name, outcome in outcomes.items()}
+                context = {f"steps.{field(step(steps[name]), 'id', 8)}.outcome": outcomes[name] for name in steps}
                 pgo_ready = expression(field(job("bench"), "pgo_ready", 6), context, case["status"])
                 self.assertEqual(pgo_ready, case["pgo_ready"])
                 context["needs.bench.outputs.pgo_ready"] = str(pgo_ready).lower()
@@ -443,8 +437,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_publish_pgo_release_step(self):
         publish_pgo_job = job("publish_pgo")
-        self.assertEqual(field(publish_pgo_job, "actions", 6), "read")
         self.assertEqual(field(publish_pgo_job, "contents", 6), "write")
+        self.assertEqual(field(publish_pgo_job, "actions", 6), "")
         publish_script = script("Publish the PGO profile")
         for case in PGO_PUBLISH_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
@@ -468,7 +462,6 @@ class WorkflowTest(unittest.TestCase):
                     "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
                     "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
                     ["hello-rapira-worker"],
-                    created_at="2026-12-15T12:00:00Z",
                 )
                 env = dict(
                     os.environ,

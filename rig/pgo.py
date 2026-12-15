@@ -210,9 +210,12 @@ def prepare_pgo_release(
         existing_profiles = existing_index.get("profiles")
         if not isinstance(existing_profiles, list):
             raise ValueError("existing PGO index profiles must be a list")
+        available = set(release_assets) if release_assets is not None else None
         profiles = [
             row for row in existing_profiles
-            if row.get("asset") != asset and (row.get("sha"), row.get("target")) != (sha, target)
+            if row.get("asset") != asset
+            and (row.get("sha"), row.get("target")) != (sha, target)
+            and (available is None or row.get("asset") in available)
         ]
     profiles.append(entry)
     profiles.sort(key=lambda row: (row["created_at"], row["sha"], row["target"]), reverse=True)

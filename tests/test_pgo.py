@@ -434,6 +434,7 @@ PGO_RELEASE_CASES = [
                 make_index_entry("3333333333333333333333333333333333333333", "2026-12-15T13:00:00Z", rustc_release="1.101.0", llvm_version="24.0.0"),
                 make_index_entry("2222222222222222222222222222222222222222", "2026-12-15T12:00:00Z", rustc_release="1.101.0", llvm_version="24.0.0"),
                 make_index_entry("1111111111111111111111111111111111111111", "2026-12-14T11:00:00Z", rustc_release="1.100.1", llvm_version="23.1.5"),
+                make_index_entry("1111110111111111111111111111111111111111", "2026-12-14T10:30:00Z", rustc_release="1.100.1", llvm_version="23.1.5"),
                 make_index_entry("0000000000000000000000000000000000000000", "2026-12-13T10:00:00Z", rustc_release="1.99.0", llvm_version="22.1.0"),
             ],
         },
@@ -442,6 +443,7 @@ PGO_RELEASE_CASES = [
             "pgo-3333333-linux-x86_64.tar.gz",
             "pgo-2222222-linux-x86_64.tar.gz",
             "pgo-1111111-linux-x86_64.tar.gz",
+            "pgo-1111110-linux-x86_64.tar.gz",
             "pgo-0000000-linux-x86_64.tar.gz",
             "README.txt",
         ],
@@ -455,8 +457,35 @@ PGO_RELEASE_CASES = [
         ],
         "expect_prune": [
             "pgo-0000000-linux-x86_64.tar.gz",
+            "pgo-1111110-linux-x86_64.tar.gz",
             "pgo-2222222-linux-x86_64.tar.gz",
         ],
+        "error": None,
+    },
+    {
+        "name": "drops dangling index rows whose archive was removed from the release",
+        "sha": "2222222222222222222222222222222222222222",
+        "target": "x86_64-unknown-linux-gnu",
+        "created_at": "2026-12-15T12:00:00Z",
+        "existing": {
+            "schema": "rapira-pgo-index/1",
+            "profiles": [
+                make_index_entry("1111111111111111111111111111111111111111", "2026-12-14T11:00:00Z"),
+                make_index_entry("0000000000000000000000000000000000000000", "2026-12-13T10:00:00Z"),
+            ],
+        },
+        "release_assets": [
+            "pgo-index.json",
+            "pgo-0000000-linux-x86_64.tar.gz",
+        ],
+        "keep": 5,
+        "keep_toolchains": 2,
+        "expect_asset": "pgo-2222222-linux-x86_64.tar.gz",
+        "expect_kept_assets": [
+            "pgo-2222222-linux-x86_64.tar.gz",
+            "pgo-0000000-linux-x86_64.tar.gz",
+        ],
+        "expect_prune": [],
         "error": None,
     },
     {
@@ -542,8 +571,9 @@ class PreparePgoReleaseTest(unittest.TestCase):
             f"release: {rustc_release}\n"
             f"LLVM version: {llvm_version}\n"
         )
+        meta_path = pgo_dir / "pgo.json"
         helper.write_pgo(
-            pgo_dir / "pgo.json",
+            meta_path,
             profdata,
             sha,
             target,
@@ -555,8 +585,10 @@ class PreparePgoReleaseTest(unittest.TestCase):
             "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
             "--cfg tokio_unstable -Cprofile-use=<absolute path>/merged.profdata -Cllvm-args=-disable-vp",
             ["hello-rapira-worker"],
-            created_at=created_at,
         )
+        doc = json.loads(meta_path.read_text())
+        doc["created_at"] = created_at
+        meta_path.write_text(json.dumps(doc, indent=1) + "\n")
         if tamper:
             profdata.write_bytes(b"corrupted")
 

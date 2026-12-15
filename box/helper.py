@@ -159,18 +159,15 @@ def write_pgo(
     profile_file: str,
     use: str,
     targets: list[str],
-    *,
-    created_at: str | None = None,
 ) -> None:
     if not target:
         raise ValueError("PGO target must not be empty")
     rustc, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
     profdata_sha256 = hashlib.sha256(profdata.read_bytes()).hexdigest()
-    timestamp = created_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     _write_json(path, {
         "sha": sha,
         "target": target,
-        "created_at": timestamp,
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "profdata_sha256": profdata_sha256,
         "rustc": rustc,
         "rustc_release": rustc_release,

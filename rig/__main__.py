@@ -164,8 +164,7 @@ def cmd_pgo_release(args: argparse.Namespace) -> int:
         keep_toolchains=args.keep_toolchains,
     )
     if args.prune_out:
-        prune_text = "\n".join(result["prune"])
-        Path(args.prune_out).write_text(prune_text + ("\n" if prune_text else ""))
+        Path(args.prune_out).write_text("".join(f"{name}\n" for name in result["prune"]))
     print(result["asset"])
     return 0
 
