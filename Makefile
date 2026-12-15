@@ -24,6 +24,10 @@ IMAGE ?=
 TF_BACKEND ?= local
 # 1 builds rapira with frame pointers for a perf session. Server builds only.
 FRAME_POINTERS ?= 0
+# 1 applies a published PGO profile to REF and make sync server builds. 0 disables PGO.
+PGO ?= 1
+# Optional local merged.profdata file for REF and make sync server builds.
+PGO_PROFILE ?=
 RUN ?=
 PAGES ?= runs/pages
 BUF_VERSION ?= v1.73.0
@@ -42,8 +46,7 @@ preflight:
 # operation (provision, status, down) sees the applied values.
 up: preflight
 	@python3 -m rig check --suite $(SUITE) --loaders $(LOADER_COUNT)
-	@test -n "$(NIGHTLY)$(REF)" || { echo "ERROR: set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>"; exit 1; }
-	@test -n "$(BASE)" || { echo "ERROR: set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>"; exit 1; }
+	@python3 -m rig provision --check --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)"
 	@enable_db=$$(python3 -m rig has-db --suite $(SUITE)) || exit 1; \
 	sv=$$($(GCLOUD) compute machine-types describe $(SERVER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
 	test -n "$$sv" || { echo "ERROR: unknown machine type $(SERVER_TYPE) in $(ZONE)"; exit 1; }; \
@@ -77,7 +80,7 @@ up: preflight
 	@$(MAKE) --no-print-directory provision
 
 provision:
-	@python3 -m rig provision --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)"
+	@python3 -m rig provision --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)"
 
 status: preflight
 	@out=$$($(TF) output 2>/dev/null); \
@@ -100,7 +103,7 @@ report:
 
 # Build the local, possibly uncommitted ../core working tree on the server.
 sync:
-	@python3 -m rig sync --src ../core
+	@python3 -m rig sync --src ../core --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)"
 
 # Creates the gRPC lock file. Needs PHP 8.5 and Composer.
 lock:

@@ -61,14 +61,30 @@ def from_terraform(tf_dir: Path) -> Rig:
     )
 
 
+def stage_pgo_profile(server: Host, pgo_profile: Path) -> str:
+    """Copy a local PGO profdata file and optional sibling pgo.json to the server."""
+    if not pgo_profile.is_file():
+        raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
+    resolved = pgo_profile.resolve()
+    ssh.run(server, "rm -rf pgo-profile && mkdir -p pgo-profile")
+    ssh.copy_to(server, resolved, "pgo-profile/merged.profdata")
+    sibling = resolved.with_name("pgo.json")
+    if sibling.is_file():
+        ssh.copy_to(server, sibling, "pgo-profile/pgo.json")
+    return "pgo-profile/merged.profdata"
+
+
 def provision(
     rig: Rig,
     *,
     server_env: dict[str, str],
     nightly_dir: Path | None = None,
     base_dir: Path | None = None,
+    pgo_profile: Path | None = None,
 ) -> None:
     """Prepare every box, stage the tree, and run the provisioning scripts in parallel."""
+    if pgo_profile is not None and not pgo_profile.is_file():
+        raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     for host in rig.hosts:
         ssh.wait_ssh(host)
     wait_boot = "if command -v cloud-init >/dev/null; then sudo cloud-init status --wait >/dev/null; fi"
@@ -84,6 +100,8 @@ def provision(
         ssh.run(rig.server, "rm -rf base")
         ssh.copy_to(rig.server, base_dir, "base")
         server_env = {**server_env, "BASE_DIR": "base"}
+    if pgo_profile is not None:
+        server_env = {**server_env, "PGO_PROFILE": stage_pgo_profile(rig.server, pgo_profile)}
     print(f"==> provisioning {len(rig.hosts)} boxes")
     env = " ".join(f"{name}={shlex.quote(value)}" for name, value in server_env.items())
     jobs = [(rig.server, f"{env} bash {ssh.RIG_DIR}/box/provision-server.sh")]

@@ -63,6 +63,8 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `TTL`: native GCE `max_run_duration` lifetime in minutes. Defaults to `120` locally (`180` in CI). GCE deletes each VM and its boot disk when `max_run_duration` expires.
 - `TF_BACKEND`: `local` (default) or `gcs`.
 - `FRAME_POINTERS=1`: adds `-C force-frame-pointers=yes` to server builds for `perf` profiling.
+- `PGO`: `1` (default) applies a matching published Linux PGO profile from the `pgo` release of this repository to `REF` and `make sync` server builds and fails if no profile matches the active `rustc` and LLVM version. Set `PGO=0` to disable PGO on server builds.
+- `PGO_PROFILE`: optional local path to a `merged.profdata` file staged to the server for `REF` and `make sync` builds instead of fetching from the `pgo` release. When a sibling `pgo.json` exists next to the file, both provisioning and sync stage it and verify its target, `rustc_release`, `llvm_version`, and `profdata_sha256`. Cannot be combined with `PGO=0` or `NIGHTLY`.
 - `RUN`: run directory for `make report` (defaults to the newest run in `runs/`).
 - `PAGES`: local pages directory for `make board` (defaults to `runs/pages`).
 
@@ -70,7 +72,7 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 
 - `make provision`: re-runs provisioning (`python3 -m rig provision --suite $(SUITE) ...`) on an existing rig. Passes `WITH_GRPC=1` only when the suite includes a gRPC target.
 - `make status`: prints Terraform outputs and GCE instances filtered by `labels.project=$(RIG_NAME)`.
-- `make sync`: stages `../core` to the server, builds it with `box/build-local.sh` (`cargo build --release --locked --bin rapira`), and updates `meta.json` `new` while keeping `base`. Needs a `REF` rig.
+- `make sync`: stages `../core` to the server, builds it with `box/build-local.sh` (`cargo build --release --locked --bin rapira --target <host>`), uses `FRAME_POINTERS`, `PGO`, and `PGO_PROFILE`, and updates `meta.json` `new` while keeping `base`. Needs a `REF` rig.
 - `make report`: prints the summary table (`capacity`, `p99`, `rss`, `pss`) and exits 1 if the run is not `complete`.
 - `make board`: copies `board/` into `PAGES` and serves `127.0.0.1:8000`.
 - `make lock`: regenerates `apps/grpc/composer.lock` locally (needs PHP 8.5 and Composer).
@@ -112,7 +114,7 @@ The driver rejects a suite before creating instances or a run directory if:
 
 ## Results and release cache
 
-Each run writes `runs/<UTC timestamp>-<suite>-<sha7>/` containing `run.json` (`rapira-bench-run/4`) and `raw/<cell>/` (per-loader output, rendered TOML config, server `WARN`/`ERROR` log, snapshots, `start.txt` on start failure, and `raw/<cell>-attempt1/` on a `loader_skew` retry).
+Each run writes `runs/<UTC timestamp>-<suite>-<sha7>/` containing `run.json` (`rapira-bench-run/4`) and `raw/<cell>/` (per-loader output, rendered TOML config, server `WARN`/`ERROR` log, snapshots, `start.txt` on start failure, and `raw/<cell>-attempt1/` on a `loader_skew` retry). Both `rapira` and `base` records in `run.json` include `pgo` provenance read from `share/rapira/pgo.json` in each installed build directory (`null` for non-PGO builds).
 
 The `binaries` release of this repository caches `linux-x86_64` tarballs (`php8.5` for historical baselines and `php8.6` for current nightlies) and `SHA256SUMS.txt` files. List cached builds with:
 

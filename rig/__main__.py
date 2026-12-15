@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shlex
 import sys
 import time
 from dataclasses import replace
@@ -13,7 +14,7 @@ from rig.pgo import DEFAULT_KEEP, DEFAULT_KEEP_TOOLCHAINS, prepare_pgo_release, 
 from rig.publish import publish, rebuild_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
-from rig.rig import Rig, from_terraform, provision
+from rig.rig import Rig, from_terraform, provision, stage_pgo_profile
 
 TF_DIR = Path("terraform")
 SUITES_DIR = Path("suites")
@@ -117,29 +118,49 @@ def cmd_provision(args: argparse.Namespace) -> int:
         raise ValueError("set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>")
     if not args.base:
         raise ValueError("set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>")
+    if args.pgo_profile and args.pgo == "0":
+        raise ValueError("PGO_PROFILE cannot be set when PGO=0")
+    if args.pgo_profile and args.nightly:
+        raise ValueError("PGO_PROFILE applies only to REF server builds, not NIGHTLY")
+    pgo_profile = Path(args.pgo_profile) if args.pgo_profile else None
+    if pgo_profile is not None and not pgo_profile.is_file():
+        raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), 1)
+    if args.check:
+        return 0
     env = {
         "NIGHTLY": args.nightly,
         "REF": args.ref,
         "BASE": args.base,
         "WITH_GRPC": "1" if suite_has_grpc(suite) else "0",
         "FRAME_POINTERS": args.frame_pointers,
+        "PGO": args.pgo,
     }
     provision(
         from_terraform(TF_DIR),
         server_env=env,
         nightly_dir=Path(args.nightly_dir) if args.nightly_dir else None,
         base_dir=Path(args.base_dir) if args.base_dir else None,
+        pgo_profile=pgo_profile,
     )
     print("==> rig ready; run: make bench")
     return 0
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    if args.pgo_profile and args.pgo == "0":
+        raise ValueError("PGO_PROFILE cannot be set when PGO=0")
+    pgo_profile = Path(args.pgo_profile) if args.pgo_profile else None
+    if pgo_profile is not None and not pgo_profile.is_file():
+        raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     rig = from_terraform(TF_DIR)
     ssh.stage_tree([rig.server])
     ssh.stage_dir(Path(args.src), rig.server, "core-sync")
-    print(ssh.run(rig.server, f"bash {ssh.RIG_DIR}/box/build-local.sh"), end="")
+    env = {"FRAME_POINTERS": args.frame_pointers, "PGO": args.pgo}
+    if pgo_profile is not None:
+        env["PGO_PROFILE"] = stage_pgo_profile(rig.server, pgo_profile)
+    prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
+    print(ssh.run(rig.server, f"{prefix} bash {ssh.RIG_DIR}/box/build-local.sh"), end="")
     return 0
 
 
@@ -214,10 +235,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--base", required=True)
     p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")
     p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
+    p.add_argument("--pgo", default="1", choices=("0", "1"))
+    p.add_argument("--pgo-profile", default="", help="local merged.profdata file for REF server builds")
+    p.add_argument("--check", action="store_true", help="validate provisioning arguments without connecting to the rig")
     p.set_defaults(func=cmd_provision)
 
     p = sub.add_parser("sync", help="build a local rapira tree on the server")
     p.add_argument("--src", default="../core")
+    p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
+    p.add_argument("--pgo", default="1", choices=("0", "1"))
+    p.add_argument("--pgo-profile", default="", help="local merged.profdata file for the synced server build")
     p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("pgo", help="make a PGO profile of the new build with the targets of a suite")

@@ -141,7 +141,7 @@ PROVISION_CLI_CASES = [
         "name": "a captured nightly directory goes to provisioning with grpc enabled",
         "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1"},
         "nightly_dir": Path("captured"),
         "stderr": "",
     },
@@ -157,7 +157,7 @@ PROVISION_CLI_CASES = [
         "name": "http-only suite disables grpc provisioning",
         "argv": ["provision", "--suite", "http-only", "--nightly", "abc1234", "--base", "abc1234"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0", "PGO": "1"},
         "stderr": "",
     },
     {
@@ -165,8 +165,51 @@ PROVISION_CLI_CASES = [
         "name": "a ref build gets a base from the binaries release",
         "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
         "status": 0,
-        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1"},
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1", "PGO": "1"},
         "stderr": "",
+    },
+    {
+        "name": "a ref build can disable PGO explicitly",
+        "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo", "0"],
+        "status": 0,
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "0"},
+        "stderr": "",
+    },
+    {
+        "name": "a ref build can pass a local PGO profile",
+        "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo-profile", "<PROFILE>"],
+        "status": 0,
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1"},
+        "pgo_profile": "<PROFILE>",
+        "stderr": "",
+    },
+    {
+        "name": "missing PGO_PROFILE fails before terraform",
+        "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo-profile", "/nonexistent/merged.profdata"],
+        "status": 1,
+        "server_env": None,
+        "stderr": "does not exist",
+    },
+    {
+        "name": "check mode validates arguments without connecting to terraform",
+        "argv": ["provision", "--check", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo-profile", "<PROFILE>"],
+        "status": 0,
+        "server_env": None,
+        "stderr": "",
+    },
+    {
+        "name": "PGO_PROFILE with PGO=0 is refused",
+        "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo", "0", "--pgo-profile", "pgo/merged.profdata"],
+        "status": 1,
+        "server_env": None,
+        "stderr": "PGO_PROFILE cannot be set when PGO=0",
+    },
+    {
+        "name": "PGO_PROFILE with NIGHTLY is refused",
+        "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--pgo-profile", "pgo/merged.profdata"],
+        "status": 1,
+        "server_env": None,
+        "stderr": "PGO_PROFILE applies only to REF server builds",
     },
     {
         # make provision passes --base "" when BASE is not set.
@@ -497,6 +540,54 @@ class ProvisionTest(unittest.TestCase):
             self.assertEqual(list(homes["loader-2"].iterdir()), [])
             self.assertIn((SERVER, "NIGHTLY=abc1234 NIGHTLY_DIR=nightly bash bench-rig/box/provision-server.sh"), commands)
 
+    def test_pgo_profile_reaches_only_the_server_with_optional_sibling(self):
+        cases = [
+            {"name": "copies profdata and sibling pgo.json", "with_sibling": True},
+            {"name": "copies profdata alone when sibling pgo.json is absent", "with_sibling": False},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                local_pgo = root / "local-pgo"
+                local_pgo.mkdir()
+                profdata = local_pgo / "custom.profdata"
+                profdata.write_bytes(b"local-profdata")
+                if case["with_sibling"]:
+                    (local_pgo / "pgo.json").write_text('{"sha": "abc1234"}')
+                homes = {host.name: root / host.name for host in (SERVER, LOADER_1, LOADER_2)}
+                for home in homes.values():
+                    home.mkdir()
+                (homes["server"] / "pgo-profile").mkdir()
+                (homes["server"] / "pgo-profile/stale").touch()
+                rig = Rig(SERVER, (LOADER_1, LOADER_2), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
+                real_run = subprocess.run
+
+                def local_transfer(argv, *, _real_run=real_run, _homes=homes, **kwargs):
+                    if argv[0] == "ssh":
+                        return _real_run(["bash", "-c", argv[-1]], cwd=_homes["server"], **kwargs)
+                    self.assertEqual(argv[0], "scp")
+                    address, remote = argv[-1].split(":", 1)
+                    self.assertEqual(address, SERVER.public_ip)
+                    return _real_run(["cp", "-r", argv[-2], str(_homes["server"] / remote)], **kwargs)
+
+                commands = []
+                with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
+                        mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs, _commands=commands: _commands.extend(jobs) or [""] * len(jobs)), \
+                        mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
+                    rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=profdata)
+                self.assertEqual((homes["server"] / "pgo-profile/merged.profdata").read_bytes(), b"local-profdata")
+                self.assertFalse((homes["server"] / "pgo-profile/stale").exists())
+                self.assertEqual((homes["server"] / "pgo-profile/pgo.json").exists(), case["with_sibling"])
+                self.assertEqual(list(homes["loader-1"].iterdir()), [])
+                self.assertEqual(list(homes["loader-2"].iterdir()), [])
+                self.assertIn((SERVER, "REF=main PGO=1 PGO_PROFILE=pgo-profile/merged.profdata bash bench-rig/box/provision-server.sh"), commands)
+
+    def test_missing_pgo_profile_fails_before_ssh(self):
+        rig = Rig(SERVER, (LOADER_1,), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
+        with mock.patch("rig.rig.ssh.wait_ssh") as wait_ssh, self.assertRaisesRegex(ValueError, "does not exist"):
+            rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=Path("/nonexistent/merged.profdata"))
+        wait_ssh.assert_not_called()
+
     def test_provision(self):
         for case in PROVISION_CASES:
             with self.subTest(name=case["name"]):
@@ -537,21 +628,26 @@ class ProvisionCommandTest(unittest.TestCase):
             (suites_dir / "targets.toml").write_text((ROOT / "suites/targets.toml").read_text())
             (suites_dir / "ci.toml").write_text((ROOT / "suites/ci.toml").read_text())
             (suites_dir / "http-only.toml").write_text(HTTP_ONLY_SUITE)
+            profile = suites_dir / "merged.profdata"
+            profile.write_bytes(b"local-profdata")
             for case in PROVISION_CLI_CASES:
                 with self.subTest(name=case["name"]):
+                    argv = [str(profile) if arg == "<PROFILE>" else arg for arg in case["argv"]]
+                    expected_profile = profile if case.get("pgo_profile") == "<PROFILE>" else case.get("pgo_profile")
                     err = io.StringIO()
                     with mock.patch("rig.__main__.SUITES_DIR", suites_dir), \
                             mock.patch("rig.__main__.TARGETS_FILE", suites_dir / "targets.toml"), \
-                            mock.patch("rig.__main__.from_terraform", return_value=mock.sentinel.rig), \
+                            mock.patch("rig.__main__.from_terraform", return_value=mock.sentinel.rig) as from_tf, \
                             mock.patch("rig.__main__.provision") as provision, \
                             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                         try:
-                            status = main(case["argv"])
+                            status = main(argv)
                         except SystemExit as exc:
                             status = exc.code
                     self.assertEqual(case["status"], status)
                     self.assertIn(case["stderr"], err.getvalue())
                     if case["server_env"] is None:
+                        from_tf.assert_not_called()
                         provision.assert_not_called()
                     else:
                         provision.assert_called_once_with(
@@ -559,4 +655,5 @@ class ProvisionCommandTest(unittest.TestCase):
                             server_env=case["server_env"],
                             nightly_dir=case.get("nightly_dir"),
                             base_dir=case.get("base_dir"),
+                            pgo_profile=expected_profile,
                         )
