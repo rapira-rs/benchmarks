@@ -104,31 +104,6 @@ install_asset() {
   fi
 }
 
-# record_asset_php DIR ASSET KEY overrides bundled PHP 8.6.0 with the server-built ZTS PHP 8.6 library
-# and writes the effective PHP version to $BENCH/versions.json under KEY.
-record_asset_php() {
-  local dir=$1 asset=$2 key=$3 php_ver
-  php_ver=$(cat "$dir/share/php/PHP_VERSION.txt")
-  if [ "$php_ver" = "8.6.0" ]; then
-    # PHP 8.6.0 lacks php/php-src@36c6d1f500f7ec477f6eae0b0f5c46b041d82347, so multi-worker OPcache
-    # startup fails in check_opcache. Replace the bundled lib/rapira directory with the server-built
-    # PHP-8.6 ZTS libphp.so until PHP 8.6.1 ships in nightly tarballs (rapira-rs/rapira#341).
-    ensure_php_zts
-    rm -rf "$dir/lib/rapira"
-    install -d "$dir/lib/rapira"
-    ln -s "$PHP_ZTS_PREFIX/lib/libphp.so" "$dir/lib/rapira/libphp.so"
-    if ldd "$dir/bin/rapira" 2>/dev/null | grep -F 'not found'; then
-      echo "ERROR: $dir/bin/rapira has missing libraries after PHP 8.6 ZTS override" >&2
-      exit 1
-    fi
-    php_ver=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo PHP_VERSION;')
-    record_version "$key" "PHP $php_ver (php-src@${PHP_SRC_COMMIT:0:7}, $asset)"
-  else
-    # The binary loads the libphp of the asset.
-    record_version "$key" "PHP $php_ver ($asset)"
-  fi
-}
-
 install_nightly() {
   local resolved sha version asset sums
   local dir=$BENCH/rapira/$NIGHTLY
@@ -152,7 +127,8 @@ install_nightly() {
     read -r version asset sums <<<"$resolved"
   fi
   install_asset "$dir" "https://github.com/$CORE_SLUG/releases/download/nightly" "$asset" "$sums" "$NIGHTLY_DIR"
-  record_asset_php "$dir" "$asset" php
+  # The binary loads the libphp of the asset.
+  record_version php "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
   write_meta new "$dir" nightly "$sha" "$version" nightly "$asset" ""
 }
 
@@ -178,7 +154,8 @@ install_base() {
       python3 "$HELPER" json-get - sha)
   fi
   install_asset "$dir" "https://github.com/$CACHE_SLUG/releases/download/binaries" "$asset" "$sums" "$BASE_DIR"
-  record_asset_php "$dir" "$asset" php_base
+  # The binary loads the libphp of the asset.
+  record_version php_base "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
   write_meta base "$dir" cache "$sha" "$version" cache "$asset" ""
 }
 
@@ -200,7 +177,7 @@ resolve_ref() {
 build_one() {
   local dir=$1 sha=$2 rustflags=$3 pgo_json=${4:-} pgo_sha256=${5:-}
   local marker=$dir/build.marker
-  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$PHP_SRC_COMMIT|$rustflags|$pgo_sha256" ] && [ -x "$dir/bin/rapira" ]; then
+  if [ -f "$marker" ] && [ "$(cat "$marker")" = "$sha|$PHP_ZTS_VERSION|$rustflags|$pgo_sha256" ] && [ -x "$dir/bin/rapira" ]; then
     if [ -n "$pgo_json" ]; then
       install -d "$dir/share/rapira"
       install -m 0644 "$pgo_json" "$dir/share/rapira/pgo.json"
@@ -212,7 +189,7 @@ build_one() {
   fi
   echo "==> build $dir at $sha"
   build_rapira "$CORE" "$dir" "$rustflags" "$pgo_json"
-  echo "$sha|$PHP_SRC_COMMIT|$rustflags|$pgo_sha256" >"$marker"
+  echo "$sha|$PHP_ZTS_VERSION|$rustflags|$pgo_sha256" >"$marker"
 }
 
 build_server() {

@@ -1063,13 +1063,13 @@ class PlanRunTest(unittest.TestCase):
     def test_server_versions_reads_db_json_when_db_present(self):
         db_host = Host("db", "3.0.0.4", "10.0.0.4")
         boxes = FakeBoxes({
-            ("server", "cat /opt/bench/versions.json"): '{"php": "PHP 8.6.1-dev"}',
+            ("server", "cat /opt/bench/versions.json"): '{"php": "PHP 8.6.1"}',
             ("server", "cat /opt/bench/php.ini"): "opcache.enable=1\n",
             ("db", "cat /opt/bench/db.json"): '{"postgres": "PostgreSQL 17.4"}',
         })
         self.assertEqual(
             server_versions(boxes, SERVER, db=db_host),
-            {"php": "PHP 8.6.1-dev", "php_ini": "opcache.enable=1\n", "postgres": "PostgreSQL 17.4"},
+            {"php": "PHP 8.6.1", "php_ini": "opcache.enable=1\n", "postgres": "PostgreSQL 17.4"},
         )
 
 
