@@ -104,6 +104,18 @@ install_asset() {
   fi
 }
 
+# record_asset_php DIR ASSET KEY validates the bundled PHP version and stores it in $BENCH/versions.json under KEY.
+record_asset_php() {
+  local dir=$1 asset=$2 key=$3 php_ver
+  php_ver=$(cat "$dir/share/php/PHP_VERSION.txt")
+  [ -n "$php_ver" ] || die "$asset has an empty share/php/PHP_VERSION.txt"
+  if [ "$php_ver" = "8.6.0" ]; then
+    die "$asset bundles PHP 8.6.0; multi-worker OPcache requires PHP 8.6.1 or later"
+  fi
+  # The binary loads the libphp of the asset.
+  record_version "$key" "PHP $php_ver ($asset)"
+}
+
 install_nightly() {
   local resolved sha version asset sums
   local dir=$BENCH/rapira/$NIGHTLY
@@ -127,8 +139,7 @@ install_nightly() {
     read -r version asset sums <<<"$resolved"
   fi
   install_asset "$dir" "https://github.com/$CORE_SLUG/releases/download/nightly" "$asset" "$sums" "$NIGHTLY_DIR"
-  # The binary loads the libphp of the asset.
-  record_version php "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
+  record_asset_php "$dir" "$asset" php
   write_meta new "$dir" nightly "$sha" "$version" nightly "$asset" ""
 }
 
@@ -154,8 +165,7 @@ install_base() {
       python3 "$HELPER" json-get - sha)
   fi
   install_asset "$dir" "https://github.com/$CACHE_SLUG/releases/download/binaries" "$asset" "$sums" "$BASE_DIR"
-  # The binary loads the libphp of the asset.
-  record_version php_base "PHP $(cat "$dir/share/php/PHP_VERSION.txt") ($asset)"
+  record_asset_php "$dir" "$asset" php_base
   write_meta base "$dir" cache "$sha" "$version" cache "$asset" ""
 }
 

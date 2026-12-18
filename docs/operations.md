@@ -116,7 +116,7 @@ The driver rejects a suite before creating instances or a run directory if:
 
 Each run writes `runs/<UTC timestamp>-<suite>-<sha7>/` containing `run.json` (`rapira-bench-run/4`) and `raw/<cell>/` (per-loader output, rendered TOML config, server `WARN`/`ERROR` log, snapshots, `start.txt` on start failure, and `raw/<cell>-attempt1/` on a `loader_skew` retry). Both `rapira` and `base` records in `run.json` include `pgo` provenance read from `share/rapira/pgo.json` in each installed build directory (`null` for non-PGO builds).
 
-The `binaries` release of this repository caches `linux-x86_64` tarballs (`php8.5` for historical baselines and `php8.6` for current nightlies) and `SHA256SUMS.txt` files. List cached builds with:
+The `binaries` release of this repository caches `linux-x86_64` tarballs (`php8.5` for historical baselines and `php8.6` for current nightlies) and `SHA256SUMS.txt` files. Provisioning rejects archived PHP 8.6.0 builds because multi-worker OPcache requires PHP 8.6.1 or later. List cached builds with:
 
 ```bash
 gh release view binaries -R rapira-rs/benchmarks --json assets --jq '.assets[].name'
@@ -126,7 +126,7 @@ The CI `publish` job uploads each new build before publishing to `gh-pages` and 
 
 ## Rotating the baseline build
 
-Rotate `base` in `suites/ci.toml` only when a deliberate change makes the old baseline invalid (for example a breaking Rapira config change or a major PHP bump):
+Rotate `base` in `suites/ci.toml` only when a deliberate change makes the old baseline invalid (for example a breaking Rapira config change, a major PHP bump, or removing a temporary runtime override):
 
 1. Verify that the new baseline commit tarball (`rapira-v*-nightly.<sha7>-php*-linux-x86_64.tar.gz`) and its `SHA256SUMS.txt` exist in the `binaries` release of `rapira-rs/benchmarks`. If not, upload them first.
 2. Update `base = "<sha7>"` in `suites/ci.toml`.
