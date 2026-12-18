@@ -2,6 +2,12 @@
 
 Dated records and the decisions the code cannot show. Methodology lives in METHOD.md, operations in docs/operations.md. Numbers from different rigs or instance sizes never mix into one table.
 
+## PHP 8.6.1 release and baseline rotation, 2026-12-18
+
+- Rotated `base` in `suites/ci.toml` from `6b7406e` (PHP `8.6.0`, no PGO) to `4141bae` (`rapira-v0.11.0-nightly.4141bae-php8.6-linux-x86_64.tar.gz`, bundled PHP `8.6.1`, PGO, clean 156/156 run `20261217T234824Z-ci-4141bae`).
+- Removed the temporary PHP `8.6.0` `libphp.so` override from `box/provision-server.sh` so both `install_base()` and `install_nightly()` run the bundled `libphp.so` from each release asset.
+- Switched `ensure_php_zts()` in `box/lib.sh` from `php/php-src@c3ea317` (`8.6.1-dev`) to the official `php-8.6.1.tar.gz` tarball from `php.net` with SHA-256 verification.
+
 ## CI Fiber PostgreSQL target and GCE A/A calibration, 2026-12-11
 
 - Added `db-rapira-dispatcher-fiber` (`apps/db/fiber.php`, 32 pooled Fibers and 32 pre-opened non-blocking `ext-pgsql` connections per worker) to `suites/ci.toml` against the active baseline `6b7406e`, which already includes multi-unit `tryReceive()` (`rapira-rs/rapira#413`).

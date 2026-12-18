@@ -66,31 +66,31 @@ rapira_rustflags() {
   printf '%s\n' "$flags"
 }
 
-# Temporary PHP-8.6 ZTS embed build containing the OPcache thread-locking fix
-# (https://github.com/php/php-src/commit/36c6d1f500f7ec477f6eae0b0f5c46b041d82347)
-# until PHP 8.6.1 releases (tracked in rapira-rs/rapira#341).
+# Minimal PHP 8.6 ZTS embed build used for server REF, make sync, and PGO builds.
 PHP_ZTS_PREFIX=$BENCH/php-8.6-zts
-PHP_SRC_COMMIT=c3ea3176a22e17410ce10fd8aa3e99b88ebd4a23
+PHP_ZTS_VERSION=8.6.1
+PHP_ZTS_SHA256=32684d9c10e9a412d7eec42697010f08eeef7fa225f28fef20fda95740c24018
 
 # ensure_php_zts builds minimal ZTS PHP 8.6 embed into $PHP_ZTS_PREFIX when not already cached.
 ensure_php_zts() {
-  local marker=$PHP_ZTS_PREFIX/build.marker marker_val="$PHP_SRC_COMMIT|pdo_pgsql|pgsql" src=$HOME/php-src-build
+  local marker=$PHP_ZTS_PREFIX/build.marker marker_val="$PHP_ZTS_VERSION|pdo_pgsql|pgsql" src=$HOME/php-src-build
+  local tarball=$src/php-$PHP_ZTS_VERSION.tar.gz
   if [ -f "$marker" ] && [ "$(cat "$marker")" = "$marker_val" ] &&
     [ -x "$PHP_ZTS_PREFIX/bin/php-config" ] && [ -f "$PHP_ZTS_PREFIX/lib/libphp.so" ]; then
     return 0
   fi
-  echo "==> build PHP 8.6 ZTS ($PHP_SRC_COMMIT)"
+  echo "==> build PHP $PHP_ZTS_VERSION ZTS"
   if command -v dnf >/dev/null 2>&1; then
-    sudo dnf -y install gcc make autoconf bison re2c pkgconf-pkg-config git libpq-devel
+    sudo dnf -y install gcc make pkgconf-pkg-config curl tar gzip libpq-devel
   fi
   rm -rf "$src" "$PHP_ZTS_PREFIX"
   install -d "$src" "$PHP_ZTS_PREFIX"
-  git -C "$src" init -q
-  git -C "$src" fetch --depth 1 https://github.com/php/php-src.git "$PHP_SRC_COMMIT"
-  git -C "$src" checkout -q FETCH_HEAD
+  curl -fsSL --retry 3 "https://www.php.net/distributions/php-$PHP_ZTS_VERSION.tar.gz" -o "$tarball"
+  printf '%s  %s\n' "$PHP_ZTS_SHA256" "$tarball" | sha256sum -c -
+  tar -xzf "$tarball" -C "$src" --strip-components=1
+  rm -f "$tarball"
   (
     cd "$src" || exit 1
-    ./buildconf --force
     CFLAGS="-O2" ./configure \
       --prefix="$PHP_ZTS_PREFIX" \
       --enable-embed=shared \

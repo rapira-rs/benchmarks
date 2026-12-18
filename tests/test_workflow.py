@@ -564,7 +564,7 @@ class WorkflowTest(unittest.TestCase):
                         target,
                         "rustc 1.100.1 (20ddd0171 2026-11-25)\nrelease: 1.100.1\nLLVM version: 23.1.5\n",
                         "LLVM version 23.1.5-rust-1.100.1-stable",
-                        "PHP 8.6.1-dev (cli) (ZTS)",
+                        "PHP 8.6.1 (cli) (ZTS)",
                         "1",
                         "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
                         "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",

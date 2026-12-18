@@ -325,7 +325,7 @@ class WritePgoTest(unittest.TestCase):
                     case["target"],
                     case["rustc_vv"],
                     "LLVM version 23.1.5-rust-1.100.1-stable",
-                    "PHP 8.6.1-dev (cli) (ZTS)",
+                    "PHP 8.6.1 (cli) (ZTS)",
                     case["php_zts"],
                     "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data -Cllvm-args=-runtime-counter-relocation -Cllvm-args=-disable-vp",
                     "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
@@ -346,7 +346,7 @@ class WritePgoTest(unittest.TestCase):
                     self.assertEqual(doc["rustc_release"], "1.100.1")
                     self.assertEqual(doc["llvm_version"], "23.1.5")
                     self.assertEqual(doc["llvm_profdata"], "LLVM version 23.1.5-rust-1.100.1-stable")
-                    self.assertEqual(doc["php"], "PHP 8.6.1-dev (cli) (ZTS)")
+                    self.assertEqual(doc["php"], "PHP 8.6.1 (cli) (ZTS)")
                     self.assertIs(doc["php_zts"], case["expect_zts"])
                     self.assertEqual(doc["targets"], ["hello-rapira-worker", "grpc-rapira"])
 
@@ -368,7 +368,7 @@ class WritePgoTest(unittest.TestCase):
                     "x86_64-unknown-linux-gnu",
                     RUSTC_VV_SAMPLE,
                     "LLVM version 23.1.5-rust-1.100.1-stable",
-                    "PHP 8.6.1-dev (cli) (ZTS)",
+                    "PHP 8.6.1 (cli) (ZTS)",
                     "1",
                     "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
                     "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
@@ -409,7 +409,7 @@ def make_index_entry(
         "rustc_release": rustc_release,
         "llvm_version": llvm_version,
         "llvm_profdata": f"LLVM version {llvm_version}-rust-{rustc_release}-stable",
-        "php": "PHP 8.6.1-dev (cli) (ZTS)",
+        "php": "PHP 8.6.1 (cli) (ZTS)",
         "asset": f"pgo-{sha7}-{digest}-{arch}.tar.gz",
         "asset_sha256": digest * 8,
         "profdata_sha256": "b" * 64,
@@ -627,7 +627,7 @@ class PreparePgoReleaseTest(unittest.TestCase):
             target,
             rustc_vv,
             f"LLVM version {llvm_version}-rust-{rustc_release}-stable",
-            "PHP 8.6.1-dev (cli) (ZTS)",
+            "PHP 8.6.1 (cli) (ZTS)",
             "1",
             "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
             "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",
@@ -1157,7 +1157,7 @@ class FetchPgoTest(unittest.TestCase):
                 "x86_64-unknown-linux-gnu",
                 RUSTC_VV_SAMPLE,
                 "LLVM version 23.1.5-rust-1.100.1-stable",
-                "PHP 8.6.1-dev (cli) (ZTS)",
+                "PHP 8.6.1 (cli) (ZTS)",
                 "1",
                 "--cfg tokio_unstable -Cprofile-generate=/opt/bench/pgo/data",
                 "/opt/bench/pgo/data/rapira-<tag>-%p%c.profraw",

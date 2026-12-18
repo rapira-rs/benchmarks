@@ -20,6 +20,7 @@ VERSION = "0.1.0-nightly.abc1234"
 ASSET = f"rapira-v{VERSION}-php8.6-linux-x86_64.tar.gz"
 ASSET_PHP85 = f"rapira-v{VERSION}-php8.5-linux-x86_64.tar.gz"
 SUMS = f"rapira-v{VERSION}-SHA256SUMS.txt"
+PHP_ZTS_VERSION = "8.6.1"
 
 INSTALL_CASES = [
     {"name": "captured release survives a moved nightly tag", "captured": True, "remote_sha": MOVED_SHA, "corrupt": False, "binary": b"captured binary", "success": True, "requests": 0},
@@ -79,24 +80,118 @@ FIND_ASSET_CASES = [
     },
 ]
 
-PHP_OVERRIDE_CASES = [
+ENSURE_PHP_ZTS_CASES = [
     {
-        "name": "php 8.6.0 replaces bundled libphp with server-built ZTS PHP 8.6",
-        "php_version": b"8.6.0",
-        "expect_override": True,
-        "expected_version_prefix": "PHP 8.6.1-dev (php-src@",
+        "name": "valid tarball verifies sha256, runs configure and make install, and writes marker",
+        "pre_marker": None,
+        "corrupt_tarball": False,
+        "verify_ok": True,
+        "success": True,
+        "expect_downloads": 1,
+        "expect_configure": True,
+        "expect_libphp": b"built-zts",
+        "expect_error": None,
     },
     {
-        "name": "php 8.6.1 keeps bundled libphp without building PHP on the server",
-        "php_version": b"8.6.1",
-        "expect_override": False,
-        "expected_version_prefix": f"PHP 8.6.1 ({ASSET})",
+        "name": "matching build marker skips download and build",
+        "pre_marker": f"{PHP_ZTS_VERSION}|pdo_pgsql|pgsql\n",
+        "corrupt_tarball": False,
+        "verify_ok": True,
+        "success": True,
+        "expect_downloads": 0,
+        "expect_configure": False,
+        "expect_libphp": b"cached-zts",
+        "expect_error": None,
     },
     {
-        "name": "php 8.5.11 keeps bundled libphp without building PHP on the server",
-        "php_version": b"8.5.11",
-        "expect_override": False,
-        "expected_version_prefix": f"PHP 8.5.11 ({ASSET})",
+        "name": "stale build marker invalidates cache and rebuilds released php",
+        "pre_marker": "c3ea3176a22e17410ce10fd8aa3e99b88ebd4a23|pdo_pgsql|pgsql\n",
+        "corrupt_tarball": False,
+        "verify_ok": True,
+        "success": True,
+        "expect_downloads": 1,
+        "expect_configure": True,
+        "expect_libphp": b"built-zts",
+        "expect_error": None,
+    },
+    {
+        "name": "corrupt tarball fails sha256 check before extracting or configuring",
+        "pre_marker": None,
+        "corrupt_tarball": True,
+        "verify_ok": True,
+        "success": False,
+        "expect_downloads": 1,
+        "expect_configure": False,
+        "expect_libphp": None,
+        "expect_error": "FAILED",
+    },
+    {
+        "name": "failed php verification aborts without writing build marker",
+        "pre_marker": None,
+        "corrupt_tarball": False,
+        "verify_ok": False,
+        "success": False,
+        "expect_downloads": 1,
+        "expect_configure": True,
+        "expect_libphp": b"built-zts",
+        "expect_error": "failed verification",
+    },
+]
+
+ASSET_PHP_VERSION_ERROR_CASES = [
+    {
+        "name": "install_nightly fails when share/php/PHP_VERSION.txt is missing",
+        "fn": "install_nightly",
+        "env_key": "NIGHTLY",
+        "dir_key": "NIGHTLY_DIR",
+        "capture": "nightly.json",
+        "php_version": None,
+        "expect_errors": ["PHP_VERSION.txt"],
+    },
+    {
+        "name": "install_base fails when share/php/PHP_VERSION.txt is missing",
+        "fn": "install_base",
+        "env_key": "BASE",
+        "dir_key": "BASE_DIR",
+        "capture": "base.json",
+        "php_version": None,
+        "expect_errors": ["PHP_VERSION.txt"],
+    },
+    {
+        "name": "install_nightly fails when share/php/PHP_VERSION.txt is empty",
+        "fn": "install_nightly",
+        "env_key": "NIGHTLY",
+        "dir_key": "NIGHTLY_DIR",
+        "capture": "nightly.json",
+        "php_version": b"\n",
+        "expect_errors": [ASSET, "empty"],
+    },
+    {
+        "name": "install_base fails when share/php/PHP_VERSION.txt is empty",
+        "fn": "install_base",
+        "env_key": "BASE",
+        "dir_key": "BASE_DIR",
+        "capture": "base.json",
+        "php_version": b"\n",
+        "expect_errors": [ASSET, "empty"],
+    },
+    {
+        "name": "install_nightly rejects archived PHP 8.6.0 asset",
+        "fn": "install_nightly",
+        "env_key": "NIGHTLY",
+        "dir_key": "NIGHTLY_DIR",
+        "capture": "nightly.json",
+        "php_version": b"8.6.0\n",
+        "expect_errors": [ASSET, "8.6.0", "8.6.1"],
+    },
+    {
+        "name": "install_base rejects archived PHP 8.6.0 asset",
+        "fn": "install_base",
+        "env_key": "BASE",
+        "dir_key": "BASE_DIR",
+        "capture": "base.json",
+        "php_version": b"8.6.0\n",
+        "expect_errors": [ASSET, "8.6.0", "8.6.1"],
     },
 ]
 
@@ -220,7 +315,6 @@ BUILD_LOCAL_PGO_CASES = [
 
 RELEASE_COMMANDS = r'''
 curl() {
-  printf 'curl\n' >> "$HOME/requests"
   local output="" url=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -229,6 +323,7 @@ curl() {
     esac
     shift
   done
+  printf 'curl %s\n' "$url" >> "$HOME/requests"
   if [ -n "$output" ]; then
     cp "$HOME/remote/${url##*/}" "$output"
   else
@@ -252,12 +347,9 @@ ldd() {
 def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1", pgo_meta=None):
     directory.mkdir()
     with tarfile.open(directory / asset, "w:gz") as archive:
-        files = {
-            "rapira/bin/rapira": binary,
-            "rapira/share/php/PHP_VERSION.txt": php_version,
-            "rapira/lib/rapira/libphp.so": b"bundled-libphp",
-            "rapira/lib/rapira/libextra.so": b"bundled-extra",
-        }
+        files = {"rapira/bin/rapira": binary}
+        if php_version is not None:
+            files["rapira/share/php/PHP_VERSION.txt"] = php_version
         if pgo_meta is not None:
             files["rapira/share/rapira/pgo.json"] = json.dumps(pgo_meta).encode("utf-8")
         for name, content in files.items():
@@ -316,65 +408,93 @@ class ProvisionServerTest(unittest.TestCase):
                 else:
                     self.assertFalse(installed.exists())
 
-    def _assert_php_860_override(self, *, fn_name, env_key, dir_env_key, capture_name, target_subdir, version_key):
-        for case in PHP_OVERRIDE_CASES:
-            with self.subTest(name=f"{fn_name}: {case['name']}"), tempfile.TemporaryDirectory() as tmp:
+    def test_ensure_php_zts_verifies_tarball_and_caches(self):
+        expected_url = f"https://www.php.net/distributions/php-{PHP_ZTS_VERSION}.tar.gz"
+        for case in ENSURE_PHP_ZTS_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                bench = home / "installed"
+                bench.mkdir()
+                remote = home / "remote"
+                remote.mkdir()
+                tarball_path = remote / f"php-{PHP_ZTS_VERSION}.tar.gz"
+                with tarfile.open(tarball_path, "w:gz") as archive:
+                    configure = b'#!/usr/bin/env bash\nprintf "%s\\n" "$*" > "$HOME/configure-args"\n'
+                    info = tarfile.TarInfo(f"php-{PHP_ZTS_VERSION}/configure")
+                    info.size = len(configure)
+                    info.mode = 0o755
+                    archive.addfile(info, io.BytesIO(configure))
+                tarball_sha = hashlib.sha256(tarball_path.read_bytes()).hexdigest()
+
+                php_zts = bench / "php-8.6-zts"
+                if case["pre_marker"] is not None:
+                    (php_zts / "bin").mkdir(parents=True)
+                    (php_zts / "lib").mkdir(parents=True)
+                    cfg = php_zts / "bin/php-config"
+                    cfg.write_text("#!/usr/bin/env bash\necho ok\n")
+                    cfg.chmod(0o755)
+                    (php_zts / "lib/libphp.so").write_bytes(b"cached-zts")
+                    (php_zts / "build.marker").write_text(case["pre_marker"])
+
+                sha_override = "" if case["corrupt_tarball"] else f'PHP_ZTS_SHA256="{tarball_sha}"\n'
+                php_exit = 0 if case["verify_ok"] else 1
+                commands = f'''
+{sha_override}sudo() {{ return 0; }}
+make() {{
+  if [ "${{1:-}}" = install ]; then
+    install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
+    printf '#!/usr/bin/env bash\\necho ok\\n' > "$PHP_ZTS_PREFIX/bin/php-config"
+    printf '#!/usr/bin/env bash\\nexit {php_exit}\\n' > "$PHP_ZTS_PREFIX/bin/php"
+    chmod 0755 "$PHP_ZTS_PREFIX/bin/php-config" "$PHP_ZTS_PREFIX/bin/php"
+    printf 'built-zts' > "$PHP_ZTS_PREFIX/lib/libphp.so"
+  fi
+}}
+ensure_php_zts
+'''
+                proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench)))
+                output = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode == 0, case["success"], output)
+                requests = (home / "requests").read_text().splitlines() if (home / "requests").exists() else []
+                expected_requests = [f"curl {expected_url}"] * case["expect_downloads"]
+                self.assertEqual(requests, expected_requests)
+                if case["corrupt_tarball"]:
+                    self.assertFalse((home / "php-src-build/configure").exists())
+                configure_args = home / "configure-args"
+                self.assertEqual(configure_args.exists(), case["expect_configure"])
+                if case["expect_configure"]:
+                    args_text = configure_args.read_text()
+                    self.assertIn(f"--prefix={php_zts}", args_text)
+                    self.assertIn("--enable-zts", args_text)
+                    self.assertIn("--with-pdo-pgsql", args_text)
+                libphp = php_zts / "lib/libphp.so"
+                if case["expect_libphp"] is not None:
+                    self.assertEqual(libphp.read_bytes(), case["expect_libphp"])
+                else:
+                    self.assertFalse(libphp.exists())
+                if case["expect_error"] is not None:
+                    self.assertIn(case["expect_error"], output)
+                marker = php_zts / "build.marker"
+                if case["success"]:
+                    self.assertEqual(marker.read_text().strip(), f"{PHP_ZTS_VERSION}|pdo_pgsql|pgsql")
+                else:
+                    self.assertFalse(marker.exists())
+
+    def test_asset_installers_reject_invalid_php_version(self):
+        for case in ASSET_PHP_VERSION_ERROR_CASES:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 bench = home / "installed"
                 bench.mkdir()
                 captured = home / "captured"
                 release(captured, b"rapira binary", php_version=case["php_version"])
-                (captured / capture_name).write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
-                commands = f'''
-ensure_php_zts() {{
-  printf 'built\\n' >> "$HOME/zts-built"
-  install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
-  printf 'zts-libphp' > "$PHP_ZTS_PREFIX/lib/libphp.so"
-  cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
-#!/usr/bin/env bash
-echo "8.6.1-dev"
-EOF
-  chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
-}}
-{fn_name}
-'''
-                env = dict(os.environ, HOME=tmp, BENCH=str(bench), **{env_key: "abc1234", dir_env_key: str(captured)})
-                proc = run_provision_fn(commands, env)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                built = (home / "zts-built").exists()
-                self.assertEqual(built, case["expect_override"])
-                lib_dir = bench / "rapira" / target_subdir / "lib/rapira"
-                libphp = lib_dir / "libphp.so"
-                if case["expect_override"]:
-                    self.assertTrue(libphp.is_symlink())
-                    self.assertEqual(libphp.resolve(), (bench / "php-8.6-zts/lib/libphp.so").resolve())
-                    self.assertFalse((lib_dir / "libextra.so").exists())
-                else:
-                    self.assertFalse(libphp.is_symlink())
-                    self.assertEqual(libphp.read_bytes(), b"bundled-libphp")
-                    self.assertTrue((lib_dir / "libextra.so").exists())
-                versions = json.loads((bench / "versions.json").read_text())
-                self.assertTrue(versions[version_key].startswith(case["expected_version_prefix"]), versions[version_key])
-
-    def test_nightly_php_860_override(self):
-        self._assert_php_860_override(
-            fn_name="install_nightly",
-            env_key="NIGHTLY",
-            dir_env_key="NIGHTLY_DIR",
-            capture_name="nightly.json",
-            target_subdir="abc1234",
-            version_key="php",
-        )
-
-    def test_base_php_860_override(self):
-        self._assert_php_860_override(
-            fn_name="install_base",
-            env_key="BASE",
-            dir_env_key="BASE_DIR",
-            capture_name="base.json",
-            target_subdir="base-abc1234",
-            version_key="php_base",
-        )
+                (captured / case["capture"]).write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+                env = dict(os.environ, HOME=tmp, BENCH=str(bench), **{case["env_key"]: "abc1234", case["dir_key"]: str(captured)})
+                proc = run_provision_fn(f'{case["fn"]}\n', env)
+                output = proc.stdout + proc.stderr
+                self.assertNotEqual(proc.returncode, 0, output)
+                for fragment in case["expect_errors"]:
+                    self.assertIn(fragment, output)
+                self.assertFalse((bench / "versions.json").exists())
 
     def test_base_install_captured_and_remote(self):
         for case in BASE_CASES:
@@ -507,7 +627,7 @@ ensure_php_zts() {
   install -d "$PHP_ZTS_PREFIX/bin"
   cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
 #!/usr/bin/env bash
-echo "PHP 8.6.1-dev (cli) (ZTS)"
+echo "PHP 8.6.1 (cli) (ZTS)"
 EOF
   chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
 }
@@ -519,7 +639,7 @@ build_server
             proc = run_provision_fn(commands, dict(os.environ, HOME=tmp, BENCH=str(bench), REF="nightly", NIGHTLY="", PGO="0"))
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual((home / "built-sha").read_text().strip(), expected)
-            self.assertEqual((home / "recorded-version").read_text().strip(), "php=PHP 8.6.1-dev (cli) (ZTS)")
+            self.assertEqual((home / "recorded-version").read_text().strip(), "php=PHP 8.6.1 (cli) (ZTS)")
             self.assertEqual(git("-C", str(core), "rev-parse", "nightly"), expected)
 
     def _setup_fake_rust_toolchain(self, home: Path, rustc_release: str = "1.100.1", llvm_version: str = "23.1.5") -> Path:
@@ -631,7 +751,7 @@ ensure_php_zts() {
   install -d "$PHP_ZTS_PREFIX/bin" "$PHP_ZTS_PREFIX/lib"
   cat > "$PHP_ZTS_PREFIX/bin/php" <<'EOF'
 #!/usr/bin/env bash
-echo "PHP 8.6.1-dev (cli) (ZTS)"
+echo "PHP 8.6.1 (cli) (ZTS)"
 EOF
   chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
 }
@@ -705,9 +825,7 @@ build_server
                 php_cfg.chmod(0o755)
                 (php_zts / "lib/libphp.so").write_bytes(b"zts")
                 # Match box/lib.sh ensure_php_zts cache marker so build-local.sh does not rebuild PHP.
-                marker_line = next(line for line in (ROOT / "box/lib.sh").read_text().splitlines() if line.startswith("PHP_SRC_COMMIT="))
-                php_commit = marker_line.split("=", 1)[1].strip()
-                (php_zts / "build.marker").write_text(f"{php_commit}|pdo_pgsql|pgsql\n")
+                (php_zts / "build.marker").write_text(f"{PHP_ZTS_VERSION}|pdo_pgsql|pgsql\n")
 
                 profile_rel = ""
                 if case["use_profile"]:

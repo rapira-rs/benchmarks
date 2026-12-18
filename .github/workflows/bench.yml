@@ -419,7 +419,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential autoconf bison re2c pkg-config clang libclang-dev cmake git libpq-dev \
+            build-essential pkg-config clang libclang-dev cmake git libpq-dev \
             wrk nghttp2-client postgresql postgresql-client php-cli php-xml composer unzip zstd iproute2 procps curl python3
           # Refresh preinstalled stable so the ARM64 profile matches the latest rustc/LLVM used by release workflows.
           rustup update stable --no-self-update
