@@ -4,23 +4,12 @@ import json
 import shutil
 from pathlib import Path
 
+from rig import write_json_atomic
+
 INDEX_SCHEMA = "rapira-bench-index/1"
 BOARD_SCHEMA = "rapira-bench-board/1"
 BOARD_RUN_SCHEMAS = ("rapira-bench-run/4",)
 BOARD_MEASURES = ("capacity", "p99", "rss")
-
-
-def _write_json(path: Path, doc: dict, *, indent: int | None = 1, separators: tuple[str, str] | None = None) -> Path:
-    payload = json.dumps(doc, indent=indent, separators=separators, allow_nan=False) + "\n"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    try:
-        tmp.write_text(payload)
-        tmp.replace(path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    return path
 
 
 def _load_schema_doc(path: Path, expected_schema: str, list_key: str) -> dict:
@@ -81,7 +70,7 @@ def _is_board_visible(entry: dict) -> bool:
 
 def _write_board(path: Path, runs: list[dict]) -> Path:
     runs.sort(key=lambda r: r["started"])
-    return _write_json(path, {"schema": BOARD_SCHEMA, "runs": runs}, indent=None, separators=(",", ":"))
+    return write_json_atomic(path, {"schema": BOARD_SCHEMA, "runs": runs}, indent=None, separators=(",", ":"))
 
 
 def stage_board(board_dir: Path, pages_dir: Path) -> None:
@@ -134,12 +123,12 @@ def publish(run: dict, pages_dir: Path) -> Path:
         board_doc = None
     # Validate board entry before writing any files.
     new_board_entry = board_entry(run) if _is_board_visible(run) else None
-    _write_json(data, run, indent=1)
+    write_json_atomic(data, run, indent=1)
     runs = [r for r in index["runs"] if r["id"] != run["id"]]
     runs.append(index_entry(run))
     runs.sort(key=lambda r: r["started"])
     index["runs"] = runs
-    _write_json(index_path, index, indent=1)
+    write_json_atomic(index_path, index, indent=1)
     if board_doc is not None:
         board_runs = [r for r in board_doc["runs"] if r["id"] != run["id"]]
         if new_board_entry is not None:

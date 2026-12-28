@@ -8,6 +8,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from rig import write_json_atomic
 from rig.ssh import RIG_DIR, Host, SshClient, SshError
 
 
@@ -138,13 +139,7 @@ def check_quota_and_write_tfvars(
     if image:
         tfvars["image"] = image
     out_path = tf_dir / "rig.auto.tfvars.json"
-    tmp_path = tf_dir / ".rig.auto.tfvars.json.tmp"
-    try:
-        tmp_path.write_text(json.dumps(tfvars, indent=2) + "\n")
-        tmp_path.replace(out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    write_json_atomic(out_path, tfvars, indent=2)
     stale = tf_dir / "rig.auto.tfvars"
     stale.unlink(missing_ok=True)
     return out_path

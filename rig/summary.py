@@ -43,7 +43,11 @@ def _has_disqualifying_errors(cell: dict) -> bool:
         return cap_status_error_exceeded(status_err, sum(loader["requests"] for loader in loaders))
     achieved = cell.get("achieved_rps") or 0
     successful = cell.get("successful_rps") or 0
-    return achieved <= 0 or Fraction(str(achieved - successful)) / Fraction(str(achieved)) > Fraction(1, CAP_STATUS_ERROR_DENOM)
+    if achieved <= 0:
+        return True
+    achieved_frac = Fraction(str(achieved))
+    successful_frac = Fraction(str(successful))
+    return (achieved_frac - successful_frac) * CAP_STATUS_ERROR_DENOM > achieved_frac
 
 
 def counts(measure: str, base: dict, new: dict) -> bool:

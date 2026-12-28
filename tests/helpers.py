@@ -5,6 +5,7 @@ import io
 import json
 import tarfile
 from pathlib import Path
+from typing import Self
 
 from rig.rig import Rig
 from rig.ssh import Host, SshError
@@ -17,6 +18,22 @@ SHA = "abc1234567890123456789012345678901234567"
 VERSION = "0.8.1-nightly.abc1234"
 ASSET = f"rapira-v{VERSION}-php8.6-linux-x86_64.tar.gz"
 SUMS = f"rapira-v{VERSION}-SHA256SUMS.txt"
+
+
+class FakeResponse:
+    """Minimal context-manager HTTP response stub for urllib.request.urlopen mocks."""
+
+    def __init__(self, body: bytes) -> None:
+        self.body = body
+
+    def read(self) -> bytes:
+        return self.body
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
 
 
 class FakeBoxes:

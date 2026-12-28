@@ -2,6 +2,7 @@
 
 import configparser
 import json
+import sqlite3
 import subprocess
 import tempfile
 import tomllib
@@ -228,7 +229,14 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_db_php_handlers_match_expected_bodies(self):
-        rows_json = json.dumps(db_fixtures.FORTUNES)
+        schema_sql = (REPO / "apps/db/schema.sql").read_text()
+        create_start = schema_sql.index("CREATE TABLE fortune")
+        section_end = schema_sql.index("\nREVOKE", create_start)
+        with sqlite3.connect(":memory:") as conn:
+            conn.executescript(schema_sql[create_start:section_end])
+            schema_fortunes = dict(conn.execute("SELECT id, message FROM fortune"))
+        self.assertEqual(schema_fortunes, db_fixtures.FORTUNES)
+        rows_json = json.dumps(schema_fortunes)
         php_code = (
             'require "apps/db/common.php";'
             'if (db_clamp_id(0) !== 1 || db_clamp_id(1) !== 1 || db_clamp_id(10001) !== 10000) exit(20);'

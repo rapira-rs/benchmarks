@@ -221,7 +221,7 @@ read_pid_file() {
   [ -f "$file" ] || return 1
   pid=$(cat "$file")
   case "$pid" in
-  '' | *[!0-9]*) return 1 ;;
+  '' | 0* | *[!0-9]*) return 1 ;;
   esac
   printf '%s\n' "$pid"
 }

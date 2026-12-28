@@ -16,6 +16,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from rig import write_json_atomic
 from rig.bench import (
     BENCH_DIR,
     LEAD_S,
@@ -132,15 +133,14 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
 
 
 def _run_local(argv: list[str], *, env: dict[str, str], timeout: int) -> str:
-    proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+    try:
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"local command timed out after {timeout} s: {' '.join(argv)}") from exc
     if proc.returncode != 0:
         detail = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip())
         raise RuntimeError(f"local command failed (exit {proc.returncode}): {' '.join(argv)}\n{detail}")
     return proc.stdout
-
-
-def _local_probe_argv(rig_dir: Path, target: Target, base_url: str) -> list[str]:
-    return ["bash", str(rig_dir / "box/probe.sh"), *probe_args(target, base_url)]
 
 
 def _local_load_argv(rig_dir: Path, target: Target, base_url: str, *, epoch: str) -> list[str]:
@@ -182,7 +182,7 @@ def run_local_pgo(suite: Suite, out_dir: Path, *, sha: str, rig_dir: Path) -> No
         _run_local(["bash", pgo_sh, "start", tag, str(LOCAL_WORKERS), *target.start], env=start_env, timeout=120)
         failed = False
         try:
-            _run_local(_local_probe_argv(resolved_rig, target, base_url), env=base_env, timeout=SNAPSHOT_TIMEOUT_S)
+            _run_local(["bash", str(resolved_rig / "box/probe.sh"), *probe_args(target, base_url)], env=base_env, timeout=SNAPSHOT_TIMEOUT_S)
             epoch = f"{time.time() + LOCAL_LEAD_S:.3f}"
             load_argv = _local_load_argv(resolved_rig, target, base_url, epoch=epoch)
             out = _run_local(load_argv, env=base_env, timeout=LOCAL_LEAD_S + LOCAL_WARMUP_S + LOCAL_DURATION_S + LOAD_SLACK_S)
@@ -193,7 +193,7 @@ def run_local_pgo(suite: Suite, out_dir: Path, *, sha: str, rig_dir: Path) -> No
             raise
         finally:
             try:
-                _run_local(["bash", target_sh, "stop", tag], env=base_env, timeout=90)
+                _run_local(["bash", target_sh, "stop", tag], env=base_env, timeout=120)
             except RuntimeError as stop_exc:
                 if not failed:
                     raise
@@ -364,13 +364,7 @@ def prepare_pgo_release(
     retained = _retain_profiles(profiles, keep=keep, keep_toolchains=keep_toolchains)
 
     index_doc = {"schema": INDEX_SCHEMA, "profiles": retained}
-    tmp_index = out_dir / f".{INDEX_NAME}.tmp"
-    try:
-        tmp_index.write_text(json.dumps(index_doc, indent=1) + "\n")
-        tmp_index.replace(out_dir / INDEX_NAME)
-    except BaseException:
-        tmp_index.unlink(missing_ok=True)
-        raise
+    write_json_atomic(out_dir / INDEX_NAME, index_doc, indent=1)
 
     kept_assets = {row["asset"] for row in retained}
     prune = sorted(

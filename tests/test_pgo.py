@@ -18,7 +18,7 @@ from rig import pgo as rig_pgo
 from rig.pgo import run_local_pgo, run_pgo
 from rig.registry import Stage, Suite, Target
 from rig.ssh import Host, SshError
-from tests.helpers import RIG, FakeBoxes
+from tests.helpers import RIG, FakeBoxes, FakeResponse
 from tests.test_bench import (
     BOX,
     GRPC,
@@ -969,6 +969,31 @@ class RunLocalPgoTest(unittest.TestCase):
                     run_local_pgo(suite([WORKER, GRPC]), Path(tmp) / "out", **kwargs)
                 self.assertEqual(called, [])
 
+    def test_run_local_timeout_converts_and_does_not_mask_original_error(self):
+        with mock.patch("rig.pgo.subprocess.run", side_effect=subprocess.TimeoutExpired(["bash", "x"], 5)), \
+                self.assertRaisesRegex(RuntimeError, "local command timed out after 5 s: bash x"):
+            rig_pgo._run_local(["bash", "x"], env={}, timeout=5)
+
+        seen_stop_timeouts = []
+
+        def fake_subprocess(argv, *, env, capture_output, text, timeout, check):
+            name = Path(argv[1]).name
+            if name == "probe.sh":
+                return subprocess.CompletedProcess(argv, 1, stdout="", stderr="original probe failure")
+            if name == "target.sh" and argv[2] == "stop":
+                seen_stop_timeouts.append(timeout)
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch("rig.pgo.subprocess.run", side_effect=fake_subprocess), \
+                mock.patch("sys.stderr", stderr), \
+                self.assertRaisesRegex(RuntimeError, "original probe failure"):
+            run_local_pgo(suite([WORKER]), Path(tmp) / "out", sha="a" * 40, rig_dir=Path(tmp))
+        self.assertEqual(seen_stop_timeouts, [120])
+        self.assertIn("stop failed after error: local command timed out after 120 s", stderr.getvalue())
+
 
 def make_pgo_archive(
     profdata_bytes: bytes,
@@ -1379,19 +1404,6 @@ class FetchPgoTest(unittest.TestCase):
 class FetchBytesAndWriteLoaderTest(unittest.TestCase):
     def test_fetch_bytes_retry_policy(self):
         import urllib.error
-
-        class FakeResponse:
-            def __init__(self, body: bytes):
-                self.body = body
-
-            def read(self) -> bytes:
-                return self.body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_exc):
-                return False
 
         def http_err(code: int) -> urllib.error.HTTPError:
             return urllib.error.HTTPError("https://example.test/x", code, f"HTTP {code}", {}, io.BytesIO())

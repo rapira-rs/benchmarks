@@ -15,6 +15,7 @@ from rig import ssh
 from rig.__main__ import main
 from rig.rig import Rig
 from rig.ssh import Host, SshError
+from tests.helpers import FakeResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -678,19 +679,6 @@ class PreflightUpTest(unittest.TestCase):
             {"name": "insufficient quota fails without writing tfvars", "available": 39, "enable_db": True, "ip": "198.51.100.7", "image": "", "error": "needs 40 vCPUs in C3D_CPUS, 39 available"},
             {"name": "invalid operator IPv4 fails without writing tfvars", "available": 40, "enable_db": False, "ip": "not-an-ip", "image": "", "error": "Expected 4 octets"},
         ]
-
-        class FakeResponse:
-            def __init__(self, body: bytes):
-                self.body = body
-
-            def read(self) -> bytes:
-                return self.body
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_exc):
-                return False
 
         for case in cases:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:

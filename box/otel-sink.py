@@ -115,8 +115,14 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
             raise ValueError("negative content length")
         return self._drain_exact(length)
 
-    def _send_empty(self, status: int) -> None:
+    def _send_empty(self, status: int, *, close: bool = False, content_type: str | None = None) -> None:
+        if close:
+            self.close_connection = True
         self.send_response(status)
+        if close:
+            self.send_header("Connection", "close")
+        if content_type is not None:
+            self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -139,26 +145,15 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
         try:
             path = self.path.split("?", 1)[0]
             if path != "/v1/traces":
-                self.close_connection = True
-                self.send_response(404)
-                self.send_header("Connection", "close")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._send_empty(404, close=True)
                 return
             try:
                 byte_count = self._drain_body()
             except ValueError:
-                self.close_connection = True
-                self.send_response(400)
-                self.send_header("Connection", "close")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
+                self._send_empty(400, close=True)
                 return
             self.server.record_post(byte_count)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/x-protobuf")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._send_empty(200, content_type="application/x-protobuf")
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
 

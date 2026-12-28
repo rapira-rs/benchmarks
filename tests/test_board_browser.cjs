@@ -278,6 +278,10 @@ test("theme switcher supports T shortcut, hover preview restore on Escape, Syste
     assert.equal(await page.locator("#theme-popover").isVisible(), true);
     await page.locator('.theme-option[data-theme-pick="tokyo-night"]').hover();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "tokyo-night");
+    await page.mouse.move(10, 10);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "rapira-light");
+    await page.locator('.theme-option[data-theme-pick="tokyo-night"]').hover();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "tokyo-night");
     await page.keyboard.press("Escape");
     assert.equal(await page.locator("#theme-popover").isVisible(), false);
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "rapira-light");

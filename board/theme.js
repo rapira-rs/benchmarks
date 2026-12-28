@@ -15,6 +15,13 @@
     "flexoki-light": { scheme: "light", bg: "#fffcf0" },
   };
 
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { THEMES };
+  }
+  if (typeof document === "undefined") {
+    return;
+  }
+
   const root = document.documentElement;
   const metaTheme = document.getElementById("meta-theme-color");
   const toggleBtn = document.getElementById("theme-toggle");
@@ -168,8 +175,9 @@
   });
 
   popover.addEventListener("mouseleave", function () {
-    if (!isOpen || popover.contains(document.activeElement)) return;
-    applyImmediate(resolveTheme(committedPref));
+    if (!isOpen) return;
+    const focused = popover.contains(document.activeElement) ? document.activeElement.dataset?.themePick : null;
+    applyImmediate(resolveTheme(focused || committedPref));
   });
 
   wrap.addEventListener("focusout", function (e) {

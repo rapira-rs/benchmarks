@@ -30,7 +30,7 @@ make down
 
 Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library in `/opt/bench/php-8.6-zts`, while `BASE` loads `libphp` from its cached tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` with matching PHP builds and worker models for clean Rapira A/B comparisons.
 
-`make up` validates the suite, `LOADER_COUNT`, and provisioning flags (`python3 -m rig provision --check`), checks available regional CPU quota in `REGION` and writes `terraform/rig.auto.tfvars.json` (`python3 -m rig preflight-up`), applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
+`make up` validates provisioning flags (`python3 -m rig provision --check`), validates the suite and `LOADER_COUNT`, checks available regional CPU quota in `REGION`, and writes `terraform/rig.auto.tfvars.json` (`python3 -m rig preflight-up`), applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 
 Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate GCE resource names, the `project` label, network tags, firewall rules, placement policies, and `make nuke` scope. `RIG_NAME` does not isolate shared Terraform state: local rigs default to `TF_BACKEND=local`, and any local rig that uses `TF_BACKEND=gcs` must pass a distinct `-backend-config=prefix=<rig>` or bucket so it does not share CI's `rig` state.
 
@@ -55,8 +55,9 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `NIGHTLY`: 7-character commit SHA of a `nightly` release asset in `rapira-rs/rapira`. Takes precedence over `REF`.
 - `NIGHTLY_DIR`: optional local directory holding a captured nightly tarball, `SHA256SUMS.txt`, and `nightly.json`. Requires `NIGHTLY`.
 - `REF`: Git ref (`branch`, `tag`, `sha`, or `pr/N`) to build from source on the server.
-- `BASE`: required 7-character commit SHA of a tarball in the `binaries` release of this repository. Set `BASE` equal to `NIGHTLY` for an A/A noise run.
+- `BASE`: 7-character commit SHA of a tarball in the `binaries` release of this repository (required unless `PGO_ONLY=1`). Set `BASE` equal to `NIGHTLY` for an A/A noise run.
 - `BASE_DIR`: optional local directory holding a captured base tarball, `SHA256SUMS.txt`, and `base.json`. CI captures both `NIGHTLY_DIR` and `BASE_DIR` with `GH_TOKEN` so the GCE server makes no unauthenticated GitHub API calls.
+- `PGO_ONLY`: `0` (default) or `1`. Set `PGO_ONLY=1` to provision only the new build for PGO profile collection without `BASE`.
 - `ROUNDS`: overrides the round count of the suite (must be at least 1).
 - `SERVER_TYPE` (`c3d-highcpu-16`), `LOADER_TYPE` (`c3d-highcpu-8`), `LOADER_COUNT` (`2`), `DB_TYPE` (`c3d-highcpu-8`): the default rig uses 32 billed vCPUs without database targets, or 40 billed vCPUs when the suite includes a `db` target (`threads_per_core = 1`: 8 physical cores on the server, 4 physical cores per loader, and 4 physical cores on the PostgreSQL VM).
 - `REGION` (`europe-west4`), `ZONE` (`europe-west4-a`), `IMAGE` (optional pinned Fedora 44 GCE image such as `fedora-cloud/fedora-cloud-44-20261115-0-x86-64`; when unset, Terraform resolves the newest `fedora-cloud-44-x86-64` image).
@@ -80,9 +81,9 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `make test`: runs Python unit tests (`python3 -m unittest discover -s tests -t .`) and board data tests (`node --test tests/test_board_data.cjs`).
 - `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost. Pass the same `PROJECT`, `REGION`, and `RIG_NAME` used for `make up`, for example `make nuke PROJECT=other RIG_NAME=dev-bench`.
 - `python3 -m rig check --suite <name> --loaders <n>`: validates a suite file against `suites/targets.toml` and the loader count.
-- `python3 -m rig has-db --suite <name>`: prints `true` when the suite includes a `db` target and `false` otherwise. `make up` uses this flag to enable the dedicated PostgreSQL VM and include `DB_TYPE` in the regional quota check.
+- `python3 -m rig has-db --suite <name>`: prints `true` when the suite includes a `db` target and `false` otherwise.
 - `python3 -m rig base --suite <name>`: prints the `base` SHA of a suite.
-- `python3 -m rig preflight-up ...`: validates regional CPU quota for the suite and atomically writes `terraform/rig.auto.tfvars.json`.
+- `python3 -m rig preflight-up ...`: validates the suite against `LOADER_COUNT`, enables the dedicated PostgreSQL VM and includes `DB_TYPE` in the regional CPU quota check when the suite includes a `db` target, and atomically writes `terraform/rig.auto.tfvars.json`.
 - `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board] [--stage-board] [--board-dir <dir>]`: writes `data/<id>.json`, updates `data/index.json`, updates or backfills compact `data/board.json`, and copies static board assets with `.nojekyll` into `--pages-dir`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
 
 ## Software on the GCE VMs

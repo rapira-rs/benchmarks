@@ -5,7 +5,7 @@
 #   NIGHTLY         sha7 of a build on the nightly release of the core repository. REF is then ignored.
 #   NIGHTLY_DIR     optional directory with the captured archive, checksum, and nightly.json.
 #   REF             a ref to build on the box when NIGHTLY is empty: a branch, a tag, a sha, or pr/N.
-#   BASE            sha7 of the base build on the binaries release of this repository. Required.
+#   BASE            sha7 of the base build on the binaries release of this repository. Required unless PGO_ONLY=1.
 #   BASE_DIR        optional directory with the captured base archive, checksum, and base.json.
 #   WITH_GRPC       1 installs Composer and the PHP protobuf runtime for the gRPC target.
 #   FRAME_POINTERS  1 builds rapira with frame pointers for a perf session.

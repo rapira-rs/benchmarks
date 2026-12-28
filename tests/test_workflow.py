@@ -566,7 +566,7 @@ class WorkflowTest(unittest.TestCase):
         )
 
     def test_all_workflows_harden_checkouts_and_avoid_run_interpolation(self):
-        for workflow in (WORKFLOW, CI_WORKFLOW, PAGES_WORKFLOW):
+        for workflow in (WORKFLOW, CI_WORKFLOW, PAGES_WORKFLOW, CORE_DISPATCH):
             doc = load_yaml(workflow)
             for job_name, job_doc in doc["jobs"].items():
                 for step_doc in job_doc.get("steps", []):
@@ -587,8 +587,51 @@ class WorkflowTest(unittest.TestCase):
         for step_doc in wait_doc["runs"]["steps"]:
             self.assertNotIn("${{", step_doc["run"])
         dispatch_cond = job("dispatch", CORE_DISPATCH)["if"]
-        self.assertIn("github.event.workflow_run.event != 'pull_request'", dispatch_cond)
-        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", dispatch_cond)
+        dispatch_cases = [
+            {
+                "name": "same-repo non-PR success dispatches",
+                "ctx": {
+                    "github.event.workflow_run.conclusion": "success",
+                    "github.event.workflow_run.event": "push",
+                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
+                    "github.repository": "rapira-rs/rapira",
+                },
+                "expected": True,
+            },
+            {
+                "name": "pull_request event is blocked",
+                "ctx": {
+                    "github.event.workflow_run.conclusion": "success",
+                    "github.event.workflow_run.event": "pull_request",
+                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
+                    "github.repository": "rapira-rs/rapira",
+                },
+                "expected": False,
+            },
+            {
+                "name": "fork repository is blocked",
+                "ctx": {
+                    "github.event.workflow_run.conclusion": "success",
+                    "github.event.workflow_run.event": "push",
+                    "github.event.workflow_run.head_repository.full_name": "attacker/rapira",
+                    "github.repository": "rapira-rs/rapira",
+                },
+                "expected": False,
+            },
+            {
+                "name": "non-success conclusion is blocked",
+                "ctx": {
+                    "github.event.workflow_run.conclusion": "failure",
+                    "github.event.workflow_run.event": "push",
+                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
+                    "github.repository": "rapira-rs/rapira",
+                },
+                "expected": False,
+            },
+        ]
+        for case in dispatch_cases:
+            with self.subTest(name=case["name"]):
+                self.assertEqual(expression(dispatch_cond, case["ctx"], "success"), case["expected"])
 
     def test_publish_readiness(self):
         for case in READY_CASES:
@@ -943,6 +986,11 @@ class WorkflowTest(unittest.TestCase):
                 deploy_pos = names.index("Deploy the Pages site")
                 self.assertLess(upload_pos, wait_pos)
                 self.assertLess(wait_pos, deploy_pos)
+                root_checkouts = [
+                    idx for idx, s in enumerate(j["steps"][:wait_pos])
+                    if s.get("uses", "").startswith("actions/checkout@") and not s.get("with", {}).get("path")
+                ]
+                self.assertTrue(root_checkouts, f"{workflow.name}:{job_name} must check out repo root before wait-pages-artifact")
                 self.assertEqual(j["steps"][upload_pos]["with"]["name"], "github-pages-${{ github.run_attempt }}")
                 self.assertEqual(j["steps"][wait_pos]["uses"], "./.github/actions/wait-pages-artifact")
                 self.assertEqual(j["steps"][wait_pos]["with"]["artifact-name"], "github-pages-${{ github.run_attempt }}")

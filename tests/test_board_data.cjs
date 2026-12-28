@@ -767,7 +767,7 @@ test("theme definitions stay aligned across themes.css, theme.js, and index.html
   const boardDir = path.join(__dirname, "..", "board");
   const css = fs.readFileSync(path.join(boardDir, "themes.css"), "utf8");
   const html = fs.readFileSync(path.join(boardDir, "index.html"), "utf8");
-  const themeJs = fs.readFileSync(path.join(boardDir, "theme.js"), "utf8");
+  const { THEMES } = require("../board/theme.js");
   const blockRe = /\[data-theme="([^"]+)"\]\s*\{([^}]+)\}/g;
   const cssThemes = new Map();
   let match;
@@ -779,15 +779,39 @@ test("theme definitions stay aligned across themes.css, theme.js, and index.html
     const scheme = /color-scheme:\s*(light|dark);/.exec(match[2])[1];
     cssThemes.set(match[1], { scheme, vars });
   }
-  assert.equal(cssThemes.size, 10);
-  for (const [id, { scheme, vars }] of cssThemes.entries()) {
-    assert.ok(themeJs.includes(`"${id}": { scheme: "${scheme}", bg: "${vars["--bg"]}" }`), `theme.js mismatch for ${id}`);
-    assert.ok(html.includes(`"${id}":"${scheme}"`), `index.html scheme mismatch for ${id}`);
-    assert.ok(html.includes(`"${id}":"${vars["--bg"]}"`), `index.html bg mismatch for ${id}`);
-    const swatchRe = new RegExp(`data-theme-pick="${id}"[\\s\\S]*?<span class="theme-swatches"[^>]*>([\\s\\S]*?)</span>\\s*<span class="theme-name">`);
-    const swatchMatch = swatchRe.exec(html);
-    assert.ok(swatchMatch, `missing swatches for ${id}`);
+  const dMatch = /var\s+d\s*=\s*(\{[^}]+\})/.exec(html);
+  const bMatch = /var\s+b\s*=\s*(\{[^}]+\})/.exec(html);
+  assert.ok(dMatch, "missing scheme map var d in index.html");
+  assert.ok(bMatch, "missing bg map var b in index.html");
+  const htmlSchemes = JSON.parse(dMatch[1]);
+  const htmlBgs = JSON.parse(bMatch[1]);
+
+  const buttons = new Map();
+  for (const btnMatch of html.matchAll(/<button\b[^>]*\bclass="theme-option"[^>]*>([\s\S]*?)<\/button>/g)) {
+    const pickMatch = /\bdata-theme-pick="([^"]+)"/.exec(btnMatch[0]);
+    assert.ok(pickMatch, `missing data-theme-pick on ${btnMatch[0]}`);
+    const swatchMatch = /<span\s+class="theme-swatches"[^>]*>([\s\S]*?)<\/span>\s*<span\s+class="theme-name">/.exec(btnMatch[1]);
+    assert.ok(swatchMatch, `missing swatches for ${pickMatch[1]}`);
     const colors = [...swatchMatch[1].matchAll(/background:(#[0-9a-f]{6})/gi)].map((m) => m[1].toLowerCase());
-    assert.deepEqual(colors, [vars["--bg"], vars["--surface"], vars["--accent"], vars["--text"]].map((v) => v.toLowerCase()), `swatch mismatch for ${id}`);
+    assert.ok(!buttons.has(pickMatch[1]), `duplicate theme button for ${pickMatch[1]}`);
+    buttons.set(pickMatch[1], colors);
+  }
+
+  const expectedKeys = [...cssThemes.keys()].sort();
+  assert.equal(expectedKeys.length, 10);
+  assert.deepEqual(Object.keys(THEMES).sort(), expectedKeys);
+  assert.deepEqual(Object.keys(htmlSchemes).sort(), expectedKeys);
+  assert.deepEqual(Object.keys(htmlBgs).sort(), expectedKeys);
+  assert.deepEqual([...buttons.keys()].sort(), expectedKeys);
+
+  for (const [id, { scheme, vars }] of cssThemes.entries()) {
+    assert.deepEqual(THEMES[id], { scheme, bg: vars["--bg"] }, `theme.js mismatch for ${id}`);
+    assert.equal(htmlSchemes[id], scheme, `index.html scheme mismatch for ${id}`);
+    assert.equal(htmlBgs[id], vars["--bg"], `index.html bg mismatch for ${id}`);
+    assert.deepEqual(
+      buttons.get(id),
+      [vars["--bg"], vars["--surface"], vars["--accent"], vars["--text"]].map((v) => v.toLowerCase()),
+      `swatch mismatch for ${id}`,
+    );
   }
 });

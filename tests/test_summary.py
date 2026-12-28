@@ -277,6 +277,24 @@ SUMMARY_CASES = [
         "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
     },
     {
+        # Without loaders, achieved=300.0 and successful=299.7 is exact 1/1000 (float 300.0-299.7 drifts above 0.3).
+        "name": "cap status error fallback at exact 0.1 percent counts without float drift",
+        "cells": [
+            cap_cell(1, "base", 299.7, successful=299.7),
+            cap_cell(1, "new", 300.0, successful=299.7, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}),
+        ],
+        "summary": {HELLO: {"capacity": entry(1, 0.0, 0.0, 0.0, 299.7, 299.7), "p99": NULL, "rss": NULL, "pss": NULL}},
+    },
+    {
+        # Without loaders, achieved=300.0 and successful=299.699 exceeds 1/1000 and is excluded.
+        "name": "cap status error fallback just above 0.1 percent is excluded",
+        "cells": [
+            cap_cell(1, "base", 299.7, successful=299.7),
+            cap_cell(1, "new", 300.0, successful=299.699, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}),
+        ],
+        "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
+    },
+    {
         # Transport errors (connect, read, write, timeout) exclude the pair.
         "name": "transport errors exclude the pair",
         "cells": [
