@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from box import helper
 from rig import pgo as rig_pgo
@@ -978,6 +978,10 @@ class WorkflowTest(unittest.TestCase):
     def test_wait_pages_artifact_action_and_workflow_wiring(self):
         action_prefixes = {".", ".github", ".github/actions", ".github/actions/wait-pages-artifact"}
 
+        def is_root_path(step_with: dict) -> bool:
+            raw = str(step_with.get("path") or "").strip()
+            return not raw or PurePosixPath(raw) == PurePosixPath(".")
+
         def covers_wait_action(step_with: dict) -> bool:
             sparse = step_with.get("sparse-checkout")
             if not sparse:
@@ -996,13 +1000,16 @@ class WorkflowTest(unittest.TestCase):
                 self.assertLess(upload_pos, wait_pos)
                 self.assertLess(wait_pos, deploy_pos)
                 root_checkouts = [
-                    idx for idx, s in enumerate(j["steps"][:wait_pos])
+                    s.get("with") or {}
+                    for s in j["steps"][:wait_pos]
                     if s.get("uses", "").startswith("actions/checkout@")
-                    and not s.get("with", {}).get("path")
-                    and not s.get("with", {}).get("ref")
-                    and covers_wait_action(s.get("with", {}))
+                    and is_root_path(s.get("with") or {})
                 ]
                 self.assertTrue(root_checkouts, f"{workflow.name}:{job_name} must check out repo root before wait-pages-artifact")
+                last_root = root_checkouts[-1]
+                self.assertFalse(last_root.get("ref"), f"{workflow.name}:{job_name} last root checkout must not override ref")
+                self.assertFalse(last_root.get("repository"), f"{workflow.name}:{job_name} last root checkout must not override repository")
+                self.assertTrue(covers_wait_action(last_root), f"{workflow.name}:{job_name} last root checkout must cover wait-pages-artifact")
                 self.assertEqual(j["steps"][upload_pos]["with"]["name"], "github-pages-${{ github.run_attempt }}")
                 self.assertEqual(j["steps"][wait_pos]["uses"], "./.github/actions/wait-pages-artifact")
                 self.assertEqual(j["steps"][wait_pos]["with"]["artifact-name"], "github-pages-${{ github.run_attempt }}")
