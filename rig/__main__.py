@@ -297,7 +297,7 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("provision", help="provision the server, the loaders, and the optional database host")
     p.add_argument("--suite", required=True)
     p.add_argument("--nightly", default="")
-    p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
+    p.add_argument("--nightly-dir", default="", help="directory with the captured nightly or release tag archive, checksum, and nightly.json (required for release tag assets)")
     p.add_argument("--ref", default="")
     p.add_argument("--base", default="")
     p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")

@@ -2,8 +2,8 @@
 # Provisions the server box for the targets of one suite.
 #
 # Environment:
-#   NIGHTLY         sha7 of a build on the nightly release of the core repository. REF is then ignored.
-#   NIGHTLY_DIR     optional directory with the captured archive, checksum, and nightly.json.
+#   NIGHTLY         sha7 of a build on the nightly release of the core repository. Alone, it downloads from the nightly tag; release tag assets require NIGHTLY_DIR. REF is then ignored.
+#   NIGHTLY_DIR     optional directory for nightly and required for release tag assets, holding the captured archive, checksum, and nightly.json (including ref and build).
 #   REF             a ref to build on the box when NIGHTLY is empty: a branch, a tag, a sha, or pr/N.
 #   BASE            sha7 of the base build on the binaries release of this repository. Required unless PGO_ONLY=1.
 #   BASE_DIR        optional directory with the captured base archive, checksum, and base.json.
@@ -117,11 +117,13 @@ record_asset_php() {
 }
 
 install_nightly() {
-  local resolved sha version asset sums
+  local resolved sha version asset sums ref build
   local dir=$BENCH/rapira/$NIGHTLY
+  ref=nightly
+  build=nightly
   if [ -n "$NIGHTLY_DIR" ]; then
     resolved=$(python3 "$HELPER" read-capture "$NIGHTLY_DIR/nightly.json")
-    read -r sha version asset sums <<<"$resolved"
+    read -r sha version asset sums ref build <<<"$resolved"
   else
     # The core Nightly workflow moves the tag and removes the older assets.
     sha=$(curl -fsSL --retry 3 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/$CORE_SLUG/git/ref/tags/nightly" |
@@ -130,7 +132,11 @@ install_nightly() {
   case "$sha" in
   "$NIGHTLY"*) ;;
   *)
-    echo "ERROR: the nightly build is at ${sha:0:7}, not $NIGHTLY; rerun with NIGHTLY=${sha:0:7}" >&2
+    if [ -n "$NIGHTLY_DIR" ]; then
+      echo "ERROR: the captured $ref build is at ${sha:0:7}, not $NIGHTLY" >&2
+    else
+      echo "ERROR: the nightly build is at ${sha:0:7}, not $NIGHTLY; rerun with NIGHTLY=${sha:0:7}" >&2
+    fi
     exit 1
     ;;
   esac
@@ -138,9 +144,9 @@ install_nightly() {
     resolved=$(find_asset "$CORE_SLUG" nightly "$NIGHTLY" 8.6)
     read -r version asset sums <<<"$resolved"
   fi
-  install_asset "$dir" "https://github.com/$CORE_SLUG/releases/download/nightly" "$asset" "$sums" "$NIGHTLY_DIR"
+  install_asset "$dir" "https://github.com/$CORE_SLUG/releases/download/$ref" "$asset" "$sums" "$NIGHTLY_DIR"
   record_asset_php "$dir" "$asset" php
-  write_meta new "$dir" nightly "$sha" "$version" nightly "$asset" ""
+  write_meta new "$dir" "$ref" "$sha" "$version" "$build" "$asset" ""
 }
 
 # install_base installs the BASE tarball under base-<sha7>, so the two builds have separate binaries also when BASE equals NIGHTLY.
@@ -149,7 +155,7 @@ install_base() {
   local dir=$BENCH/rapira/base-$BASE
   if [ -n "$BASE_DIR" ]; then
     resolved=$(python3 "$HELPER" read-capture "$BASE_DIR/base.json")
-    read -r sha version asset sums <<<"$resolved"
+    read -r sha version asset sums _ _ <<<"$resolved"
     case "$sha" in
     "$BASE"*) ;;
     *)

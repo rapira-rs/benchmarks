@@ -385,10 +385,83 @@ class ProvisionServerTest(unittest.TestCase):
                     self.assertEqual(meta["new"]["binary_sha256"], hashlib.sha256(case["binary"]).hexdigest())
                     self.assertIsNone(meta["new"]["rustflags"])
                     self.assertIsNone(meta["new"]["pgo"])
+                    self.assertEqual(meta["new"]["ref"], "nightly")
+                    self.assertEqual(meta["new"]["build"], "nightly")
                     versions = json.loads((bench / "versions.json").read_text())
                     self.assertEqual(versions, {"php": f"PHP 8.6.1 ({ASSET})"})
                 else:
                     self.assertFalse(installed.exists())
+
+    def test_release_tag_capture_writes_ref_and_build_to_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bench = home / "installed"
+            bench.mkdir()
+            captured = home / "captured"
+            rel_ver = "0.13.0"
+            rel_asset = f"rapira-v{rel_ver}-php8.6-linux-x86_64.tar.gz"
+            rel_sums = f"rapira-v{rel_ver}-SHA256SUMS.txt"
+            release(captured, b"release binary", asset=rel_asset, sums=rel_sums)
+            (captured / "nightly.json").write_text(json.dumps({
+                "sha": SHA,
+                "version": rel_ver,
+                "asset": rel_asset,
+                "sums": rel_sums,
+                "ref": "v0.13.0",
+                "build": "release",
+            }))
+            env = dict(
+                os.environ,
+                HOME=tmp,
+                BENCH=str(bench),
+                NIGHTLY="abc1234",
+                NIGHTLY_DIR=str(captured),
+                REMOTE_SHA=SHA,
+                VERSION=rel_ver,
+                ASSET=rel_asset,
+                SUMS=rel_sums,
+            )
+            proc = run_provision_fn("install_nightly\n", env)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            meta = json.loads((bench / "meta.json").read_text())
+            self.assertEqual(meta["new"]["ref"], "v0.13.0")
+            self.assertEqual(meta["new"]["build"], "release")
+            self.assertEqual(meta["new"]["version"], rel_ver)
+            self.assertEqual(meta["new"]["asset"], rel_asset)
+
+    def test_release_tag_capture_sha_mismatch_reports_captured_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bench = home / "installed"
+            bench.mkdir()
+            captured = home / "captured"
+            rel_ver = "0.13.0"
+            rel_asset = f"rapira-v{rel_ver}-php8.6-linux-x86_64.tar.gz"
+            rel_sums = f"rapira-v{rel_ver}-SHA256SUMS.txt"
+            release(captured, b"release binary", asset=rel_asset, sums=rel_sums)
+            (captured / "nightly.json").write_text(json.dumps({
+                "sha": MOVED_SHA,
+                "version": rel_ver,
+                "asset": rel_asset,
+                "sums": rel_sums,
+                "ref": "v0.13.0",
+                "build": "release",
+            }))
+            env = dict(
+                os.environ,
+                HOME=tmp,
+                BENCH=str(bench),
+                NIGHTLY="abc1234",
+                NIGHTLY_DIR=str(captured),
+                REMOTE_SHA=MOVED_SHA,
+                VERSION=rel_ver,
+                ASSET=rel_asset,
+                SUMS=rel_sums,
+            )
+            proc = run_provision_fn("install_nightly\n", env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("the captured v0.13.0 build is at def5678, not abc1234", proc.stderr)
+            self.assertNotIn("rerun with NIGHTLY=", proc.stderr)
 
     def test_ensure_php_zts_verifies_tarball_and_caches(self):
         expected_url = f"https://www.php.net/distributions/php-{PHP_ZTS_VERSION}.tar.gz"
@@ -911,3 +984,11 @@ build_server
                     self.assertEqual(after, {"phprc": str(bench / "php.ini"), "scan_dir": ""})
                 else:
                     self.assertFalse((bench / "versions.json").exists())
+
+    def test_read_capture_defaults_ref_and_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nightly.json"
+            path.write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+            self.assertEqual(helper.read_capture(path), (SHA, VERSION, ASSET, SUMS, "nightly", "nightly"))
+            path.write_text(json.dumps({"sha": SHA, "version": "0.13.0", "asset": "a.tar.gz", "sums": "s.txt", "ref": "v0.13.0", "build": "release"}))
+            self.assertEqual(helper.read_capture(path), (SHA, "0.13.0", "a.tar.gz", "s.txt", "v0.13.0", "release"))

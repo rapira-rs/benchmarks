@@ -3,12 +3,16 @@ name: Bench
 on:
   workflow_dispatch:
     inputs:
+      tag:
+        description: The rapira release tag to benchmark (for example v0.13.0 or nightly).
+        required: false
+        default: "nightly"
       sha:
-        description: The rapira commit of the Nightly run that sent the dispatch. The job benches the current nightly release and logs this value.
+        description: The rapira commit of the Release or Nightly run that sent the dispatch. The job logs this value.
         required: false
         default: ""
       version:
-        description: The nightly version of that commit. The job logs this value.
+        description: The release or nightly version of that commit. The job logs this value.
         required: false
         default: ""
       pgo_only:
@@ -48,10 +52,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve the nightly and the base commits
+      - name: Resolve the release and the base commits
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
           INPUT_SHA: ${{ inputs.sha }}
           INPUT_VERSION: ${{ inputs.version }}
           PGO_ONLY: ${{ inputs.pgo_only }}
@@ -62,17 +67,31 @@ jobs:
             delim="GH_OUT_$(openssl rand -hex 16)"
             printf '%s<<%s\n%s\n%s\n' "$key" "$delim" "$val" "$delim" >> "$GITHUB_OUTPUT"
           }
-          # Resolve nightly once so bench and pgo_arm64 build the same commit.
-          sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
+          tag=${INPUT_TAG:-nightly}
+          if ! [[ "$tag" =~ ^(nightly|v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)$ ]]; then
+            echo "::error::invalid tag input; expected nightly or a SemVer vX.Y.Z tag"
+            exit 1
+          fi
+          # Resolve the tag once so bench and pgo_arm64 build the same commit.
+          sha=$(gh api "repos/rapira-rs/rapira/commits/${tag}" --jq .sha)
           sha7=${sha:0:7}
-          matches=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
+          assets=$(gh api "repos/rapira-rs/rapira/releases/tags/${tag}" --jq '.assets[].name')
+          if [ "$tag" = nightly ]; then
+            matches=$(grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" <<<"$assets" || true)
+            build_kind=nightly
+          else
+            tag_ver=${tag#v}
+            want_asset="rapira-v${tag_ver}-php8.6-linux-x86_64.tar.gz"
+            matches=$(grep -Fx -- "$want_asset" <<<"$assets" || true)
+            build_kind=release
+          fi
           match_count=$(grep -c . <<<"$matches" || true)
           if [ "$match_count" -ne 1 ]; then
-            echo "::error::expected one php8.6 linux x86_64 asset for $sha7 on the nightly release, found $match_count"
+            echo "::error::expected one php8.6 linux x86_64 asset for $sha7 on the $tag release, found $match_count"
             exit 1
           fi
           asset=$matches
-          echo "nightly $sha7, asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION', pgo_only '$PGO_ONLY'"
+          echo "release $tag ($sha7), asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION', pgo_only '$PGO_ONLY'"
           if [ "$PGO_ONLY" != true ]; then
             index_file="$RUNNER_TEMP/index.json"
             index_err="$RUNNER_TEMP/index.err"
@@ -94,16 +113,17 @@ jobs:
           fi
           write_output sha "$sha"
           write_output sha7 "$sha7"
-          # Download the nightly tarball with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
+          # Download the release tarball with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
           version=${version%-php8.6-linux-x86_64.tar.gz}
-          gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
-          jq -nc --arg sha "$sha" --arg version "$version" --arg asset "$asset" --arg sums "rapira-v${version}-SHA256SUMS.txt" \
-            '{sha: $sha, version: $version, asset: $asset, sums: $sums}' > "$RUNNER_TEMP/binary/nightly.json"
+          gh release download "$tag" -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
+          jq -nc --arg sha "$sha" --arg version "$version" --arg asset "$asset" --arg sums "rapira-v${version}-SHA256SUMS.txt" --arg ref "$tag" --arg build "$build_kind" \
+            '{sha: $sha, version: $version, asset: $asset, sums: $sums, ref: $ref, build: $build}' > "$RUNNER_TEMP/binary/nightly.json"
           if [ "$PGO_ONLY" != true ]; then
             # Every full run measures the baseline build of the suite as its base build.
             base7=$(python3 -m rig base --suite ci)
-            base_matches=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
+            base_assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name')
+            base_matches=$(grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" <<<"$base_assets" || true)
             base_count=$(grep -c . <<<"$base_matches" || true)
             if [ "$base_count" -ne 1 ]; then
               echo "::error::expected one linux x86_64 asset for the base $base7 on the binaries release, found $base_count"

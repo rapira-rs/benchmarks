@@ -229,13 +229,29 @@ import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
+calls_path = Path("gh_calls.json")
+calls = json.loads(calls_path.read_text()) if calls_path.exists() else []
+calls.append(args)
+calls_path.write_text(json.dumps(calls))
 if args[0] == "api":
-    if "repos/rapira-rs/rapira/commits/nightly" in args:
+    if any(arg.startswith("repos/rapira-rs/rapira/commits/v") for arg in args) or "repos/rapira-rs/rapira/commits/nightly" in args:
+        if os.environ.get("COMMIT_FAIL"):
+            print(os.environ["COMMIT_FAIL"], file=sys.stderr)
+            sys.exit(1)
         print(os.environ["SHA"])
     elif any("repos/rapira-rs/rapira/commits/" in arg and not arg.endswith("/pulls") for arg in args):
         print(os.environ["BASE_SHA"])
     elif any("/releases/tags/" in arg for arg in args):
-        print(os.environ["BASE_ASSET"] if any(arg.endswith("/binaries") for arg in args) else os.environ["ASSET"])
+        if any(arg.endswith("/binaries") for arg in args):
+            if os.environ.get("BASE_API_FAIL"):
+                print(os.environ["BASE_API_FAIL"], file=sys.stderr)
+                sys.exit(1)
+            print(os.environ["BASE_ASSET"])
+        else:
+            if os.environ.get("RELEASE_API_FAIL"):
+                print(os.environ["RELEASE_API_FAIL"], file=sys.stderr)
+                sys.exit(1)
+            print(os.environ["ASSET"])
     elif any("/contents/" in arg for arg in args):
         mode = os.environ.get("INDEX_MODE", "empty")
         if mode == "404":
@@ -586,52 +602,31 @@ class WorkflowTest(unittest.TestCase):
         wait_doc = load_yaml(WAIT_ACTION)
         for step_doc in wait_doc["runs"]["steps"]:
             self.assertNotIn("${{", step_doc["run"])
-        dispatch_cond = job("dispatch", CORE_DISPATCH)["if"]
+        release_cond = job("dispatch-release", CORE_DISPATCH)["if"]
+        nightly_cond = job("dispatch-nightly-pgo", CORE_DISPATCH)["if"]
+        base_ctx = {
+            "github.event.workflow_run.name": "Release",
+            "github.event.workflow_run.conclusion": "success",
+            "github.event.workflow_run.event": "push",
+            "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
+            "github.repository": "rapira-rs/rapira",
+            "github.event.workflow_run.head_sha": SHA,
+            "github.sha": SHA,
+        }
         dispatch_cases = [
-            {
-                "name": "same-repo non-PR success dispatches",
-                "ctx": {
-                    "github.event.workflow_run.conclusion": "success",
-                    "github.event.workflow_run.event": "push",
-                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
-                    "github.repository": "rapira-rs/rapira",
-                },
-                "expected": True,
-            },
-            {
-                "name": "pull_request event is blocked",
-                "ctx": {
-                    "github.event.workflow_run.conclusion": "success",
-                    "github.event.workflow_run.event": "pull_request",
-                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
-                    "github.repository": "rapira-rs/rapira",
-                },
-                "expected": False,
-            },
-            {
-                "name": "fork repository is blocked",
-                "ctx": {
-                    "github.event.workflow_run.conclusion": "success",
-                    "github.event.workflow_run.event": "push",
-                    "github.event.workflow_run.head_repository.full_name": "attacker/rapira",
-                    "github.repository": "rapira-rs/rapira",
-                },
-                "expected": False,
-            },
-            {
-                "name": "non-success conclusion is blocked",
-                "ctx": {
-                    "github.event.workflow_run.conclusion": "failure",
-                    "github.event.workflow_run.event": "push",
-                    "github.event.workflow_run.head_repository.full_name": "rapira-rs/rapira",
-                    "github.repository": "rapira-rs/rapira",
-                },
-                "expected": False,
-            },
+            ("release push succeeds", release_cond, base_ctx, True),
+            ("release workflow_dispatch succeeds", release_cond, {**base_ctx, "github.event.workflow_run.event": "workflow_dispatch"}, True),
+            ("release pull_request blocked", release_cond, {**base_ctx, "github.event.workflow_run.event": "pull_request"}, False),
+            ("release fork blocked", release_cond, {**base_ctx, "github.event.workflow_run.head_repository.full_name": "attacker/rapira"}, False),
+            ("release failure blocked", release_cond, {**base_ctx, "github.event.workflow_run.conclusion": "failure"}, False),
+            ("nightly workflow_run succeeds", nightly_cond, {**base_ctx, "github.event.workflow_run.name": "Nightly", "github.event.workflow_run.event": "workflow_run"}, True),
+            ("nightly workflow_dispatch succeeds", nightly_cond, {**base_ctx, "github.event.workflow_run.name": "Nightly", "github.event.workflow_run.event": "workflow_dispatch"}, True),
+            ("nightly push blocked", nightly_cond, {**base_ctx, "github.event.workflow_run.name": "Nightly", "github.event.workflow_run.event": "push"}, False),
+            ("nightly sha mismatch blocked", nightly_cond, {**base_ctx, "github.event.workflow_run.name": "Nightly", "github.event.workflow_run.event": "workflow_run", "github.event.workflow_run.head_sha": BASE_SHA}, False),
         ]
-        for case in dispatch_cases:
-            with self.subTest(name=case["name"]):
-                self.assertEqual(expression(dispatch_cond, case["ctx"], "success"), case["expected"])
+        for name, cond, ctx, expected in dispatch_cases:
+            with self.subTest(name=name):
+                self.assertEqual(expression(cond, ctx, "success"), expected)
 
     def test_publish_readiness(self):
         for case in READY_CASES:
@@ -650,11 +645,27 @@ class WorkflowTest(unittest.TestCase):
                 publish = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish, case["publish"])
 
-    def _run_resolve(self, root: Path, index_mode: str = "empty", pgo_only: str = "false", pr_json: str = "null"):
-        release(root / "release", b"captured binary")
+    def _gh_calls(self, root: Path) -> list[list[str]]:
+        calls_path = root / "gh_calls.json"
+        return json.loads(calls_path.read_text()) if calls_path.exists() else []
+
+    def _run_resolve(
+        self,
+        root: Path,
+        index_mode: str = "empty",
+        pgo_only: str = "false",
+        pr_json: str = "null",
+        input_tag: str = "",
+        asset: str = ASSET,
+        sums: str = SUMS,
+        commit_fail: str = "",
+        release_api_fail: str = "",
+        base_api_fail: str = "",
+    ):
+        release(root / "release", b"captured binary", asset=asset, sums=sums)
         base_rel = root / "base-release"
         release(base_rel, b"base binary", asset=BASE_ASSET, sums=BASE_SUMS)
-        (root / "bin").mkdir()
+        (root / "bin").mkdir(exist_ok=True)
         executable(root / "bin/gh", GH)
         write_suites(root / "suites", 'base = "def5678"\n')
         runner_tmp = root / "runner"
@@ -665,13 +676,17 @@ class WorkflowTest(unittest.TestCase):
             PYTHONPATH=str(ROOT),
             SHA=SHA,
             BASE_SHA=BASE_SHA,
-            ASSET=ASSET,
+            ASSET=asset,
             BASE_ASSET=BASE_ASSET,
             RELEASE=str(root / "release"),
             BASE_RELEASE=str(base_rel),
             INDEX_MODE=index_mode,
             PR_JSON=pr_json,
+            COMMIT_FAIL=commit_fail,
+            RELEASE_API_FAIL=release_api_fail,
+            BASE_API_FAIL=base_api_fail,
             GITHUB_REPOSITORY="example/benchmarks",
+            INPUT_TAG=input_tag,
             INPUT_SHA="",
             INPUT_VERSION="",
             PGO_ONLY=pgo_only,
@@ -679,7 +694,7 @@ class WorkflowTest(unittest.TestCase):
             RUNNER_TEMP=str(runner_tmp),
         )
         return subprocess.run(
-            ["bash", "-e", "-c", script("resolve", "Resolve the nightly and the base commits")],
+            ["bash", "-e", "-c", script("resolve", "Resolve the release and the base commits")],
             cwd=root,
             env=env,
             text=True,
@@ -703,7 +718,10 @@ class WorkflowTest(unittest.TestCase):
             self.assertEqual(outputs["pr_title"], "fix: line one\nskip=true")
             binary = root / "runner/binary"
             base = root / "runner/base"
-            self.assertEqual(json.loads((binary / "nightly.json").read_text()), {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS})
+            self.assertEqual(
+                json.loads((binary / "nightly.json").read_text()),
+                {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS, "ref": "nightly", "build": "nightly"},
+            )
             self.assertEqual((binary / ASSET).read_bytes(), (root / "release" / ASSET).read_bytes())
             self.assertEqual(json.loads((base / "base.json").read_text()), {"sha": BASE_SHA, "version": BASE_VERSION, "asset": BASE_ASSET, "sums": BASE_SUMS})
             self.assertEqual((base / BASE_ASSET).read_bytes(), (root / "base-release" / BASE_ASSET).read_bytes())
@@ -750,7 +768,7 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 env[key] = value
                 proc = subprocess.run(
-                    ["bash", "-e", "-c", script("resolve", "Resolve the nightly and the base commits")],
+                    ["bash", "-e", "-c", script("resolve", "Resolve the release and the base commits")],
                     cwd=root,
                     env=env,
                     text=True,
@@ -760,7 +778,54 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn("found 2", proc.stdout + proc.stderr)
 
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_resolve_release_tag_and_error_paths(self):
+        for tag, ver in (("v0.13.0", "0.13.0"), ("v0.13.0-rc.1", "0.13.0-rc.1")):
+            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                rel_asset = f"rapira-v{ver}-php8.6-linux-x86_64.tar.gz"
+                rel_sums = f"rapira-v{ver}-SHA256SUMS.txt"
+                proc, _ = self._run_resolve(root, input_tag=tag, asset=rel_asset, sums=rel_sums)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                binary = root / "runner/binary"
+                self.assertEqual(
+                    json.loads((binary / "nightly.json").read_text()),
+                    {"sha": SHA, "version": ver, "asset": rel_asset, "sums": rel_sums, "ref": tag, "build": "release"},
+                )
+                calls = self._gh_calls(root)
+                self.assertIn(["api", f"repos/rapira-rs/rapira/commits/{tag}", "--jq", ".sha"], calls)
+                self.assertIn(["api", f"repos/rapira-rs/rapira/releases/tags/{tag}", "--jq", ".assets[].name"], calls)
+                self.assertIn(["release", "download", tag, "-R", "rapira-rs/rapira", "-D", str(binary), "-p", rel_asset, "-p", rel_sums], calls)
+
+        for bad_tag in ("../bad", "v1..2", "v0.13.0\necho injected", "0.13.0", "v0.13", "v0.13.0-"):
+            with self.subTest(bad_tag=bad_tag), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proc, _ = self._run_resolve(root, input_tag=bad_tag)
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("invalid tag input", proc.stdout + proc.stderr)
+                self.assertNotIn("echo injected", proc.stdout + proc.stderr)
+                self.assertEqual(self._gh_calls(root), [])
+
+        api_cases = [
+            ("commit api error", {"commit_fail": "gh: Bad Gateway (HTTP 502)"}, "HTTP 502", None),
+            ("release api error", {"release_api_fail": "gh: Gateway Timeout (HTTP 504)"}, "HTTP 504", "found 0"),
+            ("binaries api error", {"base_api_fail": "gh: Service Unavailable (HTTP 503)"}, "HTTP 503", "found 0"),
+        ]
+        for name, kwargs, want, forbid in api_cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proc, _ = self._run_resolve(root, input_tag="v0.13.0", asset="rapira-v0.13.0-php8.6-linux-x86_64.tar.gz", sums="rapira-v0.13.0-SHA256SUMS.txt", **kwargs)
+                self.assertEqual(proc.returncode, 1)
+                combined = proc.stdout + proc.stderr
+                self.assertIn(want, combined)
+                if forbid is not None:
+                    self.assertNotIn(forbid, combined)
+
     def test_shared_resolve_wires_bench_and_pgo_arm64(self):
+        resolve_outputs = job("resolve")["outputs"]
+        for key in ("skip", "sha", "sha7", "base7", "pr_number", "pr_url", "pr_title"):
+            self.assertEqual(resolve_outputs[key], f"${{{{ steps.resolve.outputs.{key} }}}}")
+        self.assertEqual(step("resolve", "Resolve the release and the base commits")["env"]["INPUT_TAG"], "${{ inputs.tag }}")
         self.assertEqual(job("bench")["needs"], "resolve")
         self.assertEqual(job("pgo_arm64")["needs"], "resolve")
         self.assertEqual(job("bench")["if"], "needs.resolve.outputs.skip == 'false'")
@@ -768,6 +833,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(job("pgo_arm64")["runs-on"], "ubuntu-26.04-arm")
         self.assertEqual(job("pgo_arm64")["permissions"]["contents"], "read")
         self.assertEqual(step("pgo_arm64", "Make the ARM64 PGO profile")["env"]["SHA"], "${{ needs.resolve.outputs.sha }}")
+        self.assertFalse(expression(job("bench")["if"], {"needs.resolve.outputs.skip": "true"}, "success"))
+        self.assertFalse(expression(job("pgo_arm64")["if"], {"needs.resolve.outputs.skip": "true"}, "success"))
+        self.assertFalse(expression(job("publish")["if"], {"needs.bench.outputs.ready": ""}, "success"))
+        self.assertFalse(expression(job("publish_pgo")["if"], {"needs.bench.outputs.pgo_ready": "", "needs.pgo_arm64.outputs.pgo_ready": ""}, "success"))
 
     def test_pgo_publish_readiness_and_pgo_only_step_guards(self):
         for name in ("Download the base binary", "Run the ci suite", "Upload the run file", "Upload the raw evidence"):
@@ -1039,6 +1108,189 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn("github-pages-1", proc.stdout + proc.stderr)
                 if case["stderr"] is not None:
                     self.assertIn(case["stderr"], proc.stderr)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_core_dispatch_workflow(self):
+        doc = load_yaml(CORE_DISPATCH)
+        self.assertEqual(doc["permissions"], {})
+        self.assertEqual(job("dispatch-release", CORE_DISPATCH)["permissions"], {"contents": "read"})
+        self.assertEqual(job("dispatch-nightly-pgo", CORE_DISPATCH)["permissions"], {"actions": "read", "contents": "read"})
+        bench_doc = load_yaml(WORKFLOW)
+        bench_on = bench_doc.get("on") or bench_doc[True]
+        declared_inputs = set(bench_on["workflow_dispatch"]["inputs"].keys())
+
+        if shutil.which("shellcheck"):
+            for job_name, job_doc in doc["jobs"].items():
+                for idx, step_doc in enumerate(job_doc["steps"]):
+                    if "run" not in step_doc:
+                        continue
+                    with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+                        tf.write("#!/usr/bin/env bash\n")
+                        tf.write(step_doc["run"])
+                        tf_path = Path(tf.name)
+                    try:
+                        proc = subprocess.run(["shellcheck", "-s", "bash", str(tf_path)], text=True, capture_output=True, check=False)
+                        self.assertEqual(proc.returncode, 0, f"{job_name}[{idx}]:\n{proc.stdout}{proc.stderr}")
+                    finally:
+                        tf_path.unlink(missing_ok=True)
+
+        for job_doc in doc["jobs"].values():
+            for step_doc in job_doc["steps"]:
+                run_text = step_doc.get("run", "")
+                for line in run_text.splitlines():
+                    if "gh workflow run bench.yml" in line:
+                        keys = re.findall(r"-f\s+([A-Za-z_]\w*)=", line)
+                        self.assertTrue(keys, line)
+                        self.assertLessEqual(set(keys), declared_inputs, line)
+
+        fake_gh = """
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "--slurp" in args and ("--jq" in args or "-q" in args):
+    sys.stderr.write("the --slurp option is not supported with --jq or --template\\n")
+    sys.exit(1)
+if args[0] == "api" and ".release-please-manifest.json" in " ".join(args):
+    print('{"." : "0.13.0"}')
+elif args[0] == "api" and "/commits/v0.13.0" in " ".join(args):
+    if os.environ.get("FAKE_TAG_ERR"):
+        sys.stderr.write(os.environ["FAKE_TAG_ERR"] + "\\n")
+        sys.exit(1)
+    print(os.environ.get("TAG_SHA", os.environ["SHA"]))
+elif args[0] == "api" and "/actions/runs/42/jobs" in " ".join(args):
+    assert args[:3] == ["api", "--paginate", "--slurp"], repr(args)
+    if os.environ.get("JOBS_FAIL") == "1":
+        sys.stderr.write("gh: Bad Gateway (HTTP 502)\\n")
+        sys.exit(1)
+    sys.stdout.write(os.environ["JOBS_JSON"])
+elif args[0] == "api" and "/commits/nightly" in " ".join(args):
+    if os.environ.get("FAKE_NIGHTLY_ERR"):
+        sys.stderr.write(os.environ["FAKE_NIGHTLY_ERR"] + "\\n")
+        sys.exit(1)
+    print(os.environ.get("NIGHTLY_SHA", os.environ["SHA"]))
+elif args[:2] == ["workflow", "run"]:
+    Path("dispatched.json").write_text(json.dumps(args))
+else:
+    sys.exit("unexpected gh: " + repr(args))
+"""
+        fake_curl = """
+import os, sys
+from pathlib import Path
+Path("curl_called").write_text("1")
+out = Path(sys.argv[sys.argv.index("-o") + 1])
+out.write_text(os.environ.get("RELEASE_BODY", "{}"))
+print(os.environ.get("RELEASE_HTTP", "200"))
+"""
+        rel_script = job("dispatch-release", CORE_DISPATCH)["steps"][0]["run"]
+        published_release = '{"draft": false, "assets": [{"name": "rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"}]}'
+        rel_cases = [
+            ("tag 404 skip", "gh: Not Found (HTTP 404)", "aaa1111", "200", published_release, 0, False, False, "does not exist yet"),
+            ("tag 422 skip", "gh: No commit found for SHA: v0.13.0 (HTTP 422)", "aaa1111", "200", published_release, 0, False, False, "does not exist yet"),
+            ("tag 503 fail", "gh: Service Unavailable (HTTP 503)", "aaa1111", "200", published_release, 1, False, False, "HTTP 503"),
+            ("tag sha mismatch skip", "", "bbb2222", "200", published_release, 0, False, False, "points to 'bbb2222'"),
+            ("release 404 skip", "", "aaa1111", "404", published_release, 0, False, True, "no published release exists"),
+            ("release 504 fail", "", "aaa1111", "504", published_release, 1, False, True, "HTTP 504"),
+            ("draft true skip", "", "aaa1111", "200", '{"draft": true, "assets": [{"name": "rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"}]}', 0, False, True, "still a draft"),
+            ("missing asset fail", "", "aaa1111", "200", '{"draft": false, "assets": [{"name": "other"}]}', 1, False, True, "is missing rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"),
+            ("published release dispatch", "", "aaa1111", "200", published_release, 0, True, True, None),
+        ]
+        for name, tag_err, tag_sha, http_code, body, want_rc, want_dispatch, want_curl, want_msg in rel_cases:
+            with self.subTest(release_case=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", fake_gh)
+                executable(root / "bin/curl", fake_curl)
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    GH_TOKEN="tok",
+                    REPO_TOKEN="tok",
+                    GITHUB_REPOSITORY="rapira-rs/rapira",
+                    SHA="aaa1111",
+                    FAKE_TAG_ERR=tag_err,
+                    TAG_SHA=tag_sha,
+                    RUNNER_TEMP=str(root),
+                    RELEASE_HTTP=http_code,
+                    RELEASE_BODY=body,
+                )
+                proc = subprocess.run(["bash", "-c", rel_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
+                self.assertEqual((root / "curl_called").exists(), want_curl)
+                self.assertEqual((root / "dispatched.json").exists(), want_dispatch)
+                if want_msg is not None:
+                    self.assertIn(want_msg, proc.stdout + proc.stderr)
+                if want_dispatch:
+                    self.assertEqual(
+                        json.loads((root / "dispatched.json").read_text()),
+                        ["workflow", "run", "bench.yml", "-R", "rapira-rs/benchmarks", "-f", "tag=v0.13.0", "-f", "sha=aaa1111", "-f", "version=0.13.0"],
+                    )
+
+        preflight_script = job("dispatch-nightly-pgo", CORE_DISPATCH)["steps"][0]["run"]
+        preflight_cases = [
+            ("guard skipped", '[{"jobs":[{"name":"guard","conclusion":"skipped"}]}]', "0", "", "aaa1111", 0, "run=false", None),
+            ("guard missing", '[{"jobs":[{"name":"other","conclusion":"success"}]}]', "0", "", "aaa1111", 0, "run=false", None),
+            ("jobs api fail", "[]", "1", "", "aaa1111", 1, None, "HTTP 502"),
+            ("nightly 404 skip", '[{"jobs":[{"name":"guard","conclusion":"success"}]}]', "0", "gh: Not Found (HTTP 404)", "aaa1111", 0, "run=false", None),
+            ("nightly 422 skip", '[{"jobs":[{"name":"guard","conclusion":"success"}]}]', "0", "gh: No commit found for SHA: nightly (HTTP 422)", "aaa1111", 0, "run=false", None),
+            ("nightly 503 fail", '[{"jobs":[{"name":"guard","conclusion":"success"}]}]', "0", "gh: Service Unavailable (HTTP 503)", "aaa1111", 1, None, "HTTP 503"),
+            ("nightly sha mismatch", '[{"jobs":[{"name":"guard","conclusion":"success"}]}]', "0", "", "bbb2222", 0, "run=false", None),
+            ("guard on page 2 match", '[{"jobs":[]},{"jobs":[{"name":"guard","conclusion":"success"}]}]', "0", "", "aaa1111", 0, "run=true", None),
+        ]
+        for name, jobs_json, jobs_fail, nightly_err, nightly_sha, want_rc, want_out, want_stderr in preflight_cases:
+            with self.subTest(preflight_case=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", fake_gh)
+                out_file = root / "outputs"
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    REPO_TOKEN="tok",
+                    RUN_ID="42",
+                    SHA="aaa1111",
+                    GITHUB_REPOSITORY="rapira-rs/rapira",
+                    GITHUB_OUTPUT=str(out_file),
+                    RUNNER_TEMP=str(root),
+                    JOBS_JSON=jobs_json,
+                    JOBS_FAIL=jobs_fail,
+                    FAKE_NIGHTLY_ERR=nightly_err,
+                    NIGHTLY_SHA=nightly_sha,
+                )
+                proc = subprocess.run(["bash", "-c", preflight_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
+                if want_out is not None:
+                    self.assertEqual(out_file.read_text().strip(), want_out)
+                if want_stderr is not None:
+                    self.assertIn(want_stderr, proc.stdout + proc.stderr)
+
+        dispatch_script = job("dispatch-nightly-pgo", CORE_DISPATCH)["steps"][3]["run"]
+        for name, fake_rc, want_rc, want_dispatch in (
+            ("profiles exist", 0, 0, False),
+            ("profiles missing", 10, 0, True),
+            ("index error", 1, 1, False),
+        ):
+            with self.subTest(nightly_dispatch=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                (root / ".github").mkdir()
+                (root / ".github/fetch-pgo.py").write_text(f"import sys; sys.exit({fake_rc})\n")
+                executable(root / "bin/gh", fake_gh)
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    GH_TOKEN="tok",
+                    REPO_TOKEN="tok",
+                    GITHUB_REPOSITORY="rapira-rs/rapira",
+                    SHA="aaa1111",
+                )
+                proc = subprocess.run(["bash", "-c", dispatch_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
+                self.assertEqual((root / "dispatched.json").exists(), want_dispatch)
+                if want_dispatch:
+                    self.assertEqual(
+                        json.loads((root / "dispatched.json").read_text()),
+                        ["workflow", "run", "bench.yml", "-R", "rapira-rs/benchmarks", "-f", "sha=aaa1111", "-f", "version=0.13.0-nightly.aaa1111", "-f", "pgo_only=true"],
+                    )
 
 
 if __name__ == "__main__":
