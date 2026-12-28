@@ -2,6 +2,8 @@
 
 // Data transform tests of board/app.js. Run with: node --test tests/test_board_data.cjs
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
 const board = require("../board/app.js");
 const [RUN_C, RUN_A, RUN_B, RUN_S] = require("./fixtures/board_runs.json");
@@ -248,6 +250,14 @@ const TONE_CASES = [
   { name: "smallest delta at zero is gray", point: makePoint(3, 4.0, 0.0, 6.0), target: HELLO, measure: "capacity", rounds: 3, expected: "" },
   { name: "largest delta at zero is gray", point: makePoint(3, -12.0, -15.0, 0.0), target: HELLO, measure: "p99", rounds: 3, expected: "" },
   { name: "deltas crossing zero is gray", point: makePoint(3, 2.5, -0.5, 2.6), target: HELLO, measure: "rss", rounds: 3, expected: "" },
+  {
+    name: "null rounds stays gray even with paired points",
+    point: makePoint(1, 5.0, 4.0, 6.0),
+    target: HELLO,
+    measure: "capacity",
+    rounds: null,
+    expected: "",
+  },
   { name: "1 pair in a 1-round suite colors", point: makePoint(1, -11.0, -11.0, -11.0), target: HELLO, measure: "p99", rounds: 1, expected: "better" },
   { name: "null point is gray", point: null, target: HELLO, measure: "p99", rounds: 3, expected: "" },
   { name: "two-rig point above floor is gray", point: makePoint(3, -15.7, -16.0, -15.0, false), target: "grpc-rapira", measure: "capacity", rounds: 3, expected: "" },
@@ -266,8 +276,8 @@ const TOOLTIP_CASES = [
     expected: [
       line("2026-09-25 01:00 UTC - #100"),
       line("Baseline"),
-      line("new 100000 vs base 97000 req/s"),
-      line("change vs ccccccc in run #100 (100000 req/s) 0.0% (starting point)"),
+      line("new 100,000 vs base 97,000 req/s"),
+      line("change vs ccccccc in run #100 (100,000 req/s) 0.0% (starting point)"),
       line("delta vs eeeeeee +3.0% (min +2.6%, max +3.4%, 3 pairs)"),
     ],
   },
@@ -279,7 +289,7 @@ const TOOLTIP_CASES = [
     expected: [
       line("2026-09-26 01:00 UTC - #101"),
       line("Faster hello"),
-      line("new 104000 vs base 100000 req/s"),
+      line("new 104,000 vs base 100,000 req/s"),
       line("delta vs ccccccc +4.0% (min +3.5%, max +4.6%, 3 pairs)", "better"),
     ],
   },
@@ -315,7 +325,7 @@ const TOOLTIP_CASES = [
     expected: [
       line("2026-09-26 01:00 UTC - #101"),
       line("Faster hello"),
-      line("new 150750 vs base 150000 req/s"),
+      line("new 150,750 vs base 150,000 req/s"),
       line("delta vs ccccccc +0.5% (min -0.8%, max +1.2%, 3 pairs)"),
       line("loader_busy, not_saturated"),
     ],
@@ -327,7 +337,7 @@ const TOOLTIP_CASES = [
     index: 2,
     expected: [
       line("2026-09-27 01:00 UTC - bbbbbbb"),
-      line("new 24000 vs base 25000 req/s"),
+      line("new 24,000 vs base 25,000 req/s"),
       line("delta vs ccccccc -4.0% (min -4.0%, max -4.0%, 1 pair)"),
     ],
   },
@@ -338,6 +348,11 @@ const VISIBLE_CASES = [
     name: "old entry and smoke entry dropped, sorted by started",
     entries: [entry(RUN_B), OLD_ENTRY, entry(RUN_S), entry(RUN_A), entry(RUN_C)],
     expected: [entry(RUN_C), entry(RUN_A), entry(RUN_B)],
+  },
+  {
+    name: "schema 3 entry dropped",
+    entries: [{ ...entry(RUN_A), schema: "rapira-bench-run/3" }, entry(RUN_B)],
+    expected: [entry(RUN_B)],
   },
   {
     name: "schema 2 entry dropped",
@@ -359,6 +374,12 @@ const VISIBLE_CASES = [
 const LABEL_CASES = [
   { name: "run with a pull request", run: RUN_A, label: "#101", link: "https://github.com/rapira-rs/rapira/pull/101" },
   { name: "run without a pull request", run: RUN_B, label: "bbbbbbb", link: COMMIT_B },
+  {
+    name: "run with javascript pr url falls back to commit url",
+    run: { ...RUN_A, rapira: { ...RUN_A.rapira, pr: { number: 101, url: "javascript:alert(1)", title: "Bad" } } },
+    label: "#101",
+    link: "https://github.com/rapira-rs/rapira/commit/" + RUN_A.rapira.sha,
+  },
 ];
 
 for (const c of SERIES_CASES) {
@@ -733,3 +754,40 @@ for (const c of LATEST_SNAPSHOT_CASES) {
     }
   });
 }
+
+test("formatInt and formatMeasure format table values consistently", () => {
+  assert.equal(board.formatInt(460955.4), "460,955");
+  assert.equal(board.formatMeasure("capacity", 104000), "104,000");
+  assert.equal(board.formatMeasure("p99", 1050), "1.05 ms");
+  assert.equal(board.formatMeasure("rss", 208896), "204.0 MiB");
+  assert.equal(board.formatMeasure("capacity", null), "-");
+});
+
+test("theme definitions stay aligned across themes.css, theme.js, and index.html", () => {
+  const boardDir = path.join(__dirname, "..", "board");
+  const css = fs.readFileSync(path.join(boardDir, "themes.css"), "utf8");
+  const html = fs.readFileSync(path.join(boardDir, "index.html"), "utf8");
+  const themeJs = fs.readFileSync(path.join(boardDir, "theme.js"), "utf8");
+  const blockRe = /\[data-theme="([^"]+)"\]\s*\{([^}]+)\}/g;
+  const cssThemes = new Map();
+  let match;
+  while ((match = blockRe.exec(css)) !== null) {
+    const vars = {};
+    for (const line of match[2].matchAll(/(--[\w-]+):\s*([^;]+);/g)) {
+      vars[line[1]] = line[2].trim();
+    }
+    const scheme = /color-scheme:\s*(light|dark);/.exec(match[2])[1];
+    cssThemes.set(match[1], { scheme, vars });
+  }
+  assert.equal(cssThemes.size, 10);
+  for (const [id, { scheme, vars }] of cssThemes.entries()) {
+    assert.ok(themeJs.includes(`"${id}": { scheme: "${scheme}", bg: "${vars["--bg"]}" }`), `theme.js mismatch for ${id}`);
+    assert.ok(html.includes(`"${id}":"${scheme}"`), `index.html scheme mismatch for ${id}`);
+    assert.ok(html.includes(`"${id}":"${vars["--bg"]}"`), `index.html bg mismatch for ${id}`);
+    const swatchRe = new RegExp(`data-theme-pick="${id}"[\\s\\S]*?<span class="theme-swatches"[^>]*>([\\s\\S]*?)</span>\\s*<span class="theme-name">`);
+    const swatchMatch = swatchRe.exec(html);
+    assert.ok(swatchMatch, `missing swatches for ${id}`);
+    const colors = [...swatchMatch[1].matchAll(/background:(#[0-9a-f]{6})/gi)].map((m) => m[1].toLowerCase());
+    assert.deepEqual(colors, [vars["--bg"], vars["--surface"], vars["--accent"], vars["--text"]].map((v) => v.toLowerCase()), `swatch mismatch for ${id}`);
+  }
+});

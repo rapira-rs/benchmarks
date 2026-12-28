@@ -135,8 +135,6 @@ grpc_fixtures:
 # Serve the board and a local pages dir for a manual check. Fill the dir first:
 # python3 -m rig publish --pages-dir runs/pages runs/<id>/run.json
 board:
-	@test -f $(PAGES)/data/index.json || { echo "ERROR: no $(PAGES)/data/index.json; run: python3 -m rig publish --pages-dir $(PAGES) runs/<id>/run.json"; exit 1; }
-	rm -rf $(PAGES)/fonts
-	cp -r board/. $(PAGES)/
-	rm -f $(PAGES)/VENDOR.md
+	@test -f $(PAGES)/data/board.json || { echo "ERROR: no $(PAGES)/data/board.json; run: python3 -m rig publish --pages-dir $(PAGES) runs/<id>/run.json"; exit 1; }
+	python3 -m rig publish --pages-dir $(PAGES) --stage-board
 	python3 -m http.server --bind 127.0.0.1 --directory $(PAGES) 8000

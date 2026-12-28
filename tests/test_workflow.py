@@ -871,7 +871,14 @@ class WorkflowTest(unittest.TestCase):
             executable(root / "bin/git", "import json, sys; Path = __import__('pathlib').Path; Path('../git-calls.jsonl').open('a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
             (root / "board").symlink_to(ROOT / "board")
             (root / "run/test").mkdir(parents=True)
-            fixture = {**json.loads((ROOT / "tests/fixtures/board_runs.json").read_text())[0], "status": "complete"}
+            base_fixture = json.loads((ROOT / "tests/fixtures/board_runs.json").read_text())[0]
+            fixture = {
+                **base_fixture,
+                "suite": {**base_fixture["suite"], "name": "ci"},
+                "rapira": {**base_fixture["rapira"], "version": "0.8.1-nightly.ccccccc"},
+                "base": {**base_fixture["base"], "version": "0.8.1-nightly.eeeeeee"},
+                "status": "complete",
+            }
             (root / "run/test/run.json").write_text(json.dumps(fixture))
             (root / "pages/data").mkdir(parents=True)
             (root / "pages/data/keep.json").write_text("{}")

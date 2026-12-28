@@ -16,7 +16,7 @@ from rig.pgo import (
     run_local_pgo,
     run_pgo,
 )
-from rig.publish import publish, rebuild_board
+from rig.publish import publish, rebuild_board, stage_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, from_terraform, provision, stage_pgo_profile
@@ -87,15 +87,15 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 def cmd_publish(args: argparse.Namespace) -> int:
     pages_dir = Path(args.pages_dir)
+    if not args.run and not args.rebuild_board and not args.stage_board:
+        raise ValueError("pass a run file, --rebuild-board, or --stage-board")
     if args.run:
         print(publish(load_json(args.run), pages_dir))
-        if args.rebuild_board:
-            rebuild_board(pages_dir)
-        return 0
     if args.rebuild_board:
         print(rebuild_board(pages_dir))
-        return 0
-    raise ValueError("pass a run file or --rebuild-board")
+    if args.stage_board:
+        stage_board(Path(args.board_dir), pages_dir)
+    return 0
 
 
 def cmd_base(args: argparse.Namespace) -> int:
@@ -225,9 +225,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("run")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout or rebuild data/board.json")
+    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout, rebuild data/board.json, or stage board assets")
     p.add_argument("--pages-dir", required=True)
     p.add_argument("--rebuild-board", action="store_true", help="rebuild data/board.json from data/index.json and existing run files")
+    p.add_argument("--stage-board", action="store_true", help="copy static board assets and .nojekyll into --pages-dir")
+    p.add_argument("--board-dir", default="board", help="source directory for --stage-board")
     p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_publish)
 

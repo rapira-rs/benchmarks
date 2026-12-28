@@ -23,6 +23,7 @@
   const mobileBtn = document.getElementById("mobile-nav-toggle");
   const mobileDrawer = document.getElementById("mobile-nav-drawer");
   const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const mediaDesktop = window.matchMedia ? window.matchMedia("(min-width: 721px)") : null;
   let raf1 = 0;
   let raf2 = 0;
   let isOpen = false;
@@ -51,14 +52,13 @@
     });
   }
 
-  if (!toggleBtn || !popover || !wrap) {
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && mobileDrawer && !mobileDrawer.hidden) {
-        e.preventDefault();
-        closeMobileDrawer();
-        mobileBtn.focus();
-      }
+  if (mediaDesktop && mediaDesktop.addEventListener) {
+    mediaDesktop.addEventListener("change", function (e) {
+      if (e.matches) closeMobileDrawer();
     });
+  }
+
+  if (!toggleBtn || !popover || !wrap) {
     return;
   }
 
@@ -168,7 +168,7 @@
   });
 
   popover.addEventListener("mouseleave", function () {
-    if (!isOpen) return;
+    if (!isOpen || popover.contains(document.activeElement)) return;
     applyImmediate(resolveTheme(committedPref));
   });
 
@@ -187,6 +187,8 @@
     else if (e.key === "ArrowLeft") next = (idx - 1 + gridBtns.length) % gridBtns.length;
     else if (e.key === "ArrowDown") next = (idx + 2) % gridBtns.length;
     else if (e.key === "ArrowUp") next = (idx - 2 + gridBtns.length) % gridBtns.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = gridBtns.length - 1;
     if (next !== -1) {
       e.preventDefault();
       gridBtns[next].focus();
