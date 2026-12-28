@@ -13,9 +13,9 @@ from pathlib import Path
 
 from box import helper
 from rig import pgo as rig_pgo
+from tests.helpers import ASSET, SHA, SUMS, VERSION, release
 from tests.test_base import write_suites
 from tests.test_pgo import make_index_entry
-from tests.test_provision_server import ASSET, SHA, SUMS, VERSION, release
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/bench.yml"

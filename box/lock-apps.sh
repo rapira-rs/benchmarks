@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Creates apps/grpc/composer.lock from apps/grpc/composer.json.
-# Run it on the operator machine with PHP 8.5 and Composer.
+# Run it on the operator machine with PHP 8.6 and Composer.
 # Commit the lock file after a run.
 set -euo pipefail
 

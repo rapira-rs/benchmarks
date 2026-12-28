@@ -14,7 +14,7 @@ instances=$(gcloudx compute instances list --filter="$LABEL_FILTER" --format='va
 firewalls=$(gcloudx compute firewall-rules list --filter="name=(${RIG_NAME}-ssh ${RIG_NAME}-internal ${RIG_NAME}-deny-ingress)" --format='value(name)')
 policies=$(gcloudx compute resource-policies list --regions="$REGION" --filter="name=$RIG_NAME" --format='value(name)')
 
-echo "nuke will delete (project=$PROJECT, label project=$RIG_NAME only):"
+echo "nuke will delete (project=$PROJECT; instances by label project=$RIG_NAME; firewalls and placement policies by prefix $RIG_NAME):"
 echo "  instances: ${instances:-none}"
 echo "  firewalls: ${firewalls:-none}"
 echo "  placement policies: ${policies:-none}"
@@ -25,11 +25,11 @@ rc=0
 inst_rc=0
 
 if [ -n "$instances" ]; then
-  while read -r name zone; do
+  while IFS=$'\t' read -r name zone; do
     [ -n "$name" ] || continue
     if gcloudx compute instances delete "$name" --zone="$zone" --quiet 2>"$err"; then
       echo "deleted instance $name ($zone)"
-    elif grep -q 'not found' "$err"; then
+    elif grep -qi 'not found' "$err"; then
       echo "instance $name ($zone) already deleted"
     else
       cat "$err" >&2
@@ -41,22 +41,24 @@ if [ -n "$instances" ]; then
 fi
 
 if [ "$inst_rc" = 0 ]; then
-  for fw in $firewalls; do
+  while IFS= read -r fw; do
+    [ -n "$fw" ] || continue
     if gcloudx compute firewall-rules delete "$fw" --quiet 2>"$err"; then
       echo "deleted firewall rule $fw"
-    elif grep -q 'not found' "$err"; then
+    elif grep -qi 'not found' "$err"; then
       echo "firewall rule $fw already deleted"
     else
       cat "$err" >&2
       echo "ERROR: could not delete firewall rule $fw; rerun make nuke" >&2
       rc=1
     fi
-  done
+  done <<<"$firewalls"
 else
   echo "skipping firewall deletion because an instance remains; rerun make nuke" >&2
 fi
 
-for p in $policies; do
+while IFS= read -r p; do
+  [ -n "$p" ] || continue
   ok=0
   for _ in $(seq 1 6); do
     if gcloudx compute resource-policies delete "$p" --region="$REGION" --quiet 2>"$err"; then
@@ -64,12 +66,18 @@ for p in $policies; do
       ok=1
       break
     fi
-    grep -q 'not found' "$err" && { ok=1; break; }
+    if grep -qi 'not found' "$err"; then
+      ok=1
+      break
+    fi
+    if ! grep -qiE 'in use|being used' "$err"; then
+      break
+    fi
     echo "  $p still in use; retrying in 10s"
     sleep 10
   done
   [ "$ok" = 1 ] || { cat "$err" >&2; echo "ERROR: could not delete placement policy $p; rerun make nuke" >&2; rc=1; }
-done
+done <<<"$policies"
 
 echo "leftover sweep (reported, not deleted):"
 disks=$(gcloudx compute disks list --filter="$LABEL_FILTER AND -users:*" --format='value(name,zone.basename())')

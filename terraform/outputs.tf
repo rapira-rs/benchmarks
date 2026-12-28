@@ -1,25 +1,25 @@
 output "server_public_ip" {
-  value = google_compute_instance.server.network_interface[0].access_config[0].nat_ip
+  value = google_compute_instance.vm["server"].network_interface[0].access_config[0].nat_ip
 }
 
 output "server_private_ip" {
-  value = google_compute_instance.server.network_interface[0].network_ip
+  value = google_compute_instance.vm["server"].network_interface[0].network_ip
 }
 
 output "loader_public_ips" {
-  value = google_compute_instance.loader[*].network_interface[0].access_config[0].nat_ip
+  value = [for i in range(var.loader_count) : google_compute_instance.vm["loader-${i + 1}"].network_interface[0].access_config[0].nat_ip]
 }
 
 output "loader_private_ips" {
-  value = google_compute_instance.loader[*].network_interface[0].network_ip
+  value = [for i in range(var.loader_count) : google_compute_instance.vm["loader-${i + 1}"].network_interface[0].network_ip]
 }
 
 output "db_public_ip" {
-  value = var.enable_db ? google_compute_instance.db[0].network_interface[0].access_config[0].nat_ip : ""
+  value = var.enable_db ? google_compute_instance.vm["db"].network_interface[0].access_config[0].nat_ip : ""
 }
 
 output "db_private_ip" {
-  value = var.enable_db ? google_compute_instance.db[0].network_interface[0].network_ip : ""
+  value = var.enable_db ? google_compute_instance.vm["db"].network_interface[0].network_ip : ""
 }
 
 output "db_machine_type" {
@@ -28,7 +28,7 @@ output "db_machine_type" {
 
 # The image the VMs actually boot, not the data source's newest family image.
 output "image" {
-  value = google_compute_instance.server.boot_disk[0].initialize_params[0].image
+  value = google_compute_instance.vm["server"].boot_disk[0].initialize_params[0].image
 }
 
 output "server_machine_type" {

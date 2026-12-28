@@ -19,7 +19,13 @@ from rig.pgo import (
 from rig.publish import publish, rebuild_board, stage_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
-from rig.rig import Rig, from_terraform, provision, stage_pgo_profile
+from rig.rig import (
+    Rig,
+    check_quota_and_write_tfvars,
+    from_terraform,
+    provision,
+    stage_pgo_profile,
+)
 from rig.ssh import RIG_DIR, SshClient
 
 TF_DIR = Path("terraform")
@@ -80,9 +86,37 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    text, status = render(load_json(args.run))
+    run_arg = args.run
+    if not run_arg:
+        candidates = sorted(Path("runs").glob("*/run.json"))
+        if not candidates:
+            raise ValueError("no run in runs/")
+        run_path = candidates[-1]
+    else:
+        path = Path(run_arg)
+        run_path = path / "run.json" if path.is_dir() else path
+    text, status = render(load_json(str(run_path)))
     print(text, end="")
     return status
+
+
+def cmd_preflight_up(args: argparse.Namespace) -> int:
+    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), args.loader_count)
+    check_quota_and_write_tfvars(
+        tf_dir=TF_DIR,
+        project=args.project,
+        region=args.region,
+        zone=args.zone,
+        rig_name=args.rig_name,
+        server_type=args.server_type,
+        loader_type=args.loader_type,
+        loader_count=args.loader_count,
+        enable_db=suite_has_db(suite),
+        db_type=args.db_type,
+        ttl_minutes=args.ttl,
+        image=args.image,
+    )
+    return 0
 
 
 def cmd_publish(args: argparse.Namespace) -> int:
@@ -222,8 +256,22 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("report", help="print the summary table of one run file")
-    p.add_argument("run")
+    p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("preflight-up", help="validate suite quota and write terraform/rig.auto.tfvars.json")
+    p.add_argument("--suite", required=True)
+    p.add_argument("--project", required=True)
+    p.add_argument("--region", required=True)
+    p.add_argument("--zone", required=True)
+    p.add_argument("--rig-name", required=True)
+    p.add_argument("--server-type", required=True)
+    p.add_argument("--loader-type", required=True)
+    p.add_argument("--loader-count", type=int, required=True)
+    p.add_argument("--db-type", required=True)
+    p.add_argument("--ttl", type=int, required=True)
+    p.add_argument("--image", default="")
+    p.set_defaults(func=cmd_preflight_up)
 
     p = sub.add_parser("publish", help="add one run file to a gh-pages checkout, rebuild data/board.json, or stage board assets")
     p.add_argument("--pages-dir", required=True)

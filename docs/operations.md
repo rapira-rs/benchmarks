@@ -30,7 +30,7 @@ make down
 
 Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library in `/opt/bench/php-8.6-zts`, while `BASE` loads `libphp` from its cached tarball. Deltas from `REF` or `make sync` therefore include the PHP build difference. Use `NIGHTLY` with matching PHP builds and worker models for clean Rapira A/B comparisons.
 
-`make up` validates the suite and `LOADER_COUNT` (`python3 -m rig check`), checks available regional `CPUS` quota in `REGION`, writes `terraform/rig.auto.tfvars`, applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
+`make up` validates the suite, `LOADER_COUNT`, and provisioning flags (`python3 -m rig provision --check`), checks available regional CPU quota in `REGION` and writes `terraform/rig.auto.tfvars.json` (`python3 -m rig preflight-up`), applies Terraform, and runs `make provision`. `make bench` runs the suite, writes `runs/<id>/run.json`, and prints the summary table. `make down` destroys the rig.
 
 Set a custom `RIG_NAME` (for example `RIG_NAME=dev-bench`) for local runs. CI uses the default `RIG_NAME=rapira-bench`. Separate `RIG_NAME` values isolate GCE resource names, the `project` label, network tags, firewall rules, placement policies, and `make nuke` scope. `RIG_NAME` does not isolate shared Terraform state: local rigs default to `TF_BACKEND=local`, and any local rig that uses `TF_BACKEND=gcs` must pass a distinct `-backend-config=prefix=<rig>` or bucket so it does not share CI's `rig` state.
 
@@ -75,14 +75,15 @@ A profile matches only the commit recorded in `pgo.json`. A `make sync` rig has 
 - `make sync`: stages `../core` to the server, builds it with `box/build-local.sh` (`cargo build --release --locked --bin rapira --target <host>`), uses `FRAME_POINTERS`, `PGO`, and `PGO_PROFILE`, and updates `meta.json` `new` while keeping `base`. Needs a `REF` rig.
 - `make report`: prints the summary table (`capacity`, `p99`, `rss`, `pss`) and exits 1 if the run is not `complete`.
 - `make board`: copies `board/` into `PAGES` and serves `127.0.0.1:8000`.
-- `make lock`: regenerates `apps/grpc/composer.lock` locally (needs PHP 8.5 and Composer).
+- `make lock`: regenerates `apps/grpc/composer.lock` locally (needs PHP 8.6 and Composer).
 - `make grpc_fixtures`: regenerates `apps/grpc/bench.binpb`, generated PHP classes, and `echo.grpc`/`expect.grpc` frames (needs Go and `buf`).
 - `make test`: runs Python unit tests (`python3 -m unittest discover -s tests -t .`) and board data tests (`node --test tests/test_board_data.cjs`).
 - `make nuke`: runs `terraform/nuke.sh` to delete GCP resources scoped to `RIG_NAME` when Terraform state is lost. Pass the same `PROJECT`, `REGION`, and `RIG_NAME` used for `make up`, for example `make nuke PROJECT=other RIG_NAME=dev-bench`.
 - `python3 -m rig check --suite <name> --loaders <n>`: validates a suite file against `suites/targets.toml` and the loader count.
 - `python3 -m rig has-db --suite <name>`: prints `true` when the suite includes a `db` target and `false` otherwise. `make up` uses this flag to enable the dedicated PostgreSQL VM and include `DB_TYPE` in the regional quota check.
 - `python3 -m rig base --suite <name>`: prints the `base` SHA of a suite.
-- `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board]`: writes `data/<id>.json`, updates `data/index.json`, and updates or backfills compact `data/board.json`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
+- `python3 -m rig preflight-up ...`: validates regional CPU quota for the suite and atomically writes `terraform/rig.auto.tfvars.json`.
+- `python3 -m rig publish --pages-dir <dir> [run.json] [--rebuild-board] [--stage-board] [--board-dir <dir>]`: writes `data/<id>.json`, updates `data/index.json`, updates or backfills compact `data/board.json`, and copies static board assets with `.nojekyll` into `--pages-dir`. Passing `--rebuild-board` without a run file regenerates `data/board.json` from existing visible runs.
 
 ## Software on the GCE VMs
 
@@ -133,7 +134,7 @@ Rotate `base` in `suites/ci.toml` only when a deliberate change makes the old ba
 3. Run `make test` and merge the pull request to `main`.
 4. After 2 consecutive CI runs complete against the new `base`, the board starts a new paired baseline epoch automatically: it draws a dashed `base <sha7>` boundary marker, breaks the line segment across the rotation, updates the baseline header, and keeps all earlier history visible without chaining deltas.
 
-If you need to rebuild the original `0cafb5b` baseline tarball with PHP 8.5.11, run `build-binaries.yml` on a temporary branch at `0cafb5bc963ff2405c9c68eb756c750bcd586816`, compute `SHA256SUMS.txt` with `sha256sum`, upload both assets to `binaries`, and delete the branch.
+If you need to rebuild the `4141bae` baseline tarball with PHP 8.6.1, run `build-binaries.yml` on a temporary branch at `4141bae`, compute `SHA256SUMS.txt` with `sha256sum`, upload both assets to `binaries`, and delete the branch.
 
 List the 3 newest Fedora 44 GCE images when updating the pinned `IMAGE` in `.github/workflows/bench.yml`:
 
@@ -152,7 +153,7 @@ In `europe-west4`, the 4-VM `ci` rig (`1x c3d-highcpu-16` + `2x c3d-highcpu-8` +
 Three workflows run in GitHub Actions:
 
 - `.github/workflows/ci.yml`: runs on every pull request and push to `main`. Four jobs run in parallel: `tests` (`ruff`, `bash -n`, `shellcheck -x`, `php -l`, `node --check`, `make test`), `board-browser` (Playwright Chromium tests), `box-container` (`tests/box.Dockerfile` run with `--init`), and `terraform` (`fmt` and `validate` on `terraform/` and `terraform/ci/`).
-- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build (or manually with `pgo_only=true` to refresh only the published Linux PGO profiles). Concurrency group `bench` allows one run at a time without cancelling an active run. The `bench` job has a 180-minute timeout with step timeouts of 30 min (rig up/provision), 110 min (ci suite), and 25 min (x86_64 PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), fails fast on non-404 index fetch errors, captures both `nightly` and `base` tarballs on the runner with `GH_TOKEN`, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` deploy `gh-pages` (with auto-backfilled `data/board.json`) even if the PGO step fails. In parallel, `pgo_arm64` runs on `ubuntu-26.04-arm` (45-minute timeout) to collect the native `aarch64-unknown-linux-gnu` profile with `python3 -m rig pgo-local --suite ci --sha <sha>`. The `publish_pgo` job runs after both jobs finish and uploads all available Linux profiles and an updated `pgo-index.json` to the `pgo` release.
+- `.github/workflows/bench.yml`: triggered by `workflow_dispatch` after a Rapira Nightly build (or manually with `pgo_only=true` to refresh only the published Linux PGO profiles). Concurrency group `bench` allows one run at a time without cancelling an active run. A shared `resolve` job runs first (10-minute timeout), validates exact single `nightly` and `base` assets, checks the board index (failing fast on non-404 errors), skips `base` download and index checks when `pgo_only=true`, and passes resolved metadata to both `bench` and `pgo_arm64`. The `bench` job has a 180-minute timeout with step timeouts of 30 min (rig up/provision), 110 min (ci suite), and 25 min (x86_64 PGO pass). It authenticates through Workload Identity Federation (external-account credentials refresh automatically over the full job), uses the captured tarballs without unauthenticated GitHub API calls on the GCE server, retries `ZONE_RESOURCE_POOL_EXHAUSTED` once in `europe-west4-b`, always runs `make down` (falling back to `make nuke` only if `make down` fails), and lets `publish` stage board assets (`rig publish --stage-board`) and deploy `gh-pages` even if the PGO step fails. In parallel, `pgo_arm64` runs on `ubuntu-26.04-arm` (50-minute timeout) to collect the native `aarch64-unknown-linux-gnu` profile with `python3 -m rig pgo-local --suite ci --sha <sha>`. The `publish_pgo` job runs after both jobs finish and uploads all available Linux profiles and an updated `pgo-index.json` to the `pgo` release.
 - `.github/workflows/pages.yml`: triggered manually by `workflow_dispatch` to redeploy the `gh-pages` branch to GitHub Pages without running a GCE benchmark.
 
 Bootstrap Google Cloud once with `terraform/ci/` (after enabling `compute.googleapis.com`, `iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, `cloudresourcemanager.googleapis.com`, and `storage.googleapis.com`):

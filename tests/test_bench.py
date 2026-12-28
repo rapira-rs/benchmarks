@@ -13,7 +13,9 @@ from unittest import mock
 
 from rig.__main__ import main
 from rig.bench import (
+    NUMBER_KEYS,
     counted_s,
+    host_facts,
     load_cmd,
     plan_run,
     probe_cmd,
@@ -28,12 +30,9 @@ from rig.registry import (
     SuiteError,
     Target,
 )
-from rig.rig import Rig
 from rig.ssh import Host, SshError
+from tests.helpers import LOADERS, RIG, SERVER, FakeBoxes
 
-SERVER = Host("server", "3.0.0.1", "10.0.0.1")
-LOADERS = (Host("loader-1", "3.0.0.2", "10.0.0.2"), Host("loader-2", "3.0.0.3", "10.0.0.3"))
-RIG = Rig(SERVER, LOADERS, "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("key"), "rapira-bench", "europe-west4-a")
 ROOT = Path(__file__).resolve().parent.parent
 # run_suite hashes a suite file into the run file.
 SUITE_FILE = ROOT / "suites" / "ci.toml"
@@ -147,49 +146,6 @@ def replies(overrides):
     return table
 
 
-class FakeBoxes:
-    """Replies by (host name, command prefix); "*" matches any host. A list reply is used in order.
-
-    A command of parts joined by " && " gets the replies of its parts, concatenated.
-    """
-
-    def __init__(self, table):
-        self.table = table
-        self.calls = []
-        self.copies = []
-
-    def reply(self, host, cmd):
-        self.calls.append((host.name, cmd))
-        return "".join(self.part(host, part) for part in cmd.split(" && "))
-
-    def part(self, host, cmd):
-        for name in (host.name, "*"):
-            for (key_host, prefix), value in self.table.items():
-                if key_host == name and cmd.startswith(prefix):
-                    if isinstance(value, list):
-                        value = value.pop(0) if len(value) > 1 else value[0]
-                    if isinstance(value, BaseException):
-                        raise value
-                    return value(cmd) if callable(value) else value
-        raise AssertionError(f"no reply for {host.name}: {cmd}")
-
-    def run(self, host, cmd, timeout=None):
-        return self.reply(host, cmd)
-
-    def run_many(self, jobs, timeout=None):
-        results = []
-        for host, cmd in jobs:
-            try:
-                results.append(self.reply(host, cmd))
-            except SshError as exc:
-                results.append(exc)
-        return results
-
-    def copy_from(self, host, remote, local):
-        self.copies.append((host.name, remote))
-        local.write_text(f"copy of {remote}\n")
-
-
 def label(cmd):
     for prefix, name in ((LOAD, "load"), (START, "start"), (PIDS, "pids"), (STOP, "stop"), (LOG, "log"), (MEM, "mem"),
                          (PROBE, "probe"), (SNAPSHOT, "snapshot"), (FACTS, "facts")):
@@ -203,10 +159,7 @@ STAGE = ["load"] * 2 + ["snapshot"] * 3 + ["mem"]
 # The calls of one cell from the start of the target to the log read.
 CELL = ["start", "pids"] + ["probe"] * 2 + STAGE + ["probe", "pids", "stop", "log"]
 
-NO_NUMBERS = {
-    "rate": None, "achieved_rps": None, "successful_rps": None, "errors": None,
-    "latency_us": None, "rss_kb": None, "pss_kb": None, "held": None, "cpu": None,
-}
+NO_NUMBERS = dict.fromkeys(NUMBER_KEYS)
 
 # One target and one round give 4 cells. The checks read the first cell, r1-base-rate-hello-rapira-worker.
 # "loads" counts the load calls of all 4 cells: 2 loaders x 4 cells = 8 when every cell reaches its stage.
@@ -441,7 +394,8 @@ import os
 from pathlib import Path
 import signal
 import sys
-from tests.test_bench import FakeBoxes, START, WORKER, bench, replies
+from tests.helpers import FakeBoxes
+from tests.test_bench import START, WORKER, bench, replies
 
 starts = 0
 def start(cmd):
@@ -620,19 +574,24 @@ class RunSuiteTest(unittest.TestCase):
 
     def test_cap_status_error_tolerance(self):
         cases = [
-            # 1 error in 17.5M requests is well under 0.1%: cell stays ok with status_errors flag.
-            {"name": "tiny cap status error count stays ok", "status_errors": 1, "cell_status": "ok", "flag": 2},
-            # 10000 errors per loader in 17.5M requests (~0.114%) exceeds 0.1%: cell voids.
-            {"name": "high cap status error rate voids", "status_errors": 10000, "cell_status": "void", "flag": None},
+            # Exact 1/1000 boundary (8750 errors per loader across 17.5M requests) stays ok with status_errors flag.
+            {"name": "exact 0.1 percent cap status error rate stays ok", "status_errors": 8750, "extra_loader2": 0, "cell_status": "ok", "flag": 17500},
+            # 17501 errors across 17.5M requests exceeds 1/1000: cell voids.
+            {"name": "one error above 0.1 percent voids", "status_errors": 8750, "extra_loader2": 1, "cell_status": "void", "flag": None},
         ]
         for case in cases:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
-                # Rate cells succeed with 0 errors; cap cells get status_errors per loader.
-                def load_for_stage(cmd, *, _err=case["status_errors"]):
+                calls = 0
+
+                # Rate cells succeed with 0 errors; cap cells get status_errors (plus extra_loader2 on loader-2).
+                def load_for_stage(cmd, *, _err=case["status_errors"], _extra=case["extra_loader2"]):
+                    nonlocal calls
+                    calls += 1
                     tokens = shlex.split(cmd)
                     # Rate stage warmup is 10 s, cap stage warmup is 5 s.
                     is_cap = tokens[7] == "5"
-                    return result_line("wrk2", HELD_WRK2, status=_err if is_cap else 0)
+                    err = (_err + (_extra if calls % 2 == 0 else 0)) if is_cap else 0
+                    return result_line("wrk2", HELD_WRK2, status=err)
 
                 boxes = FakeBoxes(replies({("*", LOAD): load_for_stage}))
                 path = bench(boxes, Path(tmp), [WORKER])
@@ -1053,13 +1012,30 @@ class PlanRunTest(unittest.TestCase):
                 run = json.loads(path.read_text())
                 start_cmds = [cmd for host, cmd in boxes.calls if host == "server" and "target.sh start" in cmd]
                 self.assertTrue(all(cmd.startswith(case["start_prefix"] + START) for cmd in start_cmds), start_cmds)
-                self.assertEqual(tgt.env, case["env"])
                 for cell in run["cells"]:
                     cell_target = cell["target"]
                     if case["expect_env_key"]:
                         self.assertEqual(cell_target["env"], case["env"])
                     else:
                         self.assertNotIn("env", cell_target)
+
+    def test_server_versions_without_db_skips_db_json(self):
+        boxes = FakeBoxes({
+            ("server", "cat /opt/bench/versions.json"): '{"php": "PHP 8.6.1"}',
+            ("server", "cat /opt/bench/php.ini"): "opcache.enable=1\n",
+        })
+        self.assertEqual(
+            server_versions(boxes, SERVER, db=None),
+            {"php": "PHP 8.6.1", "php_ini": "opcache.enable=1\n"},
+        )
+        self.assertEqual([host for host, _ in boxes.calls], ["server", "server"])
+
+    def test_host_facts_surfaces_loader_ssh_error(self):
+        boxes = FakeBoxes(replies({
+            ("loader-2", "cat /opt/bench/loader.json"): SshError("loader-2: exit 1: cat /opt/bench/loader.json"),
+        }))
+        with self.assertRaisesRegex(SshError, "loader-2: exit 1"):
+            host_facts(boxes, RIG)
 
     def test_server_versions_reads_db_json_when_db_present(self):
         db_host = Host("db", "3.0.0.4", "10.0.0.4")

@@ -12,15 +12,12 @@ from pathlib import Path
 from unittest import mock
 
 from box import helper
+from tests.helpers import ASSET, SHA, SUMS, VERSION, release
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "box/provision-server.sh"
-SHA = "abc1234567890123456789012345678901234567890"
-MOVED_SHA = "def5678901234567890123456789012345678901234"
-VERSION = "0.1.0-nightly.abc1234"
-ASSET = f"rapira-v{VERSION}-php8.6-linux-x86_64.tar.gz"
+MOVED_SHA = "def5678901234567890123456789012345678901"
 ASSET_PHP85 = f"rapira-v{VERSION}-php8.5-linux-x86_64.tar.gz"
-SUMS = f"rapira-v{VERSION}-SHA256SUMS.txt"
 PHP_ZTS_VERSION = "8.6.1"
 
 INSTALL_CASES = [
@@ -343,22 +340,6 @@ ldd() {
   return 0
 }
 '''
-
-
-def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1", pgo_meta=None):
-    directory.mkdir()
-    with tarfile.open(directory / asset, "w:gz") as archive:
-        files = {"rapira/bin/rapira": binary}
-        if php_version is not None:
-            files["rapira/share/php/PHP_VERSION.txt"] = php_version
-        if pgo_meta is not None:
-            files["rapira/share/rapira/pgo.json"] = json.dumps(pgo_meta).encode("utf-8")
-        for name, content in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content))
-    digest = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
-    (directory / sums).write_text(f"{digest}  {asset}\n")
 
 
 def run_provision_fn(body, env):

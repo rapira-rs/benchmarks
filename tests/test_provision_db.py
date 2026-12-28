@@ -11,6 +11,7 @@ SCRIPT = ROOT / "box/provision-db.sh"
 
 FAKE_COMMANDS = r'''
 sudo() {
+  printf '%s\n' "$*" >> "$HOME/sudo.log"
   if [ "$1" = "-u" ]; then
     shift 2
   fi
@@ -51,14 +52,12 @@ class ProvisionDbTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 init_calls = (home / "initdb.log").read_text().splitlines()
                 self.assertEqual(len(init_calls), case["initdb_calls"])
+                sudo_calls = (home / "sudo.log").read_text().splitlines()
+                self.assertIn(f"test -f {pgdata}/PG_VERSION", sudo_calls)
                 pg_conf_lines = (pgdata / "postgresql.conf").read_text().splitlines()
                 self.assertEqual(pg_conf_lines.count("include = 'rapira-bench.conf'"), 1)
                 self.assertTrue((pgdata / "rapira-bench.conf").is_file())
                 self.assertIn("host    bench           bench           10.0.0.0/8", (pgdata / "pg_hba.conf").read_text())
-
-    def test_pg_version_check_uses_sudo(self):
-        text = SCRIPT.read_text()
-        self.assertIn('if ! sudo test -f "$PGDATA/PG_VERSION"; then', text)
 
 
 if __name__ == "__main__":

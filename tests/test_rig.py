@@ -661,3 +661,143 @@ class ProvisionCommandTest(unittest.TestCase):
                             base_dir=case.get("base_dir"),
                             pgo_profile=expected_profile,
                         )
+
+
+class PreflightUpTest(unittest.TestCase):
+    def _gcloud(self, *, cpus_available: int, family_metric: str = "C3D_CPUS"):
+        def fake_gcloud(_project, args):
+            if args[:3] == ["compute", "machine-types", "describe"]:
+                return {"guestCpus": 16 if args[3] == "c3d-highcpu-16" else 8}
+            return {"quotas": [{"metric": family_metric, "limit": cpus_available, "usage": 0}]}
+
+        return fake_gcloud
+
+    def test_check_quota_and_write_tfvars(self):
+        cases = [
+            {"name": "quota ok writes tfvars json and deletes stale hcl file", "available": 40, "enable_db": True, "ip": "198.51.100.7", "image": "fedora-cloud/img-1", "error": None},
+            {"name": "insufficient quota fails without writing tfvars", "available": 39, "enable_db": True, "ip": "198.51.100.7", "image": "", "error": "needs 40 vCPUs in C3D_CPUS, 39 available"},
+            {"name": "invalid operator IPv4 fails without writing tfvars", "available": 40, "enable_db": False, "ip": "not-an-ip", "image": "", "error": "Expected 4 octets"},
+        ]
+
+        class FakeResponse:
+            def __init__(self, body: bytes):
+                self.body = body
+
+            def read(self) -> bytes:
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                tf_dir = Path(tmp)
+                stale = tf_dir / "rig.auto.tfvars"
+                stale.write_text('project_id = "old"\n')
+                with mock.patch("rig.rig._gcloud_json", side_effect=self._gcloud(cpus_available=case["available"])), \
+                        mock.patch("rig.rig.urllib.request.urlopen", return_value=FakeResponse(case["ip"].encode("ascii"))):
+                    kwargs = {
+                        "tf_dir": tf_dir,
+                        "project": "proj-1",
+                        "region": "europe-west4",
+                        "zone": "europe-west4-a",
+                        "rig_name": "dev-bench",
+                        "server_type": "c3d-highcpu-16",
+                        "loader_type": "c3d-highcpu-8",
+                        "loader_count": 2,
+                        "enable_db": case["enable_db"],
+                        "db_type": "c3d-highcpu-8",
+                        "ttl_minutes": 90,
+                        "image": case["image"],
+                    }
+                    if case["error"]:
+                        with self.assertRaisesRegex((RuntimeError, ValueError), case["error"]):
+                            rigmod.check_quota_and_write_tfvars(**kwargs)
+                        self.assertFalse((tf_dir / "rig.auto.tfvars.json").exists())
+                        self.assertTrue(stale.exists())
+                        continue
+                    out = rigmod.check_quota_and_write_tfvars(**kwargs)
+                self.assertEqual(out, tf_dir / "rig.auto.tfvars.json")
+                self.assertFalse(stale.exists())
+                self.assertEqual(json.loads(out.read_text()), {
+                    "project_id": "proj-1",
+                    "region": "europe-west4",
+                    "zone": "europe-west4-a",
+                    "rig_name": "dev-bench",
+                    "server_machine_type": "c3d-highcpu-16",
+                    "loader_machine_type": "c3d-highcpu-8",
+                    "loader_count": 2,
+                    "enable_db": True,
+                    "db_machine_type": "c3d-highcpu-8",
+                    "ttl_minutes": 90,
+                    "ssh_cidr": "198.51.100.7/32",
+                    "image": "fedora-cloud/img-1",
+                })
+
+
+class ReportCommandTest(unittest.TestCase):
+    def test_report_defaults_to_newest_run_and_errors_when_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(tmp)
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                    rc = main(["report"])
+                self.assertEqual(rc, 1)
+                self.assertIn("no run in runs/", stderr.getvalue())
+
+                for name, sha in (("20261201T000000Z-ci-1111111", "1111111"), ("20261202T000000Z-ci-2222222", "2222222")):
+                    run_file = Path("runs") / name / "run.json"
+                    run_file.parent.mkdir(parents=True)
+                    run_file.write_text(json.dumps({
+                        "schema": "rapira-bench-run/4",
+                        "id": name,
+                        "status": "complete",
+                        "reasons": [],
+                        "summary": {},
+                        "rapira": {"sha": sha},
+                    }))
+                seen = []
+                with mock.patch("rig.__main__.render", side_effect=lambda doc: (seen.append(doc["id"]), ("ok\n", 0))[1]), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = main(["report"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(seen, ["20261202T000000Z-ci-2222222"])
+            finally:
+                os.chdir(old_cwd)
+
+
+class ProvisionLoaderRecordTest(unittest.TestCase):
+    def test_write_record_validates_wrk2_version_output(self):
+        cases = [
+            {"name": "valid wrk2 output writes loader.json", "wrk2_out": "wrk 4.0.0 [epoll]", "rc": 0, "expect_file": True},
+            {"name": "empty wrk2 output fails", "wrk2_out": "", "rc": 1, "expect_file": False},
+            {"name": "non-wrk output fails", "wrk2_out": "segmentation fault", "rc": 1, "expect_file": False},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = root / "bench"
+                bench.mkdir()
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                for name, body in (
+                    ("curl", "#!/usr/bin/env bash\necho 987654\n"),
+                    ("wrk2", f"#!/usr/bin/env bash\nprintf '%s\\n' {case['wrk2_out']!r} >&2\nexit 1\n"),
+                    ("h2load", "#!/usr/bin/env bash\necho 'h2load nghttp2/1.68.0'\n"),
+                ):
+                    cmd = bin_dir / name
+                    cmd.write_text(body)
+                    cmd.chmod(0o755)
+                script = f'. "{ROOT / "box/provision-loader.sh"}"\nwrite_record\n'
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", BENCH=str(bench))
+                proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                record_path = bench / "loader.json"
+                self.assertEqual(record_path.exists(), case["expect_file"])
+                if case["expect_file"]:
+                    self.assertEqual(json.loads(record_path.read_text())["wrk2_version"], "wrk 4.0.0 [epoll]")

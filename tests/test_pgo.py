@@ -18,17 +18,16 @@ from rig import pgo as rig_pgo
 from rig.pgo import run_local_pgo, run_pgo
 from rig.registry import Stage, Suite, Target
 from rig.ssh import Host, SshError
+from tests.helpers import RIG, FakeBoxes
 from tests.test_bench import (
     BOX,
     GRPC,
     LOAD,
     PROBE,
-    RIG,
     SERVER_VCPUS,
     STOP,
     THREADS,
     WORKER,
-    FakeBoxes,
     load_reply,
     replies,
     result_line,
@@ -884,42 +883,75 @@ class RunLocalPgoTest(unittest.TestCase):
                 root = Path(tmp)
                 bench = root / "bench"
                 out = root / "out"
-                seen = []
+                box_dir = root / "box"
+                box_dir.mkdir()
+                log_file = root / "calls.jsonl"
+                dispatcher = root / "dispatcher.py"
+                dispatcher.write_text(
+                    "import json, os, pathlib, sys\n"
+                    "name = sys.argv[1]\n"
+                    "args = sys.argv[2:]\n"
+                    "log = pathlib.Path(os.environ['FAKE_LOG'])\n"
+                    "with log.open('a') as f:\n"
+                    "    f.write(json.dumps({\n"
+                    "        'script': name,\n"
+                    "        'args': args,\n"
+                    "        'db_host': os.environ.get('DB_HOST'),\n"
+                    "        'sampler': os.environ.get('OTEL_TRACES_SAMPLER'),\n"
+                    "        'pgo_sha': os.environ.get('PGO_SHA'),\n"
+                    "    }) + '\\n')\n"
+                    "if name == 'probe.sh':\n"
+                    "    rc = int(os.environ['FAKE_PROBE_RC'])\n"
+                    "    if rc != 0:\n"
+                    "        print('probe mismatch', file=sys.stderr)\n"
+                    "    raise SystemExit(rc)\n"
+                    "if name == 'load.sh':\n"
+                    "    sys.stdout.write(os.environ['FAKE_LOAD_OUT'])\n"
+                    "    raise SystemExit(int(os.environ['FAKE_LOAD_RC']))\n"
+                    "if name == 'pgo.sh' and args[:1] == ['merge']:\n"
+                    "    pgo_dir = pathlib.Path(os.environ['BENCH']) / 'pgo'\n"
+                    "    pgo_dir.mkdir(parents=True, exist_ok=True)\n"
+                    "    (pgo_dir / 'merged.profdata').write_bytes(b'arm64-profdata')\n"
+                    "    (pgo_dir / 'pgo.json').write_text('{\"target\": \"aarch64-unknown-linux-gnu\"}\\n')\n"
+                    "print('ok')\n"
+                )
+                wrapper = '#!/usr/bin/env bash\nexec "$FAKE_PYTHON" "$FAKE_DISPATCHER" "$(basename "$0")" "$@"\n'
+                for script_name in ("pgo.sh", "probe.sh", "load.sh", "target.sh"):
+                    path = box_dir / script_name
+                    path.write_text(wrapper)
+                    path.chmod(0o755)
 
-                def fake_runner(argv, *, env, capture_output, text, timeout, check, _seen=seen, _bench=bench, _case=case):
-                    script_name = Path(argv[1]).name
-                    _seen.append((script_name, argv[2:], env.get("DB_HOST"), env.get("OTEL_TRACES_SAMPLER"), env.get("PGO_SHA")))
-                    if script_name == "probe.sh" and _case["probe_rc"] != 0:
-                        return subprocess.CompletedProcess(argv, _case["probe_rc"], stdout="", stderr="probe mismatch")
-                    if script_name == "load.sh":
-                        return subprocess.CompletedProcess(argv, _case["load_rc"], stdout=_case["load_out"], stderr="")
-                    if script_name == "pgo.sh" and argv[2] == "merge":
-                        (_bench / "pgo").mkdir(parents=True, exist_ok=True)
-                        (_bench / "pgo/merged.profdata").write_bytes(b"arm64-profdata")
-                        (_bench / "pgo/pgo.json").write_text('{"target": "aarch64-unknown-linux-gnu"}\n')
-                    return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
-
-                with mock.patch.dict(os.environ, {"BENCH": str(bench)}), mock.patch("rig.pgo.subprocess.run", side_effect=fake_runner):
+                env_patch = {
+                    "BENCH": str(bench),
+                    "FAKE_LOG": str(log_file),
+                    "FAKE_PYTHON": sys.executable,
+                    "FAKE_DISPATCHER": str(dispatcher),
+                    "FAKE_PROBE_RC": str(case["probe_rc"]),
+                    "FAKE_LOAD_RC": str(case["load_rc"]),
+                    "FAKE_LOAD_OUT": case["load_out"],
+                }
+                with mock.patch.dict(os.environ, env_patch):
                     if case["error"]:
                         with self.assertRaisesRegex(RuntimeError, case["error"]):
                             run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root)
                     else:
                         run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root)
+                seen = [json.loads(line) for line in log_file.read_text().splitlines()]
                 self.assertEqual((out / "merged.profdata").exists(), case["expect_copied"])
                 self.assertEqual((out / "pgo.json").exists(), case["expect_copied"])
                 # Target stop always ran in finally even when probe or load failed.
-                self.assertTrue(any(name == "target.sh" and args[:2] == ["stop", "pgo-db-rapira-dispatcher"] for name, args, *_ in seen))
+                self.assertTrue(any(entry["script"] == "target.sh" and entry["args"][:2] == ["stop", "pgo-db-rapira-dispatcher"] for entry in seen))
                 if not case["error"]:
-                    starts = [entry for entry in seen if entry[0] == "pgo.sh" and entry[1][0] == "start"]
-                    self.assertEqual(starts[0][2], "127.0.0.1")
-                    self.assertEqual(starts[0][3], "always_on")
-                    self.assertEqual(starts[0][4], "a" * 40)
-                    loads = [entry[1] for entry in seen if entry[0] == "load.sh"]
+                    starts = [entry for entry in seen if entry["script"] == "pgo.sh" and entry["args"][0] == "start"]
+                    self.assertEqual(starts[0]["db_host"], "127.0.0.1")
+                    self.assertEqual(starts[0]["sampler"], "always_on")
+                    self.assertEqual(starts[0]["pgo_sha"], "a" * 40)
+                    loads = [entry["args"] for entry in seen if entry["script"] == "load.sh"]
                     self.assertEqual(loads[0][0], "wrk")
                     self.assertEqual(loads[0][-1], "apps/db/load.lua")
                     self.assertEqual(loads[1][0], "h2load")
                     self.assertEqual(loads[1][2], "8000")
-                    merges = [entry[1] for entry in seen if entry[0] == "pgo.sh" and entry[1][0] == "merge"]
+                    merges = [entry["args"] for entry in seen if entry["script"] == "pgo.sh" and entry["args"][0] == "merge"]
                     self.assertEqual(merges, [["merge", "grpc,http1", "db-rapira-dispatcher", "grpc-rapira"]])
 
     def test_run_local_pgo_validation(self):
@@ -1342,3 +1374,55 @@ class FetchPgoTest(unittest.TestCase):
             self.assertEqual(Path(got_profdata), profdata.resolve())
             self.assertEqual(Path(got_prov), out.resolve())
             self.assertEqual(json.loads(out.read_text())["source"], "local")
+
+
+class FetchBytesAndWriteLoaderTest(unittest.TestCase):
+    def test_fetch_bytes_retry_policy(self):
+        import urllib.error
+
+        class FakeResponse:
+            def __init__(self, body: bytes):
+                self.body = body
+
+            def read(self) -> bytes:
+                return self.body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        def http_err(code: int) -> urllib.error.HTTPError:
+            return urllib.error.HTTPError("https://example.test/x", code, f"HTTP {code}", {}, io.BytesIO())
+
+        cases = [
+            {"name": "200 returns immediately", "seq": [FakeResponse(b"ok")], "result": b"ok", "calls": 1, "sleeps": []},
+            {"name": "404 fails immediately without retry", "seq": [http_err(404)], "error_code": 404, "calls": 1, "sleeps": []},
+            {"name": "429 retries and succeeds", "seq": [http_err(429), FakeResponse(b"later")], "result": b"later", "calls": 2, "sleeps": [1]},
+            {"name": "503 retries until exhausted", "seq": [http_err(503), http_err(503), http_err(503)], "error_code": 503, "calls": 3, "sleeps": [1, 2]},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]):
+                sleeps = []
+                with mock.patch("box.helper.urllib.request.urlopen", side_effect=case["seq"]) as urlopen, \
+                        mock.patch("box.helper.time.sleep", side_effect=sleeps.append):
+                    if "error_code" in case:
+                        with self.assertRaises(urllib.error.HTTPError) as caught:
+                            helper._fetch_bytes("https://example.test/x", retries=3)
+                        self.assertEqual(caught.exception.code, case["error_code"])
+                    else:
+                        self.assertEqual(helper._fetch_bytes("https://example.test/x", retries=3), case["result"])
+                self.assertEqual(urlopen.call_count, case["calls"])
+                self.assertEqual(sleeps, case["sleeps"])
+
+    def test_write_loader_writes_expected_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "nested/loader.json"
+            helper.write_loader(out, "12345", "44a94c1", "wrk 4.0.0", "h2load nghttp2/1.68.0")
+            self.assertEqual(json.loads(out.read_text()), {
+                "instance_id": "12345",
+                "wrk2_commit": "44a94c1",
+                "wrk2_version": "wrk 4.0.0",
+                "h2load_version": "h2load nghttp2/1.68.0",
+            })

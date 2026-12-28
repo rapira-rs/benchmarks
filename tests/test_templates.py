@@ -1,5 +1,7 @@
 """Tests of the rapira config templates, php.ini, target registry paths, and expected body files."""
 
+import configparser
+import json
 import subprocess
 import tempfile
 import tomllib
@@ -226,6 +228,7 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_db_php_handlers_match_expected_bodies(self):
+        rows_json = json.dumps(db_fixtures.FORTUNES)
         php_code = (
             'require "apps/db/common.php";'
             'if (db_clamp_id(0) !== 1 || db_clamp_id(1) !== 1 || db_clamp_id(10001) !== 10000) exit(20);'
@@ -239,27 +242,23 @@ class TemplateTests(unittest.TestCase):
             '};'
             'if (db_handle_world(["world" => $stmt], 1) !== file_get_contents("apps/db/expect/db.json")) exit(23);'
             'if (db_handle_queries(["world" => $stmt], 5, 1) !== file_get_contents("apps/db/expect/queries.json")) exit(24);'
-            '$sql = file_get_contents("apps/db/schema.sql");'
-            'preg_match_all("/\\((\\d+), \'((?:[^\']|\'\')*)\'\\)/", $sql, $m, PREG_SET_ORDER);'
             '$rows = [];'
-            'foreach ($m as $hit) { $rows[(int) $hit[1]] = str_replace("\'\'", "\'", $hit[2]); }'
+            'foreach (json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR) as $k => $v) { $rows[(int) $k] = $v; }'
             'if (count($rows) !== 12) exit(25);'
             'if (db_fortunes_html($rows) !== file_get_contents("apps/db/expect/fortunes.html")) exit(26);'
         )
-        proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
+        proc = subprocess.run(["php", "-r", php_code, "--", rows_json], cwd=REPO, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_php_ini_settings(self):
-        lines = [
-            line.strip()
-            for line in (REPO / "servers/php.ini").read_text().splitlines()
-            if line.strip() and not line.strip().startswith(";")
-        ]
-        settings = dict(line.split("=", 1) for line in lines)
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string("[ini]\n" + (REPO / "servers/php.ini").read_text())
+        settings = parser["ini"]
         self.assertEqual(settings["opcache.enable"], "1")
         self.assertEqual(settings["opcache.enable_cli"], "1")
         self.assertEqual(settings["opcache.validate_timestamps"], "0")
         self.assertEqual(settings["opcache.memory_consumption"], "256")
+        self.assertEqual(settings["opcache.jit"], "disable")
         self.assertEqual(settings["display_errors"], "0")
         self.assertEqual(settings["log_errors"], "1")
 

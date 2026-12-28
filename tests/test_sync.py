@@ -9,7 +9,7 @@ from unittest import mock
 
 from rig.__main__ import main
 from rig.ssh import SshError
-from tests.test_bench import RIG
+from tests.helpers import RIG
 
 SYNC_CASES = [
     {

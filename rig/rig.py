@@ -1,8 +1,10 @@
 """The rig from the terraform outputs and provisioning."""
 
+import ipaddress
 import json
 import shlex
 import subprocess
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,6 +62,92 @@ def from_terraform(tf_dir: Path) -> Rig:
         db=db,
         db_type=db_type,
     )
+
+
+def _gcloud_json(project: str, args: list[str]) -> object:
+    proc = subprocess.run(["gcloud", f"--project={project}", *args], capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"gcloud failed: {detail}")
+    return json.loads(proc.stdout)
+
+
+def _fetch_operator_ipv4() -> str:
+    request = urllib.request.Request("https://api.ipify.org", headers={"User-Agent": "rapira-benchmarks"})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        text = response.read().decode("ascii").strip()
+    return str(ipaddress.IPv4Address(text))
+
+
+def check_quota_and_write_tfvars(
+    *,
+    tf_dir: Path,
+    project: str,
+    region: str,
+    zone: str,
+    rig_name: str,
+    server_type: str,
+    loader_type: str,
+    loader_count: int,
+    enable_db: bool,
+    db_type: str,
+    ttl_minutes: int,
+    image: str = "",
+) -> Path:
+    """Validate regional CPU quota and atomically write terraform/rig.auto.tfvars.json."""
+    wanted = [(server_type, 1), (loader_type, loader_count)]
+    if enable_db:
+        wanted.append((db_type, 1))
+    cpus_by_type: dict[str, int] = {}
+    for machine_type, _ in wanted:
+        if machine_type in cpus_by_type:
+            continue
+        doc = _gcloud_json(project, ["compute", "machine-types", "describe", machine_type, f"--zone={zone}", "--format=json(guestCpus)"])
+        guest_cpus = int(doc["guestCpus"])
+        if guest_cpus < 1:
+            raise ValueError(f"unknown machine type {machine_type} in {zone}")
+        cpus_by_type[machine_type] = guest_cpus
+
+    region_doc = _gcloud_json(project, ["compute", "regions", "describe", region, "--format=json(quotas)"])
+    available = {item["metric"]: int(item["limit"] - item["usage"]) for item in region_doc.get("quotas", [])}
+    need: dict[str, int] = {}
+    for machine_type, count in wanted:
+        family_metric = machine_type.split("-", 1)[0].upper() + "_CPUS"
+        pool = family_metric if family_metric in available else "CPUS"
+        need[pool] = need.get(pool, 0) + cpus_by_type[machine_type] * count
+    for metric, required in need.items():
+        if metric not in available:
+            raise RuntimeError(f"could not read {metric} quota in {region}")
+        if required > available[metric]:
+            raise RuntimeError(f"the rig needs {required} vCPUs in {metric}, {available[metric]} available in {region}")
+
+    ip = _fetch_operator_ipv4()
+    tfvars: dict[str, object] = {
+        "project_id": project,
+        "region": region,
+        "zone": zone,
+        "rig_name": rig_name,
+        "server_machine_type": server_type,
+        "loader_machine_type": loader_type,
+        "loader_count": loader_count,
+        "enable_db": enable_db,
+        "db_machine_type": db_type,
+        "ttl_minutes": ttl_minutes,
+        "ssh_cidr": f"{ip}/32",
+    }
+    if image:
+        tfvars["image"] = image
+    out_path = tf_dir / "rig.auto.tfvars.json"
+    tmp_path = tf_dir / ".rig.auto.tfvars.json.tmp"
+    try:
+        tmp_path.write_text(json.dumps(tfvars, indent=2) + "\n")
+        tmp_path.replace(out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    stale = tf_dir / "rig.auto.tfvars"
+    stale.unlink(missing_ok=True)
+    return out_path
 
 
 def stage_pgo_profile(server: Host, pgo_profile: Path, client: SshClient) -> str:
