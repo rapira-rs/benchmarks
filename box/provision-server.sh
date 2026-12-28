@@ -5,11 +5,12 @@
 #   NIGHTLY         sha7 of a build on the nightly release of the core repository. REF is then ignored.
 #   NIGHTLY_DIR     optional directory with the captured archive, checksum, and nightly.json.
 #   REF             a ref to build on the box when NIGHTLY is empty: a branch, a tag, a sha, or pr/N.
-#   BASE            sha7 of the base build on the binaries release of this repository. Required.
+#   BASE            sha7 of the base build on the binaries release of this repository. Required unless PGO_ONLY=1.
 #   BASE_DIR        optional directory with the captured base archive, checksum, and base.json.
 #   WITH_GRPC       1 installs Composer and the PHP protobuf runtime for the gRPC target.
 #   FRAME_POINTERS  1 builds rapira with frame pointers for a perf session.
 #   PGO             1 (default) applies a published PGO profile to REF builds; 0 disables PGO.
+#   PGO_ONLY        1 skips installing BASE when collecting only a PGO profile.
 #   PGO_PROFILE     optional path to a local merged.profdata file on the box instead of fetching.
 #
 # Results:
@@ -31,6 +32,7 @@ BASE_DIR=${BASE_DIR:-}
 WITH_GRPC=${WITH_GRPC:-0}
 FRAME_POINTERS=${FRAME_POINTERS:-0}
 PGO=${PGO:-1}
+PGO_ONLY=${PGO_ONLY:-0}
 PGO_PROFILE=${PGO_PROFILE:-}
 CORE_SLUG=${CORE_SLUG:-rapira-rs/rapira}
 CORE_REPO=${CORE_REPO:-https://github.com/$CORE_SLUG}
@@ -48,23 +50,19 @@ install_packages() {
     pkgs="$pkgs clang clang-devel gcc make cmake git perf"
   fi
   if [ "$WITH_GRPC" = 1 ]; then
-    pkgs="$pkgs composer unzip git"
+    pkgs="$pkgs composer unzip"
+    if [ -n "$NIGHTLY" ]; then
+      pkgs="$pkgs git"
+    fi
   fi
   # shellcheck disable=SC2086
   sudo dnf -y install $pkgs
 }
 
 system_knobs() {
-  sudo tee /etc/sysctl.d/90-rapira-bench.conf >/dev/null <<'CONF'
-kernel.perf_event_paranoid = -1
-kernel.kptr_restrict = 0
-net.core.somaxconn = 65535
-CONF
-  sudo sysctl -q -p /etc/sysctl.d/90-rapira-bench.conf
-  sudo tee /etc/security/limits.d/90-rapira-bench.conf >/dev/null <<'CONF'
-fedora soft nofile 1048576
-fedora hard nofile 1048576
-CONF
+  apply_system_knobs \
+    $'kernel.perf_event_paranoid = -1\nkernel.kptr_restrict = 0\nnet.core.somaxconn = 65535' \
+    $'fedora soft nofile 1048576\nfedora hard nofile 1048576'
 }
 
 # record_version NAME TEXT stores one version line in $BENCH/versions.json.
@@ -96,9 +94,11 @@ install_asset() {
     curl -fsSL --retry 3 -o "$dl/$asset" "$url/$asset"
     curl -fsSL --retry 3 -o "$dl/$sums" "$url/$sums"
   fi
-  (cd "$dl" && awk -v name="$asset" '$2 == name' "$sums" | sha256sum -c -)
+  (cd "$dl" && awk -v name="$asset" '$2 == name || $2 == "*" name' "$sums" | sha256sum -c -)
   tar -xzf "$dl/$asset" -C "$dir" --strip-components=1
-  if ldd "$dir/bin/rapira" 2>/dev/null | grep -F 'not found'; then
+  local ldd_out
+  ldd_out=$(ldd "$dir/bin/rapira") || die "ldd failed for $dir/bin/rapira"
+  if grep -F 'not found' <<<"$ldd_out"; then
     echo "ERROR: $dir/bin/rapira has missing libraries" >&2
     exit 1
   fi
@@ -211,10 +211,9 @@ build_server() {
     exit 1
   fi
   if [ ! -x "$HOME/.cargo/bin/cargo" ]; then
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
   fi
-  # shellcheck disable=SC1091
-  . "$HOME/.cargo/env"
+  load_cargo_env
   if [ ! -d "$CORE/.git" ]; then
     git clone "$CORE_REPO" "$CORE"
   fi
@@ -223,7 +222,6 @@ build_server() {
   sha7=$(git -C "$CORE" rev-parse --short=7 "$sha")
   git -C "$CORE" checkout -q "$sha"
   pgo_resolved=$(resolve_pgo "$CORE" "$HOME/pgo-cache")
-  ensure_php_zts
   pgo_profdata=""
   pgo_json=""
   pgo_sha256=""
@@ -252,7 +250,7 @@ main() {
   if [ -z "$NIGHTLY" ] && [ -z "$REF" ]; then
     die "set NIGHTLY=<sha7> or REF=<branch, tag, sha, or pr/N>"
   fi
-  if [ -z "$BASE" ]; then
+  if [ "$PGO_ONLY" != 1 ] && [ -z "$BASE" ]; then
     die "set BASE=<sha7> of a build on the binaries release"
   fi
 
@@ -267,15 +265,20 @@ main() {
   rm -f "$BENCH/versions.json" "$BENCH/meta.json"
   install -m 0644 "$RIG/servers/php.ini" "$BENCH/php.ini"
   # box/lib.sh exports PHPRC=$BENCH/php.ini and PHP_INI_SCAN_DIR="", so PHP loads only $BENCH/php.ini.
-  local ini
-  ini=$(php -r 'echo ini_get("opcache.enable_cli"), " ", ini_get("opcache.validate_timestamps"), " ", ini_get("opcache.memory_consumption"), " ", ini_get("display_errors");')
-  if [ "$ini" != "1 0 256 0" ]; then
-    die "effective php.ini values are $ini, expected 1 0 256 0"
+  local ini_bin=php ini
+  if [ -z "$NIGHTLY" ] && [ -x "$PHP_ZTS_PREFIX/bin/php" ]; then
+    ini_bin=$PHP_ZTS_PREFIX/bin/php
+  fi
+  ini=$("$ini_bin" -r 'echo ini_get("opcache.enable"), " ", ini_get("opcache.enable_cli"), " ", ini_get("opcache.validate_timestamps"), " ", ini_get("opcache.memory_consumption"), " ", ini_get("opcache.jit"), " ", ini_get("display_errors"), " ", ini_get("log_errors");')
+  if [ "$ini" != "1 1 0 256 disable 0 1" ]; then
+    die "effective php.ini values are $ini, expected 1 1 0 256 disable 0 1"
   fi
 
-  # The base comes first, so a base that is not in the cache fails before a long server build.
-  echo "==> rapira base $BASE"
-  install_base
+  if [ "$PGO_ONLY" != 1 ]; then
+    # The base comes first, so a base that is not in the cache fails before a long server build.
+    echo "==> rapira base $BASE"
+    install_base
+  fi
   if [ -n "$NIGHTLY" ]; then
     echo "==> rapira nightly $NIGHTLY"
     install_nightly

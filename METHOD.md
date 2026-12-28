@@ -17,7 +17,7 @@ This document defines how the rig measures each target, calculates summary delta
 - Run one target at a time on the server and send all load traffic to the server internal IPv4 address.
 - Measure both builds in one run on the same instances. Provisioning installs the new build under `/opt/bench/rapira/<sha7>` and the base build under `/opt/bench/rapira/base-<sha7>`, so A/A runs still use two separate binary paths.
 - Compare builds only within one run. Different VM instances can shift absolute throughput by roughly 10% for the same binary (see [NOTES.md](NOTES.md)).
-- Start a fresh Rapira process tree for each cell with the process count of the stage kind. `box/target.sh` verifies the listening binary path, probe response, and exact worker count.
+- Start a fresh Rapira ZTS process for each cell with the worker thread count of the stage kind (`workers` in the rendered TOML config). `box/target.sh` verifies the listening binary path, probe response, and exact worker thread count.
 - Load only `servers/php.ini` in every PHP process. `box/lib.sh` exports `PHPRC=/opt/bench/php.ini` and `PHP_INI_SCAN_DIR=""` so Fedora `/etc/php.d` files do not override settings. The run file records the `php.ini` text.
 - Note that `REF` and `make sync` builds link the server-built ZTS PHP 8.6 embed library and apply a published PGO profile by default (`PGO=1`, overridable with `PGO=0` or `PGO_PROFILE`), while `BASE` loads `libphp` from its cached tarball. Every `rapira-bench-run/4` file records `pgo` provenance from `share/rapira/pgo.json` on both `rapira` and `base` (`null` for non-PGO builds). Use `NIGHTLY` with matching PHP builds, PGO state, and worker models for clean A/B comparisons between two Rapira builds.
 - Pin `IMAGE` for multi-day benchmark series so every run uses the same Fedora image and kernel.
@@ -120,7 +120,8 @@ A voided cell has null measured numbers, empty `loaders`, empty `flags`, and a `
 - Any `status` error occurs on a `rate` cell, or the `status` error ratio exceeds 0.1% (`0.001`) on a `cap` cell.
 - A loader `gve` NIC drop or allocation-failure counter increases during the stage.
 - Snapshot, worker probe, or memory output is malformed.
-- Rapira writes any `WARN` or `ERROR` line to its log (`log.level = "warn"`).
+- Rapira writes any `WARN` or `ERROR` line (`log.level = "warn"`), or any PHP error line (`PHP Warning:`, `PHP Notice:`, `PHP Fatal error:`, `PHP Parse error:`, `PHP Recoverable fatal error:`, or `PHP Deprecated:`), to its log.
+- An `always_on` OpenTelemetry target stops with 0 recorded export POSTs on the local sink.
 - Any SSH command fails during the cell, or target stop fails.
 
 ## Run status
@@ -132,7 +133,7 @@ A run is `complete` when every planned cell ran (void cells are allowed). Two st
 
 ## Summary
 
-`rig/summary.py` computes paired deltas across rounds where both `base` and `new` cells are `ok` and free of disqualifying errors (historical `died` cells, transport errors, `rate` status errors, or `cap` status errors above 0.1%). Four measures are computed for each target:
+`rig/summary.py` computes paired deltas across rounds where both `base` and `new` cells are `ok` and free of disqualifying errors (transport errors, `rate` status errors, or `cap` status errors above 0.1%). Four measures are computed for each target:
 
 - `capacity`: `successful_rps` from `cap` cells (falls back to `achieved_rps` for older run files without `successful_rps`).
 - `p99`: `latency_us.p99` from `rate` cells, excluding any pair with `loader_skew`.
@@ -143,7 +144,7 @@ Each counted pair requires a positive `base` value; `p99`, `rss`, and `pss` also
 
 ## Reading the board
 
-The board loads `data/board.json` in one HTTP request (falling back to `data/index.json` only on HTTP 404) and displays `rapira-bench-run/3` and `rapira-bench-run/4` non-smoke runs. It ranks the latest run across workload categories (`capacity`, `p99`, and `rss`) and plots historical delta charts for continuity across all runs.
+The board loads `data/board.json` in one HTTP request and displays `rapira-bench-run/4` non-smoke runs. It ranks the latest run across workload categories (`capacity`, `p99`, and `rss`) and plots historical delta charts for continuity across all runs.
 
 Each point is the percent change of the `new` build against the active baseline build:
 

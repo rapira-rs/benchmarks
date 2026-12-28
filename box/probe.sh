@@ -8,14 +8,23 @@
 # Exits 1 on a request error or a mismatch. A mismatch prints the first differing byte on stderr.
 set -euo pipefail
 # shellcheck source=box/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+check_http_200() {
+  local headers=$1 url=$2
+  awk '
+    /^HTTP\// { code = $2 }
+    END { exit (code != "200") }
+  ' "$headers" || die "expected HTTP 200 for $url"
+}
+
 check_content_encoding() {
   local headers=$1 want=$2 url=$3
   awk -v want="$want" '
+    /^HTTP\// { found = 0; next }
     {
       line = tolower($0)
       sub(/\r$/, "", line)
@@ -33,7 +42,7 @@ probe_one() {
   local url=$1 expect_rel=$2 proto=$3 body=${4:-} method=${5:-} content_type=${6:-} encoding=${7:-}
   local expect
   expect=$(rig_path "$expect_rel")
-  local opts=(-s -f -m 5)
+  local opts=(-sS -f -m 5)
   case "$proto" in
   http1) opts+=(--http1.1) ;;
   grpc) opts+=(--http2-prior-knowledge -X POST -H 'content-type: application/grpc' -H 'te: trailers' -H 'grpc-accept-encoding: identity') ;;
@@ -53,6 +62,7 @@ probe_one() {
   fi
   rm -f "$tmp/headers" "$tmp/body" "$tmp/plain"
   curl "${opts[@]}" --dump-header "$tmp/headers" -o "$tmp/body" "$url" || die "curl failed for $url"
+  check_http_200 "$tmp/headers" "$url"
   local actual=$tmp/body
   if [ -n "$encoding" ]; then
     check_content_encoding "$tmp/headers" "$encoding" "$url"
@@ -63,10 +73,10 @@ probe_one() {
   if [ "$proto" = grpc ]; then
     # gRPC requires status in trailers: https://raw.githubusercontent.com/grpc/grpc/master/doc/PROTOCOL-HTTP2.md
     awk '
-      /^HTTP\// { trailers = 0; status = ""; next }
+      /^HTTP\// { trailers = 0; st = ""; next }
       /^\r?$/ { trailers = 1; next }
-      trailers && /^grpc-status:/ { status = $0 }
-      END { exit (status !~ /^grpc-status: 0\r?$/) }
+      trailers && tolower($0) ~ /^grpc-status:/ { st = tolower($0) }
+      END { exit (st !~ /^grpc-status:[ \t]*0[ \t]*\r?$/) }
     ' "$tmp/headers" || die "missing or nonzero final grpc-status for $url"
   fi
 }

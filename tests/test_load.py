@@ -322,35 +322,44 @@ class Wrk2ReportTest(unittest.TestCase):
                 self.assertTrue(out.startswith("RESULT "))
                 self.assertEqual(json.loads(out[len("RESULT "):]), case["result"])
 
-    def test_web_script_cycles_twenty_requests_and_prints_result(self):
-        harness = textwrap.dedent("""\
-            wrk = {}
+    def _run_script_cycle(self, script_path, lua_format_body):
+        harness = textwrap.dedent(f"""\
+            wrk = {{}}
             function wrk.format(method, path, headers, body)
-              local ct = headers and headers["Content-Type"] or ""
-              local ae = headers and headers["Accept-Encoding"] or ""
-              return table.concat({method, path, ct, ae, tostring(body and #body or 0)}, "|")
+              {lua_format_body}
             end
             dofile(arg[1])
-            init({})
+            init({{}})
             for i = 1, 21 do
               io.write("REQ " .. request() .. "\\n")
             end
-            local latency = { mean = 500, max = 1000 }
+            local latency = {{ mean = 500, max = 1000 }}
             function latency:percentile(p) return 500 end
-            done({ duration = 10000000, requests = 2000, bytes = 100000,
-              errors = { connect = 0, read = 0, write = 0, status = 0, timeout = 0 } }, latency, nil)
+            done({{ duration = 10000000, requests = 2000, bytes = 100000,
+              errors = {{ connect = 0, read = 0, write = 0, status = 0, timeout = 0 }} }}, latency, nil)
             """)
-        script = self.dir / "web_harness.lua"
+        script = self.dir / f"{script_path.parent.name}_harness.lua"
         script.write_text(harness)
-        proc = subprocess.run(["luajit", str(script), str(ROOT / "apps/web/load.lua")], capture_output=True, text=True, timeout=30, check=False)
+        proc = subprocess.run(["luajit", str(script), str(script_path)], capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         lines = proc.stdout.splitlines()
         reqs = [line[4:] for line in lines if line.startswith("REQ ")]
         self.assertEqual(len(reqs), 21)
         self.assertEqual(reqs[0], reqs[20])
+        result_lines = [line for line in lines if line.startswith("RESULT ")]
+        self.assertEqual(len(result_lines), 1)
+        self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
+        return reqs[:20]
+
+    def test_web_script_cycles_twenty_requests_and_prints_result(self):
+        cycle = self._run_script_cycle(
+            ROOT / "apps/web/load.lua",
+            'local ct = headers and headers["Content-Type"] or ""\n'
+            '  local ae = headers and headers["Accept-Encoding"] or ""\n'
+            '  return table.concat({method, path, ct, ae, tostring(body and #body or 0)}, "|")',
+        )
         echo_len = len((ROOT / "apps/web/echo.json").read_bytes())
         upload_len = len((ROOT / "apps/web/upload.multipart").read_bytes())
-        cycle = reqs[:20]
         self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/api/item?id=")), 6)
         self.assertEqual(sum(1 for r in cycle if r == f"POST|/api/echo|application/json||{echo_len}"), 4)
         self.assertEqual(sum(1 for r in cycle if r == f"POST|/api/upload|multipart/form-data; boundary=----RapiraBenchBoundary||{upload_len}"), 2)
@@ -358,41 +367,12 @@ class Wrk2ReportTest(unittest.TestCase):
         self.assertEqual(sum(1 for r in cycle if r == "GET|/api/feed||zstd|0"), 1)
         self.assertEqual(sum(1 for r in cycle if r == "GET|/assets/app.css|||0"), 2)
         self.assertEqual(sum(1 for r in cycle if r == "GET|/assets/app.css||gzip|0"), 2)
-        result_lines = [line for line in lines if line.startswith("RESULT ")]
-        self.assertEqual(len(result_lines), 1)
-        self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
 
     def test_db_script_cycles_twenty_requests_and_prints_result(self):
-        harness = textwrap.dedent("""\
-            wrk = {}
-            function wrk.format(method, path, headers, body)
-              return table.concat({method, path}, "|")
-            end
-            dofile(arg[1])
-            init({})
-            for i = 1, 21 do
-              io.write("REQ " .. request() .. "\\n")
-            end
-            local latency = { mean = 500, max = 1000 }
-            function latency:percentile(p) return 500 end
-            done({ duration = 10000000, requests = 2000, bytes = 100000,
-              errors = { connect = 0, read = 0, write = 0, status = 0, timeout = 0 } }, latency, nil)
-            """)
-        script = self.dir / "db_harness.lua"
-        script.write_text(harness)
-        proc = subprocess.run(["luajit", str(script), str(ROOT / "apps/db/load.lua")], capture_output=True, text=True, timeout=30, check=False)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        lines = proc.stdout.splitlines()
-        reqs = [line[4:] for line in lines if line.startswith("REQ ")]
-        self.assertEqual(len(reqs), 21)
-        self.assertEqual(reqs[0], reqs[20])
-        cycle = reqs[:20]
+        cycle = self._run_script_cycle(ROOT / "apps/db/load.lua", 'return table.concat({method, path}, "|")')
         self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/db?id=")), 8)
         self.assertEqual(sum(1 for r in cycle if r.startswith("GET|/queries?queries=5&seed=")), 6)
         self.assertEqual(sum(1 for r in cycle if r == "GET|/fortunes"), 6)
-        result_lines = [line for line in lines if line.startswith("RESULT ")]
-        self.assertEqual(len(result_lines), 1)
-        self.assertEqual(json.loads(result_lines[0][len("RESULT "):])["requests"], 2000)
 
 
 if __name__ == "__main__":

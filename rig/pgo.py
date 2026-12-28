@@ -10,11 +10,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
 
+from rig import write_json_atomic
 from rig.bench import (
     BENCH_DIR,
     LEAD_S,
@@ -26,6 +28,7 @@ from rig.bench import (
     counted_s,
     load_jobs,
     plan_run,
+    probe_args,
     probe_cmd,
     start_env_prefix,
 )
@@ -33,13 +36,20 @@ from rig.merge import merge, parse_result
 from rig.registry import Suite, Target
 from rig.rig import Rig
 from rig.ssh import SshError
-from rig.summary import CAP_STATUS_ERROR_RATIO, TRANSPORT_ERROR_KEYS
+from rig.summary import TRANSPORT_ERROR_KEYS, cap_status_error_exceeded
 
 PGO_DIR = f"{BENCH_DIR}/pgo"
 # The ssh timeout of the instrumented build, the package and toolchain installs included.
 BUILD_S = 900
 LOCAL_BUILD_S = 1500
 LOCAL_LEAD_S = 1
+LOCAL_DURATION_S = 10
+LOCAL_WARMUP_S = 2
+LOCAL_WORKERS = 4
+LOCAL_HTTP_CONNS = 64
+LOCAL_GRPC_CONNS = 16
+LOCAL_GRPC_STREAMS = 16
+LOCAL_GRPC_RATE = 8000
 FILES = ("merged.profdata", "pgo.json")
 CLOCK_CMD = "python3 -c 'import time; print(f\"{time.time():.3f}\")'"
 INDEX_SCHEMA = "rapira-pgo-index/1"
@@ -71,7 +81,7 @@ def _check_pgo_result(target_name: str, records: dict, window_s: int) -> None:
     total_requests = sum(record.requests for record in records.values())
     # Allow the cap status-error ratio so cancelled h2load streams at window end do not abort PGO.
     if status_err > 0:
-        if total_requests == 0 or status_err / total_requests > CAP_STATUS_ERROR_RATIO:
+        if cap_status_error_exceeded(status_err, total_requests):
             raise RuntimeError(f"pgo {target_name}: status error rate {status_err}/{total_requests}")
         print(f"==> pgo {target_name}: {status_err}/{total_requests} status errors")
     if merged.successful_rps <= 0:
@@ -92,6 +102,7 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
         procs = stage.workers_for(target.name, server_vcpus)
         start_cmd = start_env_prefix(rig, target) + box_cmd("pgo.sh", "start", tag, procs, *target.start)
         boxes.run(rig.server, start_cmd)
+        failed = False
         try:
             probes = boxes.run_many([(loader, probe_cmd(target, base_url)) for loader in rig.loaders], timeout=SNAPSHOT_TIMEOUT_S)
             for loader, out in zip(rig.loaders, probes):
@@ -105,8 +116,16 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
                     raise out
                 records[loader.name] = parse_result(out, loader.name)
             _check_pgo_result(target.name, records, counted_s(target, stage))
+        except BaseException:
+            failed = True
+            raise
         finally:
-            boxes.run(rig.server, box_cmd("target.sh", "stop", tag))
+            try:
+                boxes.run(rig.server, box_cmd("target.sh", "stop", tag))
+            except SshError as stop_exc:
+                if not failed:
+                    raise
+                print(f"==> pgo {target.name}: stop failed after error: {stop_exc}", file=sys.stderr)
     protos = ",".join(sorted({target.proto for target in suite.targets}))
     boxes.run(rig.server, box_cmd("pgo.sh", "merge", protos, *(target.name for target in suite.targets)))
     for name in FILES:
@@ -114,81 +133,39 @@ def run_pgo(rig: Rig, suite: Suite, boxes: Boxes, out_dir: Path, *, server_vcpus
 
 
 def _run_local(argv: list[str], *, env: dict[str, str], timeout: int) -> str:
-    proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+    try:
+        proc = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"local command timed out after {timeout} s: {' '.join(argv)}") from exc
     if proc.returncode != 0:
         detail = "\n".join(part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip())
         raise RuntimeError(f"local command failed (exit {proc.returncode}): {' '.join(argv)}\n{detail}")
     return proc.stdout
 
 
-def _local_probe_argv(rig_dir: Path, target: Target, base_url: str) -> list[str]:
-    probe_sh = str(rig_dir / "box/probe.sh")
-    if target.probes:
-        return ["bash", probe_sh, "manifest", base_url, target.probes]
-    argv = ["bash", probe_sh, base_url + target.url, target.expect, target.proto]
-    if target.body:
-        argv.append(target.body)
-    return argv
-
-
-def _local_load_argv(
-    rig_dir: Path,
-    target: Target,
-    base_url: str,
-    *,
-    epoch: str,
-    warmup_s: int,
-    duration_s: int,
-    workers: int,
-    http_conns: int,
-    grpc_conns: int,
-    grpc_streams: int,
-    grpc_rate: int,
-) -> list[str]:
+def _local_load_argv(rig_dir: Path, target: Target, base_url: str, *, epoch: str) -> list[str]:
     load_sh = str(rig_dir / "box/load.sh")
     url = base_url + target.url
     if target.proto == "http1":
-        threads = min(workers, http_conns)
-        argv = ["bash", load_sh, "wrk", epoch, str(threads), str(http_conns), str(warmup_s), str(duration_s), url]
+        threads = min(LOCAL_WORKERS, LOCAL_HTTP_CONNS)
+        argv = ["bash", load_sh, "wrk", epoch, str(threads), str(LOCAL_HTTP_CONNS), str(LOCAL_WARMUP_S), str(LOCAL_DURATION_S), url]
         if target.script:
             argv.append(target.script)
         return argv
-    threads = min(workers, grpc_conns)
+    threads = min(LOCAL_WORKERS, LOCAL_GRPC_CONNS)
     return [
-        "bash", load_sh, "h2load", epoch, str(grpc_rate), str(threads), str(grpc_conns),
-        str(grpc_streams), str(warmup_s), str(duration_s), url, target.body,
+        "bash", load_sh, "h2load", epoch, str(LOCAL_GRPC_RATE), str(threads), str(LOCAL_GRPC_CONNS),
+        str(LOCAL_GRPC_STREAMS), str(LOCAL_WARMUP_S), str(LOCAL_DURATION_S), url, target.body,
     ]
 
 
-def run_local_pgo(
-    suite: Suite,
-    out_dir: Path,
-    *,
-    sha: str,
-    rig_dir: Path,
-    bench_dir: Path = Path(BENCH_DIR),
-    duration_s: int = 10,
-    warmup_s: int = 2,
-    workers: int = 4,
-    http_conns: int = 64,
-    grpc_conns: int = 16,
-    grpc_streams: int = 16,
-    grpc_rate: int = 8000,
-) -> None:
+def run_local_pgo(suite: Suite, out_dir: Path, *, sha: str, rig_dir: Path) -> None:
     """Collect a native PGO profile on the local host for every target in suite and copy FILES to out_dir."""
     if not COMMIT_RE.fullmatch(sha):
         raise ValueError(f"invalid PGO commit sha {sha!r}")
-    if duration_s < 1:
-        raise ValueError("duration_s must be at least 1")
-    if warmup_s < 0:
-        raise ValueError("warmup_s must not be negative")
-    if workers < 1 or http_conns < 1 or grpc_conns < 1 or grpc_streams < 1:
-        raise ValueError("workers, connections, and streams must be at least 1")
-    if grpc_rate < grpc_conns or grpc_rate % grpc_conns != 0:
-        raise ValueError(f"grpc_rate {grpc_rate} must be a positive multiple of grpc_conns {grpc_conns}")
 
     resolved_rig = rig_dir.resolve()
-    resolved_bench = bench_dir.resolve()
+    resolved_bench = Path(os.environ.get("BENCH", BENCH_DIR)).resolve()
     base_env = {**os.environ, "BENCH": str(resolved_bench), "RIG": str(resolved_rig), "PGO_SHA": sha}
     pgo_sh = str(resolved_rig / "box/pgo.sh")
     target_sh = str(resolved_rig / "box/target.sh")
@@ -202,28 +179,25 @@ def run_local_pgo(
         start_env = {**base_env, **target.env}
         if target.app == "db":
             start_env["DB_HOST"] = "127.0.0.1"
-        _run_local(["bash", pgo_sh, "start", tag, str(workers), *target.start], env=start_env, timeout=120)
+        _run_local(["bash", pgo_sh, "start", tag, str(LOCAL_WORKERS), *target.start], env=start_env, timeout=120)
+        failed = False
         try:
-            _run_local(_local_probe_argv(resolved_rig, target, base_url), env=base_env, timeout=SNAPSHOT_TIMEOUT_S)
+            _run_local(["bash", str(resolved_rig / "box/probe.sh"), *probe_args(target, base_url)], env=base_env, timeout=SNAPSHOT_TIMEOUT_S)
             epoch = f"{time.time() + LOCAL_LEAD_S:.3f}"
-            load_argv = _local_load_argv(
-                resolved_rig,
-                target,
-                base_url,
-                epoch=epoch,
-                warmup_s=warmup_s,
-                duration_s=duration_s,
-                workers=workers,
-                http_conns=http_conns,
-                grpc_conns=grpc_conns,
-                grpc_streams=grpc_streams,
-                grpc_rate=grpc_rate,
-            )
-            out = _run_local(load_argv, env=base_env, timeout=LOCAL_LEAD_S + warmup_s + duration_s + LOAD_SLACK_S)
-            window_s = warmup_s + duration_s if target.proto == "http1" else duration_s
+            load_argv = _local_load_argv(resolved_rig, target, base_url, epoch=epoch)
+            out = _run_local(load_argv, env=base_env, timeout=LOCAL_LEAD_S + LOCAL_WARMUP_S + LOCAL_DURATION_S + LOAD_SLACK_S)
+            window_s = LOCAL_WARMUP_S + LOCAL_DURATION_S if target.proto == "http1" else LOCAL_DURATION_S
             _check_pgo_result(target.name, {"local": parse_result(out, "local")}, window_s)
+        except BaseException:
+            failed = True
+            raise
         finally:
-            _run_local(["bash", target_sh, "stop", tag], env=base_env, timeout=90)
+            try:
+                _run_local(["bash", target_sh, "stop", tag], env=base_env, timeout=120)
+            except RuntimeError as stop_exc:
+                if not failed:
+                    raise
+                print(f"==> pgo {target.name}: stop failed after error: {stop_exc}", file=sys.stderr)
     protos = ",".join(sorted({target.proto for target in suite.targets}))
     _run_local(["bash", pgo_sh, "merge", protos, *(target.name for target in suite.targets)], env=base_env, timeout=300)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -390,13 +364,7 @@ def prepare_pgo_release(
     retained = _retain_profiles(profiles, keep=keep, keep_toolchains=keep_toolchains)
 
     index_doc = {"schema": INDEX_SCHEMA, "profiles": retained}
-    tmp_index = out_dir / f".{INDEX_NAME}.tmp"
-    try:
-        tmp_index.write_text(json.dumps(index_doc, indent=1) + "\n")
-        tmp_index.replace(out_dir / INDEX_NAME)
-    except BaseException:
-        tmp_index.unlink(missing_ok=True)
-        raise
+    write_json_atomic(out_dir / INDEX_NAME, index_doc, indent=1)
 
     kept_assets = {row["asset"] for row in retained}
     prune = sorted(

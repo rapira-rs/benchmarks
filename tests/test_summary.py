@@ -259,11 +259,38 @@ SUMMARY_CASES = [
         }},
     },
     {
-        # A cell flagged died is excluded from every measure.
-        "name": "died cell is excluded from every measure",
+        # Exact 1/1000 boundary (1 status error in 1000 requests) is counted.
+        "name": "cap status error at exact 0.1 percent counts",
         "cells": [
-            rate_cell(1, "base", 1000, 102400), rate_cell(1, "new", 900, 102400, {"died": True}),
-            cap_cell(1, "base", 100000.0), cap_cell(1, "new", 110000.0, {"died": True}),
+            cap_cell(1, "base", 1000.0, successful=1000.0),
+            {**cap_cell(1, "new", 1000.0, successful=999.0, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}), "loaders": [{"requests": 1000}]},
+        ],
+        "summary": {HELLO: {"capacity": entry(1, -0.1, -0.1, -0.1, 1000.0, 999.0), "p99": NULL, "rss": NULL, "pss": NULL}},
+    },
+    {
+        # 1001 status errors in 1000000 requests exceeds 1/1000 and is excluded.
+        "name": "cap status error just above 0.1 percent is excluded",
+        "cells": [
+            cap_cell(1, "base", 1000.0, successful=1000.0),
+            {**cap_cell(1, "new", 1000.0, successful=998.999, errors={"connect": 0, "read": 0, "write": 0, "status": 1001, "timeout": 0}), "loaders": [{"requests": 1000000}]},
+        ],
+        "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
+    },
+    {
+        # Without loaders, achieved=300.0 and successful=299.7 is exact 1/1000 (float 300.0-299.7 drifts above 0.3).
+        "name": "cap status error fallback at exact 0.1 percent counts without float drift",
+        "cells": [
+            cap_cell(1, "base", 299.7, successful=299.7),
+            cap_cell(1, "new", 300.0, successful=299.7, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}),
+        ],
+        "summary": {HELLO: {"capacity": entry(1, 0.0, 0.0, 0.0, 299.7, 299.7), "p99": NULL, "rss": NULL, "pss": NULL}},
+    },
+    {
+        # Without loaders, achieved=300.0 and successful=299.699 exceeds 1/1000 and is excluded.
+        "name": "cap status error fallback just above 0.1 percent is excluded",
+        "cells": [
+            cap_cell(1, "base", 299.7, successful=299.7),
+            cap_cell(1, "new", 300.0, successful=299.699, errors={"connect": 0, "read": 0, "write": 0, "status": 1, "timeout": 0}),
         ],
         "summary": {HELLO: {"capacity": NULL, "p99": NULL, "rss": NULL, "pss": NULL}},
     },

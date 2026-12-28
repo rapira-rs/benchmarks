@@ -8,7 +8,6 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import (
     DEFAULT_KEEP,
@@ -17,10 +16,17 @@ from rig.pgo import (
     run_local_pgo,
     run_pgo,
 )
-from rig.publish import publish, rebuild_board
+from rig.publish import publish, rebuild_board, stage_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
-from rig.rig import Rig, from_terraform, provision, stage_pgo_profile
+from rig.rig import (
+    Rig,
+    check_quota_and_write_tfvars,
+    from_terraform,
+    provision,
+    stage_pgo_profile,
+)
+from rig.ssh import RIG_DIR, SshClient
 
 TF_DIR = Path("terraform")
 SUITES_DIR = Path("suites")
@@ -35,25 +41,26 @@ def suite_file(name: str) -> Path:
     return SUITES_DIR / f"{name}.toml"
 
 
-def staged_rig(suite_name: str) -> tuple[Rig, Suite, int, int]:
-    """The rig with the current tree on every box, the suite, the server vCPUs, and the threads of one loader."""
+def staged_rig(suite_name: str) -> tuple[Rig, SshClient, Suite, int, int]:
+    """The rig, its ssh client, the suite, the server vCPUs, and the threads of one loader."""
     rig = from_terraform(TF_DIR)
+    client = rig.ssh()
     suite = load_suite(suite_file(suite_name), load_targets(TARGETS_FILE), len(rig.loaders))
     for host in rig.hosts:
-        ssh.wait_ssh(host)
-    ssh.stage_tree(rig.hosts)
-    return rig, suite, int(ssh.run(rig.server, "nproc")), int(ssh.run(rig.loaders[0], "nproc"))
+        client.wait_ssh(host)
+    client.stage_tree(rig.hosts)
+    return rig, client, suite, int(client.run(rig.server, "nproc")), int(client.run(rig.loaders[0], "nproc"))
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
     if args.rounds is not None and args.rounds < 1:
         raise ValueError("rounds must be at least 1")
-    rig, suite, server_vcpus, loader_threads = staged_rig(args.suite)
+    rig, client, suite, server_vcpus, loader_threads = staged_rig(args.suite)
     if args.rounds is not None:
         suite = replace(suite, rounds=args.rounds)
     if args.smoke:
         suite = replace(suite, smoke=True)
-    meta = json.loads(ssh.run(rig.server, f"cat {BENCH_DIR}/meta.json"))
+    meta = json.loads(client.run(rig.server, f"cat {BENCH_DIR}/meta.json"))
     if "base" not in meta:
         raise ValueError("the server has no base build; provision it with BASE=<sha7>")
     # The merged pull request of the commit labels the run on the board. A manual run has none.
@@ -65,8 +72,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
     path = Path(args.out) / run_id / "run.json"
     try:
         run_suite(
-            rig, suite, ssh, Path(args.out), suite_path=suite_file(args.suite), run_id=run_id, builds=builds,
-            servers=server_versions(ssh, rig.server, db=rig.db), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
+            rig, suite, client, Path(args.out), suite_path=suite_file(args.suite), run_id=run_id, builds=builds,
+            servers=server_versions(client, rig.server, db=rig.db), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
             loader_threads=loader_threads,
         )
     except KeyboardInterrupt:
@@ -79,22 +86,50 @@ def cmd_bench(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
-    text, status = render(load_json(args.run))
+    run_arg = args.run
+    if not run_arg:
+        candidates = sorted(Path("runs").glob("*/run.json"))
+        if not candidates:
+            raise ValueError("no run in runs/")
+        run_path = candidates[-1]
+    else:
+        path = Path(run_arg)
+        run_path = path / "run.json" if path.is_dir() else path
+    text, status = render(load_json(str(run_path)))
     print(text, end="")
     return status
 
 
+def cmd_preflight_up(args: argparse.Namespace) -> int:
+    suite = load_suite(suite_file(args.suite), load_targets(TARGETS_FILE), args.loader_count)
+    check_quota_and_write_tfvars(
+        tf_dir=TF_DIR,
+        project=args.project,
+        region=args.region,
+        zone=args.zone,
+        rig_name=args.rig_name,
+        server_type=args.server_type,
+        loader_type=args.loader_type,
+        loader_count=args.loader_count,
+        enable_db=suite_has_db(suite),
+        db_type=args.db_type,
+        ttl_minutes=args.ttl,
+        image=args.image,
+    )
+    return 0
+
+
 def cmd_publish(args: argparse.Namespace) -> int:
     pages_dir = Path(args.pages_dir)
+    if not args.run and not args.rebuild_board and not args.stage_board:
+        raise ValueError("pass a run file, --rebuild-board, or --stage-board")
     if args.run:
         print(publish(load_json(args.run), pages_dir))
-        if args.rebuild_board:
-            rebuild_board(pages_dir)
-        return 0
     if args.rebuild_board:
         print(rebuild_board(pages_dir))
-        return 0
-    raise ValueError("pass a run file or --rebuild-board")
+    if args.stage_board:
+        stage_board(Path(args.board_dir), pages_dir)
+    return 0
 
 
 def cmd_base(args: argparse.Namespace) -> int:
@@ -122,7 +157,7 @@ def cmd_provision(args: argparse.Namespace) -> int:
         raise ValueError("NIGHTLY_DIR requires NIGHTLY=<sha7>")
     if not args.nightly and not args.ref:
         raise ValueError("set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>")
-    if not args.base:
+    if not args.pgo_only and not args.base:
         raise ValueError("set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>")
     if args.pgo_profile and args.pgo == "0":
         raise ValueError("PGO_PROFILE cannot be set when PGO=0")
@@ -141,6 +176,7 @@ def cmd_provision(args: argparse.Namespace) -> int:
         "WITH_GRPC": "1" if suite_has_grpc(suite) else "0",
         "FRAME_POINTERS": args.frame_pointers,
         "PGO": args.pgo,
+        "PGO_ONLY": "1" if args.pgo_only else "0",
     }
     provision(
         from_terraform(TF_DIR),
@@ -160,19 +196,20 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if pgo_profile is not None and not pgo_profile.is_file():
         raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     rig = from_terraform(TF_DIR)
-    ssh.stage_tree([rig.server])
-    ssh.stage_dir(Path(args.src), rig.server, "core-sync")
+    client = rig.ssh()
+    client.stage_tree([rig.server])
+    client.stage_dir(Path(args.src), rig.server, "core-sync")
     env = {"FRAME_POINTERS": args.frame_pointers, "PGO": args.pgo}
     if pgo_profile is not None:
-        env["PGO_PROFILE"] = stage_pgo_profile(rig.server, pgo_profile)
+        env["PGO_PROFILE"] = stage_pgo_profile(rig.server, pgo_profile, client)
     prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
-    print(ssh.run(rig.server, f"{prefix} bash {ssh.RIG_DIR}/box/build-local.sh"), end="")
+    print(client.run(rig.server, f"{prefix} bash {RIG_DIR}/box/build-local.sh"), end="")
     return 0
 
 
 def cmd_pgo(args: argparse.Namespace) -> int:
-    rig, suite, server_vcpus, loader_threads = staged_rig(args.suite)
-    run_pgo(rig, suite, ssh, Path(args.out), server_vcpus=server_vcpus, loader_threads=loader_threads)
+    rig, client, suite, server_vcpus, loader_threads = staged_rig(args.suite)
+    run_pgo(rig, suite, client, Path(args.out), server_vcpus=server_vcpus, loader_threads=loader_threads)
     print(f"==> {args.out}")
     return 0
 
@@ -219,12 +256,28 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_bench)
 
     p = sub.add_parser("report", help="print the summary table of one run file")
-    p.add_argument("run")
+    p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_report)
 
-    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout or rebuild data/board.json")
+    p = sub.add_parser("preflight-up", help="validate suite quota and write terraform/rig.auto.tfvars.json")
+    p.add_argument("--suite", required=True)
+    p.add_argument("--project", required=True)
+    p.add_argument("--region", required=True)
+    p.add_argument("--zone", required=True)
+    p.add_argument("--rig-name", required=True)
+    p.add_argument("--server-type", required=True)
+    p.add_argument("--loader-type", required=True)
+    p.add_argument("--loader-count", type=int, required=True)
+    p.add_argument("--db-type", required=True)
+    p.add_argument("--ttl", type=int, required=True)
+    p.add_argument("--image", default="")
+    p.set_defaults(func=cmd_preflight_up)
+
+    p = sub.add_parser("publish", help="add one run file to a gh-pages checkout, rebuild data/board.json, or stage board assets")
     p.add_argument("--pages-dir", required=True)
     p.add_argument("--rebuild-board", action="store_true", help="rebuild data/board.json from data/index.json and existing run files")
+    p.add_argument("--stage-board", action="store_true", help="copy static board assets and .nojekyll into --pages-dir")
+    p.add_argument("--board-dir", default="board", help="source directory for --stage-board")
     p.add_argument("run", nargs="?")
     p.set_defaults(func=cmd_publish)
 
@@ -246,10 +299,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
     p.add_argument("--ref", default="")
-    p.add_argument("--base", required=True)
+    p.add_argument("--base", default="")
     p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")
     p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
     p.add_argument("--pgo", default="1", choices=("0", "1"))
+    p.add_argument("--pgo-only", action="store_true", help="provision only the new build for PGO collection")
     p.add_argument("--pgo-profile", default="", help="local merged.profdata file for REF server builds")
     p.add_argument("--check", action="store_true", help="validate provisioning arguments without connecting to the rig")
     p.set_defaults(func=cmd_provision)

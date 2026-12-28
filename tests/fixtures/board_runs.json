@@ -1,12 +1,12 @@
 [
  {
-  "schema": "rapira-bench-run/3",
+  "schema": "rapira-bench-run/4",
   "id": "20260925T010000Z-ci-ccccccc",
   "started": "2026-09-25T01:00:00Z",
   "smoke": false,
-  "suite": {"name": "ci", "rounds": 3},
-  "rapira": {"sha": "ccccccc0000000000000000000000000000000c3", "version": "0.8.1-nightly.ccccccc", "pr": {"number": 100, "url": "https://github.com/rapira-rs/rapira/pull/100", "title": "Baseline"}},
-  "base": {"sha": "eeeeeee0000000000000000000000000000000e5", "version": "0.8.1-nightly.eeeeeee"},
+  "suite": {"rounds": 3},
+  "rapira": {"sha": "ccccccc0000000000000000000000000000000c3", "pr": {"number": 100, "url": "https://github.com/rapira-rs/rapira/pull/100", "title": "Baseline"}},
+  "base": {"sha": "eeeeeee0000000000000000000000000000000e5"},
   "summary": {
    "hello-rapira-worker": {
     "capacity": {"pairs": 3, "delta_pct": 3.0, "min_pct": 2.6, "max_pct": 3.4, "base": 97000.0, "new": 100000.0, "flags": []},
@@ -25,9 +25,9 @@
   "id": "20260926T010000Z-ci-aaaaaaa",
   "started": "2026-09-26T01:00:00Z",
   "smoke": false,
-  "suite": {"name": "ci", "rounds": 3},
-  "rapira": {"sha": "aaaaaaa0000000000000000000000000000000a1", "version": "0.8.1-nightly.aaaaaaa", "pr": {"number": 101, "url": "https://github.com/rapira-rs/rapira/pull/101", "title": "Faster hello"}},
-  "base": {"sha": "ccccccc0000000000000000000000000000000c3", "version": "0.8.1-nightly.ccccccc"},
+  "suite": {"rounds": 3},
+  "rapira": {"sha": "aaaaaaa0000000000000000000000000000000a1", "pr": {"number": 101, "url": "https://github.com/rapira-rs/rapira/pull/101", "title": "Faster hello"}},
+  "base": {"sha": "ccccccc0000000000000000000000000000000c3"},
   "summary": {
    "hello-rapira-worker": {
     "capacity": {"pairs": 3, "delta_pct": 4.0, "min_pct": 3.5, "max_pct": 4.6, "base": 100000.0, "new": 104000.0, "flags": []},
@@ -46,9 +46,9 @@
   "id": "20260927T010000Z-ci-bbbbbbb",
   "started": "2026-09-27T01:00:00Z",
   "smoke": false,
-  "suite": {"name": "ci", "rounds": 3},
-  "rapira": {"sha": "bbbbbbb0000000000000000000000000000000b2", "version": "v0.8.1-130-gbbbbbbb", "pr": null},
-  "base": {"sha": "ccccccc0000000000000000000000000000000c3", "version": "0.8.1-nightly.ccccccc"},
+  "suite": {"rounds": 3},
+  "rapira": {"sha": "bbbbbbb0000000000000000000000000000000b2", "pr": null},
+  "base": {"sha": "ccccccc0000000000000000000000000000000c3"},
   "summary": {
    "hello-rapira-worker": {
     "capacity": {"pairs": 3, "delta_pct": -0.5, "min_pct": -1.0, "max_pct": 0.2, "base": 104000.0, "new": 103480.0, "flags": []},
@@ -72,9 +72,9 @@
   "id": "20260927T020000Z-smoke-sssssss",
   "started": "2026-09-27T02:00:00Z",
   "smoke": true,
-  "suite": {"name": "smoke", "rounds": 1},
-  "rapira": {"sha": "sssssss0000000000000000000000000000000s4", "version": "0.8.1-nightly.sssssss", "pr": null},
-  "base": {"sha": "sssssss0000000000000000000000000000000s4", "version": "0.8.1-nightly.sssssss"},
+  "suite": {"rounds": 1},
+  "rapira": {"sha": "sssssss0000000000000000000000000000000s4", "pr": null},
+  "base": {"sha": "sssssss0000000000000000000000000000000s4"},
   "summary": {
    "hello-rapira-worker": {
     "capacity": {"pairs": 1, "delta_pct": 0.1, "min_pct": 0.1, "max_pct": 0.1, "base": 100000.0, "new": 100100.0, "flags": []},

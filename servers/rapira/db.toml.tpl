@@ -6,7 +6,7 @@ listen = "@@LISTEN@@"
 [http.pool]
 entrypoint = "@@ENTRY@@"
 mode = "@@MODE@@"
-@@POOL_KEY@@ = @@PROCS@@
+workers = @@PROCS@@
 
 [http.pool.env]
 BENCH_DB_HOST = "@@DB_HOST@@"

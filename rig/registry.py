@@ -141,6 +141,8 @@ def _stage(where: str, kind: str, table: dict, chosen: tuple[Target, ...], conne
     for name, rate in rates.items():
         if name not in by_name:
             raise SuiteError(f"{at}: a rate for {name}, which is not a suite target")
+        if rate <= 0:
+            raise SuiteError(f"{at}: rate {rate} of target {name} must be positive")
         # Each loader sends its share of the rate.
         if rate % loader_count != 0:
             raise SuiteError(f"{at}: rate {rate} of target {name} is not a multiple of {loader_count} loaders")
@@ -164,6 +166,8 @@ def load_suite(path: Path, targets: dict[str, Target], loader_count: int) -> Sui
     where = path.name
     if doc["rounds"] < 1:
         raise SuiteError(f"{where}: rounds {doc['rounds']} is under 1")
+    if not doc["targets"]:
+        raise SuiteError(f"{where}: targets must not be empty")
     seen = set()
     for name in doc["targets"]:
         if name not in targets:
@@ -178,8 +182,12 @@ def load_suite(path: Path, targets: dict[str, Target], loader_count: int) -> Sui
             raise SuiteError(f"{where}: no connections for proto {target.proto}")
     # Each loader opens its share of the connections.
     for proto, count in connections.items():
+        if count <= 0:
+            raise SuiteError(f"{where}: connections {count} of proto {proto} must be positive")
         if count % loader_count != 0:
             raise SuiteError(f"{where}: connections {count} of proto {proto} is not a multiple of {loader_count} loaders")
+    if doc["grpc"]["streams"] < 1:
+        raise SuiteError(f"{where}: grpc.streams {doc['grpc']['streams']} must be at least 1")
     tables = doc.get("stages", {})
     if sorted(tables) != sorted(STAGE_KINDS):
         raise SuiteError(f"{where}: the stages are {sorted(tables)}; a suite has exactly the stages rate and cap")

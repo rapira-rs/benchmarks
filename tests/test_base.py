@@ -2,7 +2,6 @@
 
 import contextlib
 import io
-import re
 import shutil
 import tempfile
 import unittest
@@ -15,17 +14,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 BASE_CASES = [
     {"name": "the base of the suite file", "base": 'base = "abc1234"\n', "status": 0, "stdout": "abc1234\n", "stderr": ""},
-    # A suite for local runs has no base key: the operator gives BASE to make up.
     {"name": "a suite file without a base fails", "base": "", "status": 1, "stdout": "", "stderr": "ERROR: suite ci has no base build\n"},
 ]
 
 
 def write_suites(directory: Path, base: str) -> None:
-    """Write the shipped target registry and the shipped ci suite with the given base line into directory."""
+    """Write a minimal target registry and ci suite fixture with the given base line."""
     directory.mkdir(exist_ok=True)
     shutil.copyfile(ROOT / "suites/targets.toml", directory / "targets.toml")
-    text = re.sub(r"(?m)^base = .*\n", "", (ROOT / "suites/ci.toml").read_text())
-    (directory / "ci.toml").write_text(text.replace('name = "ci"\n', 'name = "ci"\n' + base))
+    (directory / "ci.toml").write_text(
+        'name = "ci"\n'
+        f"{base}"
+        "rounds = 1\n"
+        "smoke = false\n"
+        'targets = ["hello-rapira-worker"]\n\n'
+        "[connections]\n"
+        "http1 = 1000\n\n"
+        "[grpc]\n"
+        "streams = 100\n\n"
+        "[stages.rate]\n"
+        "warmup_s = 11\n"
+        "duration_s = 15\n\n"
+        "[stages.rate.rates]\n"
+        "hello-rapira-worker = 200000\n\n"
+        "[stages.cap]\n"
+        "warmup_s = 5\n"
+        "duration_s = 15\n"
+        "processes = 2\n\n"
+        "[stages.cap.rates]\n"
+        "hello-rapira-worker = 750000\n"
+    )
 
 
 class BaseTest(unittest.TestCase):

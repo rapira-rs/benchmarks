@@ -62,7 +62,10 @@ def report(lines, duration_s):
 
 
 def main(argv):
-    path, duration_s = argv[1], int(argv[2])
+    if len(argv) != 3:
+        print("usage: h2load-report.py LOG_FILE DURATION_S", file=sys.stderr)
+        sys.exit(2)
+    path, duration_s = argv[1], float(argv[2])
     with open(path) as f:
         print("RESULT " + json.dumps(report(f, duration_s)))
 

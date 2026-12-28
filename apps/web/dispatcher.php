@@ -38,11 +38,12 @@ while (true) {
                     break;
                 }
                 $bytes = 0;
-                $crc = '';
+                $hash = hash_init('crc32b');
                 foreach ($req->body->files as $file) {
                     $bytes += (int) filesize($file->tmpPath);
-                    $crc = (string) hash_file('crc32b', $file->tmpPath);
+                    hash_update_file($hash, $file->tmpPath);
                 }
+                $crc = hash_final($hash);
                 $ex->writeHead(200, ['content-type' => ['application/json']]);
                 $ex->writeBody(web_upload_summary(count($req->body->fields), count($req->body->files), $bytes, $crc));
                 break;

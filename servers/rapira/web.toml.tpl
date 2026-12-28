@@ -16,7 +16,7 @@ root = "@@RIG@@/apps/web/public"
 [http.pool]
 entrypoint = "@@ENTRY@@"
 mode = "@@MODE@@"
-@@POOL_KEY@@ = @@PROCS@@
+workers = @@PROCS@@
 
 [log]
 level = "warn"

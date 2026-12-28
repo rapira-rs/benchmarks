@@ -30,21 +30,19 @@ defaults:
     shell: bash
 
 jobs:
-  bench:
+  resolve:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
-    env:
-      TF_BACKEND: gcs
-      # Every terraform init of the Makefile gets the GCS backend settings.
-      TF_CLI_ARGS_init: -backend-config=gcs.tfbackend -backend-config=bucket=${{ secrets.TF_STATE_BUCKET }}
-      PROJECT: ${{ secrets.GCP_PROJECT }}
     outputs:
-      ready: ${{ steps.suite.outcome == 'success' && steps.binary.outcome == 'success' && steps.run.outcome == 'success' && steps.raw.outcome == 'success' && (steps.down.outcome == 'success' || steps.nuke.outcome == 'success') }}
-      pgo_ready: ${{ steps.pgo.outcome == 'success' && steps.pgo_upload.outcome == 'success' && (steps.down.outcome == 'success' || steps.nuke.outcome == 'success') }}
+      skip: ${{ steps.resolve.outputs.skip }}
+      sha: ${{ steps.resolve.outputs.sha }}
       sha7: ${{ steps.resolve.outputs.sha7 }}
+      base7: ${{ steps.resolve.outputs.base7 }}
+      pr_number: ${{ steps.resolve.outputs.pr_number }}
+      pr_url: ${{ steps.resolve.outputs.pr_url }}
+      pr_title: ${{ steps.resolve.outputs.pr_title }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,81 +57,81 @@ jobs:
           PGO_ONLY: ${{ inputs.pgo_only }}
         run: |
           set -euo pipefail
-          # The core Nightly workflow deletes older assets when it moves the tag,
-          # so the job benches the commit the tag points to now.
+          write_output() {
+            local key=$1 val=$2 delim
+            delim="GH_OUT_$(openssl rand -hex 16)"
+            printf '%s<<%s\n%s\n%s\n' "$key" "$delim" "$val" "$delim" >> "$GITHUB_OUTPUT"
+          }
+          # Resolve nightly once so bench and pgo_arm64 build the same commit.
           sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
           sha7=${sha:0:7}
-          asset=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
-          if [ -z "$asset" ]; then
-            echo "::error::the nightly release has no php8.6 linux x86_64 asset for $sha7"
+          matches=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
+          match_count=$(grep -c . <<<"$matches" || true)
+          if [ "$match_count" -ne 1 ]; then
+            echo "::error::expected one php8.6 linux x86_64 asset for $sha7 on the nightly release, found $match_count"
             exit 1
           fi
+          asset=$matches
           echo "nightly $sha7, asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION', pgo_only '$PGO_ONLY'"
           if [ "$PGO_ONLY" != true ]; then
+            index_file="$RUNNER_TEMP/index.json"
+            index_err="$RUNNER_TEMP/index.err"
             # Only HTTP 404 means the gh-pages branch has no data/index.json yet. Other API errors stop the job.
-            if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then
-              if grep -q 'HTTP 404' index.err; then
-                echo '{"runs": []}' > index.json
+            if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > "$index_file" 2> "$index_err"; then
+              if grep -q 'HTTP 404' "$index_err"; then
+                echo '{"runs": []}' > "$index_file"
               else
-                cat index.err >&2
+                cat "$index_err" >&2
                 exit 1
               fi
             fi
-            skip=$(python3 -c 'import json, sys; runs = json.load(open("index.json"))["runs"]; print(str(any(r["rapira_sha"].startswith(sys.argv[1]) and not r["smoke"] for r in runs)).lower())' "$sha7")
+            skip=$(jq -r --arg sha7 "$sha7" 'any(.runs[]; (.rapira_sha | startswith($sha7)) and (.smoke | not))' "$index_file")
             if [ "$skip" = true ]; then
               echo "$sha7 is already on the board"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
+              write_output skip true
               exit 0
             fi
           fi
-          echo "sha7=$sha7" >> "$GITHUB_OUTPUT"
-          # Every run measures the baseline build of the suite as its base build.
-          base7=$(python3 -m rig base --suite ci)
-          # The server installs the base build from the binaries release of this repository.
-          base_matches=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
-          base_count=$(grep -c . <<<"$base_matches" || true)
-          if [ "$base_count" -ne 1 ]; then
-            echo "::error::expected one linux x86_64 asset for the base $base7 on the binaries release, found $base_count"
-            exit 1
-          fi
-          base_asset=$base_matches
-          base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
-          echo "base $base7, asset $base_asset"
-          echo "base7=$base7" >> "$GITHUB_OUTPUT"
-          # Download both tarballs with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
+          write_output sha "$sha"
+          write_output sha7 "$sha7"
+          # Download the nightly tarball with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
           version=${version%-php8.6-linux-x86_64.tar.gz}
           gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
-          python3 - "$sha" "$version" "$asset" > "$RUNNER_TEMP/binary/nightly.json" <<'PY'
-          import json, sys
-
-          sha, version, asset = sys.argv[1:]
-          json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt"}, sys.stdout)
-          PY
-          base_version=${base_asset#rapira-v}
-          base_version=${base_version%-php*-linux-x86_64.tar.gz}
-          gh release download binaries -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/base" -p "$base_asset" -p "rapira-v${base_version}-SHA256SUMS.txt"
-          python3 - "$base_sha" "$base_version" "$base_asset" > "$RUNNER_TEMP/base/base.json" <<'PY'
-          import json, sys
-
-          sha, version, asset = sys.argv[1:]
-          json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt"}, sys.stdout)
-          PY
+          jq -nc --arg sha "$sha" --arg version "$version" --arg asset "$asset" --arg sums "rapira-v${version}-SHA256SUMS.txt" \
+            '{sha: $sha, version: $version, asset: $asset, sums: $sums}' > "$RUNNER_TEMP/binary/nightly.json"
           if [ "$PGO_ONLY" != true ]; then
+            # Every full run measures the baseline build of the suite as its base build.
+            base7=$(python3 -m rig base --suite ci)
+            base_matches=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '.assets[].name' | grep -E -- "-nightly\.${base7}-php[0-9]+\.[0-9]+-linux-x86_64\.tar\.gz$" || true)
+            base_count=$(grep -c . <<<"$base_matches" || true)
+            if [ "$base_count" -ne 1 ]; then
+              echo "::error::expected one linux x86_64 asset for the base $base7 on the binaries release, found $base_count"
+              exit 1
+            fi
+            base_asset=$base_matches
+            base_sha=$(gh api "repos/rapira-rs/rapira/commits/$base7" --jq .sha)
+            echo "base $base7, asset $base_asset"
+            write_output base7 "$base7"
+            base_version=${base_asset#rapira-v}
+            base_version=${base_version%-php*-linux-x86_64.tar.gz}
+            gh release download binaries -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP/base" -p "$base_asset" -p "rapira-v${base_version}-SHA256SUMS.txt"
+            jq -nc --arg sha "$base_sha" --arg version "$base_version" --arg asset "$base_asset" --arg sums "rapira-v${base_version}-SHA256SUMS.txt" \
+              '{sha: $sha, version: $version, asset: $asset, sums: $sums}' > "$RUNNER_TEMP/base/base.json"
             # The merged pull request of the commit labels the run on the board. A commit without one gets the sha.
             pr=$(gh api "repos/rapira-rs/rapira/commits/$sha/pulls" --jq '[.[] | select(.merged_at != null)][0]')
             if [ -n "$pr" ] && [ "$pr" != null ]; then
-              echo "pr_number=$(jq -r .number <<<"$pr")" >> "$GITHUB_OUTPUT"
-              echo "pr_url=$(jq -r .html_url <<<"$pr")" >> "$GITHUB_OUTPUT"
-              echo "pr_title=$(jq -r .title <<<"$pr")" >> "$GITHUB_OUTPUT"
+              write_output pr_number "$(jq -r .number <<<"$pr")"
+              write_output pr_url "$(jq -r .html_url <<<"$pr")"
+              write_output pr_title "$(jq -r .title <<<"$pr")"
             fi
           fi
-          # The later steps and the teardown run only after a full resolve.
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+          # The downstream jobs run only after a full resolve.
+          write_output skip false
 
       - name: Upload the new binary
         id: binary
-        if: steps.resolve.outputs.skip == 'false' && inputs.pgo_only != true
+        if: steps.resolve.outputs.skip == 'false'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: binary
@@ -141,20 +139,63 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Upload the base binary
+        id: base
+        if: steps.resolve.outputs.skip == 'false' && inputs.pgo_only != true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: base
+          path: ${{ runner.temp }}/base/
+          if-no-files-found: error
+          retention-days: 1
+
+  bench:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    env:
+      TF_BACKEND: gcs
+      # Every terraform init of the Makefile gets the GCS backend settings.
+      TF_CLI_ARGS_init: -backend-config=gcs.tfbackend -backend-config=bucket=${{ secrets.TF_STATE_BUCKET }}
+      PROJECT: ${{ secrets.GCP_PROJECT }}
+    outputs:
+      ready: ${{ steps.suite.outcome == 'success' && steps.run.outcome == 'success' && steps.raw.outcome == 'success' && (steps.down.outcome == 'success' || steps.nuke.outcome == 'success') }}
+      pgo_ready: ${{ steps.pgo.outcome == 'success' && steps.pgo_upload.outcome == 'success' && (steps.down.outcome == 'success' || steps.nuke.outcome == 'success') }}
+      sha7: ${{ needs.resolve.outputs.sha7 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the new binary
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: binary
+          path: ${{ runner.temp }}/binary
+
+      - name: Download the base binary
+        if: inputs.pgo_only != true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: base
+          path: ${{ runner.temp }}/base
+
       # Default create_credentials_file writes an external-account WIF file that refreshes tokens for the full 180 minute job.
       - name: Authenticate to Google Cloud
-        if: steps.resolve.outputs.skip == 'false'
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
       - name: Set up Google Cloud CLI
-        if: steps.resolve.outputs.skip == 'false'
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
       - name: Install terraform
-        if: steps.resolve.outputs.skip == 'false'
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: 1.16.4
@@ -162,35 +203,42 @@ jobs:
           terraform_wrapper: false
 
       - name: Create and provision the rig
-        if: steps.resolve.outputs.skip == 'false'
         timeout-minutes: 30
         env:
-          SHA7: ${{ steps.resolve.outputs.sha7 }}
-          BASE7: ${{ steps.resolve.outputs.base7 }}
+          SHA7: ${{ needs.resolve.outputs.sha7 }}
+          BASE7: ${{ needs.resolve.outputs.base7 }}
+          PGO_ONLY: ${{ inputs.pgo_only }}
           # One image for every run. Fedora publishes new images regularly, and a new image can have another kernel.
           IMAGE: fedora-cloud/fedora-cloud-44-20261115-0-x86-64
           TTL: "180"
         run: |
           set -euo pipefail
-          if make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" IMAGE="$IMAGE" ZONE=europe-west4-a TTL="$TTL" 2>&1 | tee up.log; then
+          up_log="$RUNNER_TEMP/up.log"
+          make_args=(NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" IMAGE="$IMAGE" TTL="$TTL")
+          if [ "$PGO_ONLY" = true ]; then
+            make_args+=(PGO_ONLY=1)
+          else
+            make_args+=(BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base")
+          fi
+          if make up "${make_args[@]}" ZONE=europe-west4-a 2>&1 | tee "$up_log"; then
             exit 0
           fi
           # A capacity error retries once in the next zone. Other errors stop the job.
           # hashicorp/google prints GCE's "does not have enough resources available" message for ZONE_RESOURCE_POOL_EXHAUSTED.
-          if ! grep -qE 'ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available' up.log; then
+          if ! grep -qE 'ZONE_RESOURCE_POOL_EXHAUSTED|does not have enough resources available' "$up_log"; then
             exit 1
           fi
           make down
-          make up NIGHTLY="$SHA7" NIGHTLY_DIR="$RUNNER_TEMP/binary" BASE="$BASE7" BASE_DIR="$RUNNER_TEMP/base" IMAGE="$IMAGE" ZONE=europe-west4-b TTL="$TTL"
+          make up "${make_args[@]}" ZONE=europe-west4-b
 
       - name: Run the ci suite
         id: suite
-        if: steps.resolve.outputs.skip == 'false' && inputs.pgo_only != true
+        if: inputs.pgo_only != true
         timeout-minutes: 110
         env:
-          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
-          PR_URL: ${{ steps.resolve.outputs.pr_url }}
-          PR_TITLE: ${{ steps.resolve.outputs.pr_title }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr_number }}
+          PR_URL: ${{ needs.resolve.outputs.pr_url }}
+          PR_TITLE: ${{ needs.resolve.outputs.pr_title }}
         run: |
           set -euo pipefail
           pr=()
@@ -201,7 +249,7 @@ jobs:
 
       - name: Upload the run file
         id: run
-        if: always() && steps.resolve.outputs.skip == 'false' && inputs.pgo_only != true
+        if: always() && inputs.pgo_only != true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: run
@@ -211,7 +259,7 @@ jobs:
 
       - name: Upload the raw evidence
         id: raw
-        if: always() && steps.resolve.outputs.skip == 'false' && inputs.pgo_only != true
+        if: always() && inputs.pgo_only != true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: raw
@@ -222,7 +270,6 @@ jobs:
       # The publish job does not wait for the profile, so a failed PGO pass keeps the job red and the run still publishes.
       - name: Make the PGO profile
         id: pgo
-        if: steps.resolve.outputs.skip == 'false'
         timeout-minutes: 25
         run: python3 -m rig pgo --suite ci --out pgo
 
@@ -232,24 +279,24 @@ jobs:
         if: steps.pgo.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pgo-${{ steps.resolve.outputs.sha7 }}
+          name: pgo-${{ needs.resolve.outputs.sha7 }}
           path: pgo/
           if-no-files-found: error
           retention-days: 90
 
       - name: Destroy the rig
         id: down
-        if: always() && steps.resolve.outputs.skip == 'false'
+        if: always()
         run: make down
 
       # make nuke deletes every resource with the project label, so it runs only after a failed destroy.
       - name: Remove labeled leftovers
         id: nuke
-        if: always() && steps.resolve.outputs.skip == 'false' && steps.down.outcome == 'failure'
+        if: always() && steps.down.outcome == 'failure'
         run: make nuke
 
   publish:
-    needs: bench
+    needs: [resolve, bench]
     if: ${{ !cancelled() && needs.bench.outputs.ready == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -270,6 +317,7 @@ jobs:
         with:
           ref: gh-pages
           path: pages
+          persist-credentials: false
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -287,27 +335,42 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release upload binaries binary/*-php*-linux-x86_64.tar.gz binary/*-SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+          existing="$RUNNER_TEMP/binaries-assets.json"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[].name]' > "$existing"
+          shopt -s nullglob
+          to_upload=()
+          for file in binary/*-php*-linux-x86_64.tar.gz binary/*-SHA256SUMS.txt; do
+            name=$(basename "$file")
+            if ! jq -e --arg name "$name" 'index($name) != null' "$existing" >/dev/null; then
+              to_upload+=("$file")
+            fi
+          done
+          if [ "${#to_upload[@]}" -gt 0 ]; then
+            gh release upload binaries "${to_upload[@]}" -R "$GITHUB_REPOSITORY"
+          fi
 
       - name: Publish the run to gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # The artifact holds <id>/run.json.
-          run_file=$(echo run/*/run.json)
-          python3 -m rig publish --pages-dir pages "$run_file"
-          rm -rf pages/fonts
-          cp -r board/. pages/
-          rm -f pages/VENDOR.md
-          # GitHub Pages serves the files as they are, without a Jekyll build.
-          touch pages/.nojekyll
-          id=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["id"])' "$run_file")
+          shopt -s nullglob
+          run_files=(run/*/run.json)
+          if [ "${#run_files[@]}" -ne 1 ]; then
+            echo "::error::expected one run.json in run/*/, found ${#run_files[@]}"
+            exit 1
+          fi
+          run_file=${run_files[0]}
+          python3 -m rig publish --pages-dir pages --stage-board "$run_file"
+          id=$(jq -r .id "$run_file")
           cd pages
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           # A rerun of the job writes the same files and has nothing to commit.
           git diff --cached --quiet || git commit -s -m "chore: publish run $id"
-          git push
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=$auth_header" push
 
       # The run keeps the artifacts of earlier attempts, and deploy-pages refuses two artifacts with one name.
       - name: Upload the Pages site
@@ -318,26 +381,10 @@ jobs:
 
       # deploy-pages lists run artifacts once without retries, so wait until the upload is indexed.
       - name: Wait for the Pages artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          err=""
-          for _ in $(seq 1 30); do
-            if names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>artifact.err); then
-              err=""
-              if grep -qxF -- "$ARTIFACT_NAME" <<<"$names"; then
-                exit 0
-              fi
-            else
-              err=$(cat artifact.err)
-            fi
-            sleep 1
-          done
-          [ -z "$err" ] || echo "$err" >&2
-          echo "::error::artifact $ARTIFACT_NAME did not appear in the run artifacts list"
-          exit 1
+        uses: ./.github/actions/wait-pages-artifact
+        with:
+          artifact-name: github-pages-${{ github.run_attempt }}
+          token: ${{ github.token }}
 
       - name: Deploy the Pages site
         id: deployment
@@ -356,7 +403,8 @@ jobs:
           all=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/binaries" --jq '[.assets[] | select(.name | test("-php[0-9]+\\.[0-9]+-linux-x86_64\\.tar\\.gz$"))] | sort_by(.created_at) | reverse | .[].name')
           old=$(tail -n +11 <<<"$all")
           remaining=$all
-          for tarball in $old; do
+          while IFS= read -r tarball; do
+            [ -z "$tarball" ] && continue
             # Every later run installs the baseline build from this release.
             case "$tarball" in
             *"-nightly.${base7}-"*) continue ;;
@@ -369,52 +417,24 @@ jobs:
             if ! grep -qF -- "rapira-v${version}-php" <<<"$remaining"; then
               gh release delete-asset binaries "rapira-v${version}-SHA256SUMS.txt" -y -R "$GITHUB_REPOSITORY"
             fi
-          done
+          done <<<"$old"
 
   pgo_arm64:
+    needs: resolve
+    if: needs.resolve.outputs.skip == 'false'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 50
     permissions:
       contents: read
     outputs:
       pgo_ready: ${{ steps.pgo.outcome == 'success' && steps.pgo_upload.outcome == 'success' }}
-      sha7: ${{ steps.resolve.outputs.sha7 }}
+      sha7: ${{ needs.resolve.outputs.sha7 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Resolve the nightly commit for ARM64 PGO
-        id: resolve
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PGO_ONLY: ${{ inputs.pgo_only }}
-        run: |
-          set -euo pipefail
-          sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
-          sha7=${sha:0:7}
-          if [ "$PGO_ONLY" != true ]; then
-            if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then
-              if grep -q 'HTTP 404' index.err; then
-                echo '{"runs": []}' > index.json
-              else
-                cat index.err >&2
-                exit 1
-              fi
-            fi
-            skip=$(python3 -c 'import json, sys; runs = json.load(open("index.json"))["runs"]; print(str(any(r["rapira_sha"].startswith(sys.argv[1]) and not r["smoke"] for r in runs)).lower())' "$sha7")
-            if [ "$skip" = true ]; then
-              echo "$sha7 is already on the board"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "sha7=$sha7" >> "$GITHUB_OUTPUT"
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-
       - name: Prepare local ARM64 PGO environment
-        if: steps.resolve.outputs.skip == 'false'
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -436,32 +456,43 @@ jobs:
           pg_isready -q
           RIG="$PWD" bash -euo pipefail -c '. box/provision-db.sh && seed_database'
 
+      - name: Compute PHP 8.6 ZTS embed cache key
+        id: php_key
+        run: |
+          set -euo pipefail
+          key=$(
+            {
+              cat /etc/os-release
+              ldd --version | head -n 1
+              awk '/^PHP_ZTS_/,/^}/' box/lib.sh
+            } | sha256sum | awk '{print $1}'
+          )
+          echo "key=php-zts-arm64-$key" >> "$GITHUB_OUTPUT"
+
       - name: Restore PHP 8.6 ZTS embed cache
         id: php_cache
-        if: steps.resolve.outputs.skip == 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /opt/bench/php-8.6-zts
-          key: php-zts-arm64-${{ hashFiles('box/lib.sh') }}
+          key: ${{ steps.php_key.outputs.key }}
 
       - name: Build PHP 8.6 ZTS embed
-        if: steps.resolve.outputs.skip == 'false' && steps.php_cache.outputs.cache-hit != 'true'
+        if: steps.php_cache.outputs.cache-hit != 'true'
         timeout-minutes: 10
         run: RIG="$PWD" BENCH=/opt/bench bash -euo pipefail -c '. box/lib.sh && ensure_php_zts'
 
       - name: Save PHP 8.6 ZTS embed cache
-        if: steps.resolve.outputs.skip == 'false' && steps.php_cache.outputs.cache-hit != 'true'
+        if: steps.php_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /opt/bench/php-8.6-zts
-          key: php-zts-arm64-${{ hashFiles('box/lib.sh') }}
+          key: ${{ steps.php_key.outputs.key }}
 
       - name: Make the ARM64 PGO profile
         id: pgo
-        if: steps.resolve.outputs.skip == 'false'
         timeout-minutes: 30
         env:
-          SHA: ${{ steps.resolve.outputs.sha }}
+          SHA: ${{ needs.resolve.outputs.sha }}
         run: python3 -m rig pgo-local --suite ci --sha "$SHA" --out pgo-arm64
 
       - name: Upload the ARM64 PGO profile
@@ -469,7 +500,7 @@ jobs:
         if: steps.pgo.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: pgo-${{ steps.resolve.outputs.sha7 }}-arm64
+          name: pgo-${{ needs.resolve.outputs.sha7 }}-arm64
           path: pgo-arm64/
           if-no-files-found: error
           retention-days: 90
@@ -514,26 +545,30 @@ jobs:
             echo "::error::no PGO profile directories to publish"
             exit 1
           fi
+          assets_file="$RUNNER_TEMP/pgo-assets.json"
+          release_err="$RUNNER_TEMP/pgo-release.err"
+          index_file="$RUNNER_TEMP/pgo-index.json"
+          prune_file="$RUNNER_TEMP/pgo-prune.txt"
           # Only HTTP 404 means the pgo release does not exist yet. Other API errors stop the job.
-          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/pgo" --jq '[.assets[].name]' > pgo-assets.json 2> pgo-release.err; then
-            if grep -q 'HTTP 404' pgo-release.err; then
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/pgo" --jq '[.assets[].name]' > "$assets_file" 2> "$release_err"; then
+            if grep -q 'HTTP 404' "$release_err"; then
               gh release create pgo --title "PGO profiles" --notes "Published PGO profiles for Rapira Linux release builds." -R "$GITHUB_REPOSITORY"
-              echo '[]' > pgo-assets.json
+              echo '[]' > "$assets_file"
             else
-              cat pgo-release.err >&2
+              cat "$release_err" >&2
               exit 1
             fi
           fi
           index_args=()
-          if python3 -c 'import json, sys; sys.exit(0 if "pgo-index.json" in json.load(open(sys.argv[1])) else 1)' pgo-assets.json; then
-            gh release download pgo -R "$GITHUB_REPOSITORY" -D . -p pgo-index.json --clobber
-            index_args=(--index pgo-index.json)
+          if jq -e 'index("pgo-index.json") != null' "$assets_file" >/dev/null; then
+            gh release download pgo -R "$GITHUB_REPOSITORY" -D "$RUNNER_TEMP" -p pgo-index.json --clobber
+            index_args=(--index "$index_file")
           fi
-          assets=$(python3 -m rig pgo-release "${pgo_dir_args[@]}" --out-dir pgo-dist --assets pgo-assets.json "${index_args[@]}" --prune-out pgo-prune.txt)
+          assets=$(python3 -m rig pgo-release "${pgo_dir_args[@]}" --out-dir pgo-dist --assets "$assets_file" ${index_args[@]+"${index_args[@]}"} --prune-out "$prune_file")
           # Upload each immutable profile archive before pgo-index.json so live index entries stay valid.
           while IFS= read -r asset; do
             [ -z "$asset" ] && continue
-            if ! python3 -c 'import json, sys; sys.exit(0 if sys.argv[2] in json.load(open(sys.argv[1])) else 1)' pgo-assets.json "$asset"; then
+            if ! jq -e --arg name "$asset" 'index($name) != null' "$assets_file" >/dev/null; then
               gh release upload pgo "pgo-dist/$asset" -R "$GITHUB_REPOSITORY"
             fi
           done <<<"$assets"
@@ -541,4 +576,4 @@ jobs:
           while IFS= read -r old_asset; do
             [ -z "$old_asset" ] && continue
             gh release delete-asset pgo "$old_asset" -y -R "$GITHUB_REPOSITORY"
-          done < pgo-prune.txt
+          done < "$prune_file"

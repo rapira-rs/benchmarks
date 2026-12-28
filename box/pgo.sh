@@ -9,7 +9,7 @@
 # https://doc.rust-lang.org/rustc/profile-guided-optimization.html
 set -euo pipefail
 # shellcheck source=box/lib.sh
-. "$(dirname "$0")/lib.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 CORE_REPO=${CORE_REPO:-https://github.com/rapira-rs/rapira}
 CORE=$HOME/core
@@ -33,15 +33,6 @@ new_sha() {
   fi
 }
 
-load_cargo_env() {
-  if [ -f "$HOME/.cargo/env" ]; then
-    # shellcheck disable=SC1091
-    . "$HOME/.cargo/env"
-  elif [ -d "$HOME/.cargo/bin" ]; then
-    PATH="$HOME/.cargo/bin:$PATH"
-  fi
-}
-
 build() {
   local sha triple
   sha=$(new_sha)
@@ -51,7 +42,7 @@ build() {
   fi
   ensure_php_zts
   if [ ! -x "$HOME/.cargo/bin/rustup" ] && ! command -v rustup >/dev/null 2>&1; then
-    curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+    curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
   fi
   load_cargo_env
   if [ ! -d "$CORE/.git" ]; then
@@ -78,17 +69,18 @@ build() {
 check_symbol() {
   local profdata=$1 symbol=$2 label=$3 counts
   counts=$("$profdata" show --counts --function="$symbol" "$PGO/merged.profdata")
-  grep -q 'Block counts: \[.*[1-9]' <<<"$counts" ||
+  awk '/Block counts:/ { in_counts = 1 } in_counts && /[1-9]/ { found = 1; exit } in_counts && /\]/ { in_counts = 0 } END { exit !found }' <<<"$counts" ||
     die "the profile has no counts in $symbol: the $label workers wrote no counters"
 }
 
 merge() {
-  local protos=${1:?protos} profdata sha triple rustc_vv php_ver php_zts
+  local protos=${1:?protos} profdata sha triple rustc_vv php_ver php_zts profdata_ver llvm_ver
   shift
   load_cargo_env
   sha=$(cat "$PGO/sha")
   triple=$(host_triple "$CORE")
   profdata=$(cd "$CORE" && rustc --print sysroot)/lib/rustlib/$triple/bin/llvm-profdata
+  compgen -G "$PGO/data/*.profraw" >/dev/null || die "no .profraw files in $PGO/data"
   "$profdata" merge -o "$PGO/merged.profdata" "$PGO"/data/*.profraw
   # Every HTTP request runs rapira_http::intake::check_request; every gRPC response runs rapira_grpc::serve::status_in_trailers.
   case ",$protos," in
@@ -100,8 +92,10 @@ merge() {
   rustc_vv=$(cd "$CORE" && rustc -vV)
   php_ver=$("$PHP_ZTS_PREFIX/bin/php" -v | sed -n 1p)
   php_zts=$("$PHP_ZTS_PREFIX/bin/php" -r 'echo (int) PHP_ZTS;')
+  profdata_ver=$("$profdata" --version)
+  llvm_ver=$(grep -m1 -o 'LLVM version .*' <<<"$profdata_ver")
   python3 "$HELPER" write-pgo "$PGO/pgo.json" "$PGO/merged.profdata" "$sha" "$triple" \
-    "$rustc_vv" "$("$profdata" --version | grep -m1 -o 'LLVM version .*')" \
+    "$rustc_vv" "$llvm_ver" \
     "$php_ver" "$php_zts" "$GENERATE_FLAGS" "$PROFILE_FILE_PATTERN" "$USE_FLAGS" "$@"
 }
 
@@ -111,7 +105,7 @@ case "$cmd" in
 build) build ;;
 start)
   tag=${1:?tag}
-  LLVM_PROFILE_FILE="$PGO/data/rapira-${tag}-%p%c.profraw" exec bash "$(dirname "$0")/target.sh" start "$tag" "${2:?processes}" "$DEST" "${@:3}"
+  LLVM_PROFILE_FILE="$PGO/data/rapira-${tag}-%p%c.profraw" exec bash "$(dirname "${BASH_SOURCE[0]}")/target.sh" start "$tag" "${2:?processes}" "$DEST" "${@:3}"
   ;;
 merge) merge "$@" ;;
 *) die "unknown command $cmd" ;;

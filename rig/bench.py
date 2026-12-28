@@ -8,7 +8,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Protocol
 
-from rig import ssh
 from rig.flags import (
     cell_flags,
     cpu_pct,
@@ -32,14 +31,14 @@ from rig.registry import (
 )
 from rig.rig import Rig
 from rig.runfile import RunFile
-from rig.ssh import Host, SshError
-from rig.summary import CAP_STATUS_ERROR_RATIO, TRANSPORT_ERROR_KEYS
+from rig.ssh import RIG_DIR, Host, SshError, tree_files
+from rig.summary import TRANSPORT_ERROR_KEYS, cap_status_error_exceeded
 
 PORT = 8080
 LEAD_S = 3
 # A cell holds its rate when it achieves this share of it without an error.
 HELD_TOLERANCE = 0.95
-BOX = f"bash {ssh.RIG_DIR}/box"
+BOX = f"bash {RIG_DIR}/box"
 BENCH_DIR = "/opt/bench"
 # ssh slack over the lead time and the load time of one load call.
 LOAD_SLACK_S = 60
@@ -51,12 +50,6 @@ FACTS_CMD = (
     "z=$(curl -fsS -H 'Metadata-Flavor: Google' $m/zone); "
     "echo zone=${z##*/}; "
     "echo now=$(python3 -c 'import time; print(f\"{time.time():.3f}\")')"
-)
-# Provisioning writes the wrk2 commit and the h2load version to loader.json.
-TOOLS_CMD = (
-    "python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); "
-    "print(\"wrk2=\" + d[\"wrk2_commit\"]); print(\"h2load=\" + d[\"h2load_version\"])' "
-    f"{BENCH_DIR}/loader.json"
 )
 # The measured fields of a cell. A cell that is not ok has null values here.
 NUMBER_KEYS = ("rate", "achieved_rps", "successful_rps", "errors", "latency_us", "rss_kb", "pss_kb", "held", "cpu")
@@ -100,13 +93,18 @@ def box_cmd(script: str, *args: object) -> str:
     return " ".join([f"{BOX}/{script}", *(shlex.quote(str(arg)) for arg in args)])
 
 
-def probe_cmd(target: Target, base_url: str) -> str:
+def probe_args(target: Target, base_url: str) -> list[str]:
+    """Return the box/probe.sh arguments for one target."""
     if target.probes:
-        return box_cmd("probe.sh", "manifest", base_url, target.probes)
+        return ["manifest", base_url, target.probes]
     url = f"{base_url}{target.url}"
     if target.body:
-        return box_cmd("probe.sh", url, target.expect, target.proto, target.body)
-    return box_cmd("probe.sh", url, target.expect, target.proto)
+        return [url, target.expect, target.proto, target.body]
+    return [url, target.expect, target.proto]
+
+
+def probe_cmd(target: Target, base_url: str) -> str:
+    return box_cmd("probe.sh", *probe_args(target, base_url))
 
 
 def load_cmd(target: Target, url: str, epoch: float, rate: int, plan: dict, suite: Suite, stage: Stage) -> str:
@@ -150,14 +148,21 @@ def parse_facts(text: str) -> dict:
 
 def host_facts(boxes: Boxes, rig: Rig) -> dict[str, dict]:
     """Kernel, instance id, zone, clock, and on loaders the tool versions."""
-    jobs = [(rig.server, FACTS_CMD)] + [(loader, f"{FACTS_CMD}; {TOOLS_CMD}") for loader in rig.loaders]
-    if rig.db is not None:
-        jobs.append((rig.db, FACTS_CMD))
+    fact_hosts = [rig.server, *rig.loaders, *([rig.db] if rig.db is not None else [])]
+    fact_jobs = [(host, FACTS_CMD) for host in fact_hosts]
+    loader_jobs = [(loader, f"cat {BENCH_DIR}/loader.json") for loader in rig.loaders]
+    results = boxes.run_many(fact_jobs + loader_jobs, timeout=SNAPSHOT_TIMEOUT_S)
     facts = {}
-    for (host, _), out in zip(jobs, boxes.run_many(jobs, timeout=SNAPSHOT_TIMEOUT_S)):
+    for host, out in zip(fact_hosts, results[:len(fact_jobs)]):
         if isinstance(out, SshError):
             raise out
         facts[host.name] = parse_facts(out)
+    for loader, out in zip(rig.loaders, results[len(fact_jobs):]):
+        if isinstance(out, SshError):
+            raise out
+        doc = json.loads(out)
+        facts[loader.name]["wrk2"] = doc["wrk2_commit"]
+        facts[loader.name]["h2load"] = doc["h2load_version"]
     return facts
 
 
@@ -174,7 +179,7 @@ def app_hashes(root: Path) -> dict[str, str]:
     """SHA-256 of every staged file under apps/, the lock files and the expected bodies included."""
     return {
         name: hashlib.sha256((root / name).read_bytes()).hexdigest()
-        for name in ssh.tree_files(root)
+        for name in tree_files(root)
         if name.startswith("apps/")
     }
 
@@ -211,7 +216,7 @@ def sample_jobs(rig: Rig, epoch: float, duration_s: int) -> list[tuple[Host, str
 
 
 def run_stage(
-    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, *, clock_offset: float = 0.0,
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, *, clock_offset: float,
 ) -> None:
     """Run the load of the cell stage from every loader, read RSS and PSS, and fill the numbers of the cell."""
     server = rig.server
@@ -247,10 +252,11 @@ def run_stage(
     records = {}
     calibration_ms = {}
     for loader, out in zip(rig.loaders, results):
-        text = str(out) if isinstance(out, SshError) else out
-        calibration_ms[loader.name] = parse_calibration(text)
+        if isinstance(out, SshError):
+            raise CellVoid(f"{loader.name}: {str(out).splitlines()[0]}")
+        calibration_ms[loader.name] = parse_calibration(out)
         try:
-            records[loader.name] = None if isinstance(out, SshError) else parse_result(out, loader.name)
+            records[loader.name] = parse_result(out, loader.name)
         except ValueError as exc:
             raise CellVoid(f"{loader.name}: {exc}") from exc
     try:
@@ -265,7 +271,7 @@ def run_stage(
     if status_err > 0:
         if planned.stage == "rate":
             raise CellVoid(f"status errors: {status_err}")
-        if total_requests == 0 or status_err / total_requests > CAP_STATUS_ERROR_RATIO:
+        if cap_status_error_exceeded(status_err, total_requests):
             raise CellVoid(f"status error rate: {status_err}/{total_requests}")
     loader_nic = {loader.name: nic_delta(before[loader.name], after[loader.name]) for loader in rig.loaders}
     dropped = stage_void(loader_nic)
@@ -365,7 +371,7 @@ def start_target(boxes: Boxes, rig: Rig, target: Target, cell: dict, cell_dir: P
 
 
 def measure(
-    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float = 0.0,
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float,
 ) -> None:
     """Run the cell sequence of METHOD.md from the start of the target to the probe after the stage."""
     target = planned.target
@@ -414,7 +420,7 @@ def stop_target(boxes: Boxes, rig: Rig, cell: dict, cell_dir: Path) -> None:
 
 
 def run_cell(
-    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float = 0.0,
+    boxes: Boxes, rig: Rig, suite: Suite, plan: dict, planned: PlannedCell, cell: dict, cell_dir: Path, binary_dir: str, *, clock_offset: float,
 ) -> None:
     cell_dir.mkdir(parents=True)
     try:

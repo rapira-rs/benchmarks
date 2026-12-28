@@ -207,6 +207,7 @@ class TestRunFile(unittest.TestCase):
             with mock.patch.object(Path, "write_text", partial_write), self.assertRaisesRegex(OSError, "disk full"):
                 run.write(path)
             self.assertEqual(path.read_text(), saved)
+            self.assertFalse(path.with_name(f".{path.name}.tmp").exists())
 
     def test_written_document_round_trips_with_the_summary(self):
         run = new_run_file()
