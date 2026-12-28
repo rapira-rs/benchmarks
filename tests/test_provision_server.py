@@ -447,6 +447,40 @@ class ProvisionServerTest(unittest.TestCase):
             self.assertEqual(meta["new"]["version"], rel_ver)
             self.assertEqual(meta["new"]["asset"], rel_asset)
 
+    def test_release_tag_capture_sha_mismatch_reports_captured_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            bench = home / "installed"
+            bench.mkdir()
+            captured = home / "captured"
+            rel_ver = "0.13.0"
+            rel_asset = f"rapira-v{rel_ver}-php8.6-linux-x86_64.tar.gz"
+            rel_sums = f"rapira-v{rel_ver}-SHA256SUMS.txt"
+            release(captured, b"release binary", asset=rel_asset, sums=rel_sums)
+            (captured / "nightly.json").write_text(json.dumps({
+                "sha": MOVED_SHA,
+                "version": rel_ver,
+                "asset": rel_asset,
+                "sums": rel_sums,
+                "ref": "v0.13.0",
+                "build": "release",
+            }))
+            env = dict(
+                os.environ,
+                HOME=tmp,
+                BENCH=str(bench),
+                NIGHTLY="abc1234",
+                NIGHTLY_DIR=str(captured),
+                REMOTE_SHA=MOVED_SHA,
+                VERSION=rel_ver,
+                ASSET=rel_asset,
+                SUMS=rel_sums,
+            )
+            proc = run_provision_fn("install_nightly\n", env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("the captured v0.13.0 build is at def5678, not abc1234", proc.stderr)
+            self.assertNotIn("rerun with NIGHTLY=", proc.stderr)
+
     def test_ensure_php_zts_verifies_tarball_and_caches(self):
         expected_url = f"https://www.php.net/distributions/php-{PHP_ZTS_VERSION}.tar.gz"
         for case in ENSURE_PHP_ZTS_CASES:

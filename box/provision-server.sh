@@ -2,8 +2,8 @@
 # Provisions the server box for the targets of one suite.
 #
 # Environment:
-#   NIGHTLY         sha7 of a build on the nightly release of the core repository. REF is then ignored.
-#   NIGHTLY_DIR     optional directory with the captured archive, checksum, and nightly.json.
+#   NIGHTLY         sha7 of a build from a nightly or release tag of the core repository. REF is then ignored.
+#   NIGHTLY_DIR     optional directory with the captured archive, checksum, and nightly.json (including ref and build).
 #   REF             a ref to build on the box when NIGHTLY is empty: a branch, a tag, a sha, or pr/N.
 #   BASE            sha7 of the base build on the binaries release of this repository. Required.
 #   BASE_DIR        optional directory with the captured base archive, checksum, and base.json.
@@ -132,7 +132,11 @@ install_nightly() {
   case "$sha" in
   "$NIGHTLY"*) ;;
   *)
-    echo "ERROR: the nightly build is at ${sha:0:7}, not $NIGHTLY; rerun with NIGHTLY=${sha:0:7}" >&2
+    if [ -n "$NIGHTLY_DIR" ]; then
+      echo "ERROR: the captured $ref build is at ${sha:0:7}, not $NIGHTLY" >&2
+    else
+      echo "ERROR: the nightly build is at ${sha:0:7}, not $NIGHTLY; rerun with NIGHTLY=${sha:0:7}" >&2
+    fi
     exit 1
     ;;
   esac

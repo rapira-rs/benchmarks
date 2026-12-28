@@ -227,15 +227,26 @@ import json, os, shutil, sys
 from pathlib import Path
 
 args = sys.argv[1:]
+calls_path = Path("gh_calls.json")
+calls = json.loads(calls_path.read_text()) if calls_path.exists() else []
+calls.append(args)
+calls_path.write_text(json.dumps(calls))
 if args[0] == "api":
-    if any(arg.startswith("repos/rapira-rs/rapira/commits/v") for arg in args):
-        print(os.environ["SHA"])
-    elif "repos/rapira-rs/rapira/commits/nightly" in args:
+    if any(arg.startswith("repos/rapira-rs/rapira/commits/v") for arg in args) or "repos/rapira-rs/rapira/commits/nightly" in args:
+        if os.environ.get("COMMIT_FAIL"):
+            print(os.environ["COMMIT_FAIL"], file=sys.stderr)
+            sys.exit(1)
         print(os.environ["SHA"])
     elif any("repos/rapira-rs/rapira/commits/" in arg for arg in args):
         print(os.environ["BASE_SHA"])
     elif any("/releases/tags/" in arg for arg in args):
-        print(os.environ["BASE_ASSET"] if any(arg.endswith("/binaries") for arg in args) else os.environ["ASSET"])
+        if any(arg.endswith("/binaries") for arg in args):
+            print(os.environ["BASE_ASSET"])
+        else:
+            if os.environ.get("RELEASE_API_FAIL"):
+                print(os.environ["RELEASE_API_FAIL"], file=sys.stderr)
+                sys.exit(1)
+            print(os.environ["ASSET"])
     elif any("/contents/" in arg for arg in args):
         mode = os.environ.get("INDEX_MODE", "empty")
         if mode == "404":
@@ -427,7 +438,27 @@ class WorkflowTest(unittest.TestCase):
                 publish = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish, case["publish"])
 
-    def _run_resolve(self, root, index_mode="empty", pgo_only="false", input_tag="", asset=ASSET, version=VERSION, sums=SUMS):
+    def _gh_calls(self, root):
+        calls_path = root / "gh_calls.json"
+        return json.loads(calls_path.read_text()) if calls_path.exists() else []
+
+    def _run_resolve(self, root, index_mode="empty", pgo_only="false", input_tag="", commit_fail=""):
+        (root / "bin").mkdir(exist_ok=True)
+        executable(root / "bin/gh", GH)
+        env = dict(
+            os.environ,
+            PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+            SHA=SHA,
+            INDEX_MODE=index_mode,
+            COMMIT_FAIL=commit_fail,
+            GITHUB_REPOSITORY="example/benchmarks",
+            INPUT_TAG=input_tag,
+            PGO_ONLY=pgo_only,
+            GITHUB_OUTPUT=str(root / "outputs"),
+        )
+        return subprocess.run(["bash", "-e", "-c", script("Resolve the target commit")], cwd=root, env=env, text=True, capture_output=True, check=False), env
+
+    def _run_capture(self, root, pgo_only="false", release_tag="nightly", asset=ASSET, sums=SUMS, release_api_fail=""):
         release(root / "release", b"captured binary", asset=asset, sums=sums)
         base_rel = root / "base-release"
         release(base_rel, b"base binary", asset=BASE_ASSET, sums=BASE_SUMS)
@@ -438,36 +469,42 @@ class WorkflowTest(unittest.TestCase):
             os.environ,
             PATH=f"{root / 'bin'}:{os.environ['PATH']}",
             PYTHONPATH=str(ROOT),
+            RELEASE_TAG=release_tag,
             SHA=SHA,
+            SHA7=SHA[:7],
             BASE_SHA=BASE_SHA,
             ASSET=asset,
             BASE_ASSET=BASE_ASSET,
             RELEASE=str(root / "release"),
             BASE_RELEASE=str(base_rel),
-            INDEX_MODE=index_mode,
+            RELEASE_API_FAIL=release_api_fail,
             GITHUB_REPOSITORY="example/benchmarks",
-            INPUT_TAG=input_tag,
             INPUT_SHA="",
             INPUT_VERSION="",
             PGO_ONLY=pgo_only,
             GITHUB_OUTPUT=str(root / "outputs"),
             RUNNER_TEMP=str(root / "runner"),
         )
-        return subprocess.run(["bash", "-e", "-c", script("Resolve the release and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False), env
+        return subprocess.run(["bash", "-e", "-c", script("Capture the release and the base assets")], cwd=root, env=env, text=True, capture_output=True, check=False), env
 
     def test_resolve_captures_nightly_and_base_and_cache_uploads_only_release_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            proc, env = self._run_resolve(root)
+            proc, env = self._run_capture(root)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             outputs = (root / "outputs").read_text().splitlines()
             self.assertIn("base7=def5678", outputs)
+            self.assertIn("ready=true", outputs)
             binary = root / "runner/binary"
             base = root / "runner/base"
             self.assertEqual(json.loads((binary / "nightly.json").read_text()), {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS, "ref": "nightly", "build": "nightly"})
             self.assertEqual((binary / ASSET).read_bytes(), (root / "release" / ASSET).read_bytes())
+            self.assertEqual((binary / SUMS).read_bytes(), (root / "release" / SUMS).read_bytes())
             self.assertEqual(json.loads((base / "base.json").read_text()), {"sha": BASE_SHA, "version": BASE_VERSION, "asset": BASE_ASSET, "sums": BASE_SUMS})
             self.assertEqual((base / BASE_ASSET).read_bytes(), (root / "base-release" / BASE_ASSET).read_bytes())
+            calls = self._gh_calls(root)
+            self.assertIn(["api", "repos/rapira-rs/rapira/releases/tags/nightly", "--jq", ".assets[].name"], calls)
+            self.assertIn(["release", "download", "nightly", "-R", "rapira-rs/rapira", "-D", str(binary), "-p", ASSET, "-p", SUMS], calls)
             shutil.copytree(binary, root / "binary")
             proc = subprocess.run(["bash", "-e", "-c", script("Cache the new binary")], cwd=root, env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -477,21 +514,82 @@ class WorkflowTest(unittest.TestCase):
         rel_ver = "0.13.0"
         rel_asset = f"rapira-v{rel_ver}-php8.6-linux-x86_64.tar.gz"
         rel_sums = f"rapira-v{rel_ver}-SHA256SUMS.txt"
-        cases = [
-            {"name": "release tag resolves exact asset", "input_tag": "v0.13.0", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 0, "ref": "v0.13.0", "build": "release"},
-            {"name": "empty tag falls back to nightly", "input_tag": "", "asset": ASSET, "version": VERSION, "sums": SUMS, "rc": 0, "ref": "nightly", "build": "nightly"},
-            {"name": "traversal tag fails", "input_tag": "../evil", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
-            {"name": "query string tag fails", "input_tag": "v0.13.0?x=1", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
-            {"name": "branch name tag fails", "input_tag": "main", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
+        rc_ver = "0.13.0-rc-1"
+        rc_asset = f"rapira-v{rc_ver}-php8.6-linux-x86_64.tar.gz"
+        rc_sums = f"rapira-v{rc_ver}-SHA256SUMS.txt"
+        valid_cases = [
+            {"name": "release tag resolves exact tag and outputs", "input_tag": "v0.13.0", "want_tag": "v0.13.0", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "build": "release"},
+            {"name": "prerelease hyphen tag resolves exact tag", "input_tag": "v0.13.0-rc-1", "want_tag": "v0.13.0-rc-1", "asset": rc_asset, "version": rc_ver, "sums": rc_sums, "build": "release"},
+            {"name": "prerelease dot tag resolves exact tag", "input_tag": "v0.13.0-rc.1", "want_tag": "v0.13.0-rc.1", "asset": "rapira-v0.13.0-rc.1-php8.6-linux-x86_64.tar.gz", "version": "0.13.0-rc.1", "sums": "rapira-v0.13.0-rc.1-SHA256SUMS.txt", "build": "release"},
+            {"name": "empty tag falls back to nightly", "input_tag": "", "want_tag": "nightly", "asset": ASSET, "version": VERSION, "sums": SUMS, "build": "nightly"},
         ]
-        for case in cases:
+        for case in valid_cases:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                proc, _ = self._run_resolve(root, input_tag=case["input_tag"], asset=case["asset"], version=case["version"], sums=case["sums"])
-                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
-                if case["rc"] == 0:
-                    meta = json.loads((root / "runner/binary/nightly.json").read_text())
-                    self.assertEqual(meta, {"sha": SHA, "version": case["version"], "asset": case["asset"], "sums": case["sums"], "ref": case["ref"], "build": case["build"]})
+                proc, _ = self._run_resolve(root, input_tag=case["input_tag"])
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                outputs = (root / "outputs").read_text().splitlines()
+                self.assertIn(f"tag={case['want_tag']}", outputs)
+                self.assertIn(f"sha={SHA}", outputs)
+                self.assertIn(f"sha7={SHA[:7]}", outputs)
+                self.assertIn("skip=false", outputs)
+                calls = self._gh_calls(root)
+                self.assertEqual(calls[0], ["api", f"repos/rapira-rs/rapira/commits/{case['want_tag']}", "--jq", ".sha"])
+                cap_root = root / "capture"
+                cap_root.mkdir()
+                cap_proc, _ = self._run_capture(cap_root, release_tag=case["want_tag"], asset=case["asset"], sums=case["sums"])
+                self.assertEqual(cap_proc.returncode, 0, cap_proc.stdout + cap_proc.stderr)
+                cap_outputs = (cap_root / "outputs").read_text().splitlines()
+                self.assertIn("base7=def5678", cap_outputs)
+                self.assertIn("ready=true", cap_outputs)
+                binary = cap_root / "runner/binary"
+                meta = json.loads((binary / "nightly.json").read_text())
+                self.assertEqual(meta, {"sha": SHA, "version": case["version"], "asset": case["asset"], "sums": case["sums"], "ref": case["want_tag"], "build": case["build"]})
+                self.assertEqual((binary / case["asset"]).read_bytes(), (cap_root / "release" / case["asset"]).read_bytes())
+                self.assertEqual((binary / case["sums"]).read_bytes(), (cap_root / "release" / case["sums"]).read_bytes())
+                cap_calls = self._gh_calls(cap_root)
+                self.assertIn(["api", f"repos/rapira-rs/rapira/releases/tags/{case['want_tag']}", "--jq", ".assets[].name"], cap_calls)
+                self.assertIn(["release", "download", case["want_tag"], "-R", "rapira-rs/rapira", "-D", str(binary), "-p", case["asset"], "-p", case["sums"]], cap_calls)
+
+        invalid_tags = [
+            ("traversal tag", "../evil"),
+            ("query string tag", "v0.13.0?x=1"),
+            ("branch name tag", "main"),
+            ("double dot prerelease", "v0.13.0-rc..1"),
+            ("double dot range", "v0.13.0..main"),
+            ("trailing dot prerelease", "v0.13.0-rc.1."),
+            ("multiline injection", "v0.13.0\n::error::injected"),
+        ]
+        for label, bad_tag in invalid_tags:
+            with self.subTest(name=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proc, _ = self._run_resolve(root, input_tag=bad_tag)
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                combined = proc.stdout + proc.stderr
+                self.assertIn("invalid rapira tag", combined)
+                self.assertNotIn("::error::injected", combined)
+                self.assertEqual(self._gh_calls(root), [])
+
+        with self.subTest(name="commit lookup API error fails resolve"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc, _ = self._run_resolve(root, input_tag="v0.13.0", commit_fail="gh: Not Found (HTTP 404)")
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("HTTP 404", proc.stderr)
+
+        with self.subTest(name="missing php8.6 asset fails capture"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wrong_asset = "rapira-v0.13.0-php8.5-linux-x86_64.tar.gz"
+            proc, _ = self._run_capture(root, release_tag="v0.13.0", asset=wrong_asset, sums=rel_sums)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("has no php8.6 linux x86_64 asset", proc.stdout + proc.stderr)
+
+        with self.subTest(name="release API error stops capture without missing-asset error"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proc, _ = self._run_capture(root, release_tag="v0.13.0", asset=rel_asset, sums=rel_sums, release_api_fail="gh: Bad Gateway (HTTP 502)")
+            self.assertEqual(proc.returncode, 1)
+            combined = proc.stdout + proc.stderr
+            self.assertIn("HTTP 502", combined)
+            self.assertNotIn("has no php8.6 linux x86_64 asset", combined)
 
     def test_resolve_index_error_handling(self):
         for case in INDEX_CASES:
@@ -500,15 +598,20 @@ class WorkflowTest(unittest.TestCase):
                 proc, _ = self._run_resolve(root, index_mode=case["index_mode"], pgo_only=case["pgo_only"])
                 self.assertEqual(proc.returncode, case["returncode"], proc.stdout + proc.stderr)
                 if case["skip"] is not None:
-                    self.assertIn(f"skip={case['skip']}", (root / "outputs").read_text().splitlines())
+                    outputs = (root / "outputs").read_text().splitlines()
+                    self.assertIn(f"skip={case['skip']}", outputs)
+                    if case["skip"] == "false":
+                        self.assertIn("tag=nightly", outputs)
+                        self.assertIn(f"sha={SHA}", outputs)
+                        self.assertIn(f"sha7={SHA[:7]}", outputs)
 
     def test_pgo_publish_readiness_and_pgo_only_step_guards(self):
         for name in ("Upload the new binary", "Run the ci suite", "Upload the run file", "Upload the raw evidence"):
             cond = field(step(name), "if", 8)
-            self.assertFalse(expression(cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": True}, "success"), name)
-            self.assertTrue(expression(cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": False}, "success"), name)
+            self.assertFalse(expression(cond, {"steps.capture.outputs.ready": "true", "inputs.pgo_only": True}, "success"), name)
+            self.assertTrue(expression(cond, {"steps.capture.outputs.ready": "true", "inputs.pgo_only": False}, "success"), name)
         pgo_cond = field(step("Make the PGO profile"), "if", 8)
-        self.assertTrue(expression(pgo_cond, {"steps.resolve.outputs.skip": "false", "inputs.pgo_only": True}, "success"))
+        self.assertTrue(expression(pgo_cond, {"steps.capture.outputs.ready": "true", "inputs.pgo_only": True}, "success"))
         for case in PGO_READY_CASES:
             with self.subTest(name=case["name"]):
                 outcomes = {"pgo": "success", "pgo_upload": "success", "down": "success", "nuke": "skipped", **case["outcomes"]}
@@ -533,53 +636,23 @@ class WorkflowTest(unittest.TestCase):
                 self.assertEqual(publish_pgo, case["publish_pgo"])
 
     def test_pgo_arm64_resolve_and_hardening(self):
+        resolve_job = job("resolve")
+        self.assertEqual(field(resolve_job, "contents", 6), "read")
+        bench_job = job("bench")
+        self.assertEqual(field(bench_job, "needs", 4), "resolve")
+        self.assertEqual(field(bench_job, "if", 4), "needs.resolve.outputs.skip == 'false'")
+        self.assertEqual(field(bench_job, "sha7", 6), "${{ needs.resolve.outputs.sha7 }}")
         arm64_job = job("pgo_arm64")
+        self.assertEqual(field(arm64_job, "needs", 4), "resolve")
+        self.assertEqual(field(arm64_job, "if", 4), "needs.resolve.outputs.skip == 'false'")
+        self.assertEqual(field(arm64_job, "sha7", 6), "${{ needs.resolve.outputs.sha7 }}")
         self.assertEqual(field(arm64_job, "runs-on", 4), "ubuntu-26.04-arm")
         self.assertEqual(field(arm64_job, "contents", 6), "read")
         self.assertEqual(field(arm64_job, "persist-credentials", 10), "false")
         pgo_step = step("Make the ARM64 PGO profile")
-        self.assertEqual(field(pgo_step, "SHA", 10), "${{ steps.resolve.outputs.sha }}")
+        self.assertEqual(field(pgo_step, "SHA", 10), "${{ needs.resolve.outputs.sha }}")
         self.assertNotIn("${{", field(pgo_step, "run", 8))
-        resolve_script = script("Resolve the commit for ARM64 PGO")
-        for case in INDEX_CASES:
-            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "bin").mkdir()
-                executable(root / "bin/gh", GH)
-                env = dict(
-                    os.environ,
-                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
-                    SHA=SHA,
-                    INDEX_MODE=case["index_mode"],
-                    GITHUB_REPOSITORY="example/benchmarks",
-                    INPUT_TAG="",
-                    PGO_ONLY=case["pgo_only"],
-                    GITHUB_OUTPUT=str(root / "outputs"),
-                )
-                proc = subprocess.run(["bash", "-e", "-c", resolve_script], cwd=root, env=env, text=True, capture_output=True, check=False)
-                self.assertEqual(proc.returncode, case["returncode"], proc.stdout + proc.stderr)
-                if case["skip"] is not None:
-                    outputs = (root / "outputs").read_text().splitlines()
-                    self.assertIn(f"skip={case['skip']}", outputs)
-                    if case["skip"] == "false":
-                        self.assertIn(f"sha={SHA}", outputs)
-        for input_tag, want_rc in [("v0.13.0", 0), ("../evil", 1), ("main", 1)]:
-            with self.subTest(name=f"arm64 tag={input_tag}"), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                (root / "bin").mkdir()
-                executable(root / "bin/gh", GH)
-                env = dict(
-                    os.environ,
-                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
-                    SHA=SHA,
-                    INDEX_MODE="empty",
-                    GITHUB_REPOSITORY="example/benchmarks",
-                    INPUT_TAG=input_tag,
-                    PGO_ONLY="false",
-                    GITHUB_OUTPUT=str(root / "outputs"),
-                )
-                proc = subprocess.run(["bash", "-e", "-c", resolve_script], cwd=root, env=env, text=True, capture_output=True, check=False)
-                self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
+        self.assertEqual(field(step("Upload the ARM64 PGO profile"), "name", 10), "pgo-${{ needs.resolve.outputs.sha7 }}-arm64")
 
     def test_publish_pgo_release_step(self):
         publish_pgo_job = job("publish_pgo")
@@ -705,10 +778,10 @@ class WorkflowTest(unittest.TestCase):
     def test_resolve_fails_when_multiple_base_assets_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            proc, env = self._run_resolve(root)
+            proc, env = self._run_capture(root)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             env["BASE_ASSET"] = f"{BASE_ASSET}\nrapira-v{BASE_VERSION}-php8.6-linux-x86_64.tar.gz"
-            proc = subprocess.run(["bash", "-e", "-c", script("Resolve the release and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            proc = subprocess.run(["bash", "-e", "-c", script("Capture the release and the base assets")], cwd=root, env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("found 2", proc.stdout + proc.stderr)
 
