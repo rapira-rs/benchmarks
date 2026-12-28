@@ -26,6 +26,8 @@ TF_BACKEND ?= local
 FRAME_POINTERS ?= 0
 # 1 applies a published PGO profile to REF and make sync server builds. 0 disables PGO.
 PGO ?= 1
+# 1 provisions only the new build for PGO profile collection without BASE.
+PGO_ONLY ?= 0
 # Optional local merged.profdata file for REF and make sync server builds.
 PGO_PROFILE ?=
 RUN ?=
@@ -46,7 +48,7 @@ preflight:
 # operation (provision, status, down) sees the applied values.
 up: preflight
 	@python3 -m rig check --suite $(SUITE) --loaders $(LOADER_COUNT)
-	@python3 -m rig provision --check --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)"
+	@python3 -m rig provision --check --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)" $(if $(filter 1,$(PGO_ONLY)),--pgo-only)
 	@enable_db=$$(python3 -m rig has-db --suite $(SUITE)) || exit 1; \
 	sv=$$($(GCLOUD) compute machine-types describe $(SERVER_TYPE) --zone=$(ZONE) --format='value(guestCpus)' 2>/dev/null); \
 	test -n "$$sv" || { echo "ERROR: unknown machine type $(SERVER_TYPE) in $(ZONE)"; exit 1; }; \
@@ -80,7 +82,7 @@ up: preflight
 	@$(MAKE) --no-print-directory provision
 
 provision:
-	@python3 -m rig provision --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)"
+	@python3 -m rig provision --suite $(SUITE) --nightly "$(NIGHTLY)" --nightly-dir "$(NIGHTLY_DIR)" --ref "$(REF)" --base "$(BASE)" --base-dir "$(BASE_DIR)" --frame-pointers "$(FRAME_POINTERS)" --pgo "$(PGO)" --pgo-profile "$(PGO_PROFILE)" $(if $(filter 1,$(PGO_ONLY)),--pgo-only)
 
 status: preflight
 	@out=$$($(TF) output 2>/dev/null); \

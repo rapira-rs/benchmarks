@@ -10,6 +10,7 @@
 #   WITH_GRPC       1 installs Composer and the PHP protobuf runtime for the gRPC target.
 #   FRAME_POINTERS  1 builds rapira with frame pointers for a perf session.
 #   PGO             1 (default) applies a published PGO profile to REF builds; 0 disables PGO.
+#   PGO_ONLY        1 skips installing BASE when collecting only a PGO profile.
 #   PGO_PROFILE     optional path to a local merged.profdata file on the box instead of fetching.
 #
 # Results:
@@ -31,6 +32,7 @@ BASE_DIR=${BASE_DIR:-}
 WITH_GRPC=${WITH_GRPC:-0}
 FRAME_POINTERS=${FRAME_POINTERS:-0}
 PGO=${PGO:-1}
+PGO_ONLY=${PGO_ONLY:-0}
 PGO_PROFILE=${PGO_PROFILE:-}
 CORE_SLUG=${CORE_SLUG:-rapira-rs/rapira}
 CORE_REPO=${CORE_REPO:-https://github.com/$CORE_SLUG}
@@ -252,7 +254,7 @@ main() {
   if [ -z "$NIGHTLY" ] && [ -z "$REF" ]; then
     die "set NIGHTLY=<sha7> or REF=<branch, tag, sha, or pr/N>"
   fi
-  if [ -z "$BASE" ]; then
+  if [ "$PGO_ONLY" != 1 ] && [ -z "$BASE" ]; then
     die "set BASE=<sha7> of a build on the binaries release"
   fi
 
@@ -273,9 +275,11 @@ main() {
     die "effective php.ini values are $ini, expected 1 0 256 0"
   fi
 
-  # The base comes first, so a base that is not in the cache fails before a long server build.
-  echo "==> rapira base $BASE"
-  install_base
+  if [ "$PGO_ONLY" != 1 ]; then
+    # The base comes first, so a base that is not in the cache fails before a long server build.
+    echo "==> rapira base $BASE"
+    install_base
+  fi
   if [ -n "$NIGHTLY" ]; then
     echo "==> rapira nightly $NIGHTLY"
     install_nightly

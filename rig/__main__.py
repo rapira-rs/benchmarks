@@ -122,7 +122,7 @@ def cmd_provision(args: argparse.Namespace) -> int:
         raise ValueError("NIGHTLY_DIR requires NIGHTLY=<sha7>")
     if not args.nightly and not args.ref:
         raise ValueError("set NIGHTLY=<sha7> or REF=<ref>, for example: make up REF=pr/97 BASE=<sha7>")
-    if not args.base:
+    if not args.pgo_only and not args.base:
         raise ValueError("set BASE=<sha7> of a build on the binaries release, for example: make up NIGHTLY=<sha7> BASE=<sha7>")
     if args.pgo_profile and args.pgo == "0":
         raise ValueError("PGO_PROFILE cannot be set when PGO=0")
@@ -141,6 +141,7 @@ def cmd_provision(args: argparse.Namespace) -> int:
         "WITH_GRPC": "1" if suite_has_grpc(suite) else "0",
         "FRAME_POINTERS": args.frame_pointers,
         "PGO": args.pgo,
+        "PGO_ONLY": "1" if args.pgo_only else "0",
     }
     provision(
         from_terraform(TF_DIR),
@@ -246,10 +247,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--nightly", default="")
     p.add_argument("--nightly-dir", default="", help="directory with the captured nightly archive, checksum, and nightly.json")
     p.add_argument("--ref", default="")
-    p.add_argument("--base", required=True)
+    p.add_argument("--base", default="")
     p.add_argument("--base-dir", default="", help="directory with the captured base archive, checksum, and base.json")
     p.add_argument("--frame-pointers", default="0", choices=("0", "1"))
     p.add_argument("--pgo", default="1", choices=("0", "1"))
+    p.add_argument("--pgo-only", action="store_true", help="provision only the new build for PGO collection")
     p.add_argument("--pgo-profile", default="", help="local merged.profdata file for REF server builds")
     p.add_argument("--check", action="store_true", help="validate provisioning arguments without connecting to the rig")
     p.set_defaults(func=cmd_provision)

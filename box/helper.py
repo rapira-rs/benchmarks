@@ -537,7 +537,8 @@ def main(argv: list[str]) -> int:
         elif cmd == "print-meta":
             meta = json.loads(Path(args[0]).read_text())
             print(json.dumps(meta["new"]))
-            print(json.dumps(meta["base"]))
+            if "base" in meta:
+                print(json.dumps(meta["base"]))
         elif cmd == "probe-list":
             for probe in load_probes(Path(args[0])):
                 sys.stdout.write(
