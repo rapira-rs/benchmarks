@@ -11,6 +11,10 @@ on:
         description: The nightly version of that commit. The job logs this value.
         required: false
         default: ""
+      tag:
+        description: The rapira release tag to bench (for example v0.13.0). Empty resolves the nightly release for manual or PGO-only runs.
+        required: false
+        default: ""
       pgo_only:
         description: Skip the benchmark suite and only collect and publish a PGO profile.
         type: boolean
@@ -50,25 +54,38 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve the nightly and the base commits
+      - name: Resolve the release and the base commits
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
           INPUT_SHA: ${{ inputs.sha }}
           INPUT_VERSION: ${{ inputs.version }}
           PGO_ONLY: ${{ inputs.pgo_only }}
         run: |
           set -euo pipefail
-          # The core Nightly workflow deletes older assets when it moves the tag,
-          # so the job benches the commit the tag points to now.
-          sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
-          sha7=${sha:0:7}
-          asset=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
-          if [ -z "$asset" ]; then
-            echo "::error::the nightly release has no php8.6 linux x86_64 asset for $sha7"
+          release_tag=${INPUT_TAG:-nightly}
+          if [[ ! "$release_tag" =~ ^(nightly|v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::invalid rapira tag '$release_tag'"
             exit 1
           fi
-          echo "nightly $sha7, asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION', pgo_only '$PGO_ONLY'"
+          # Resolve the target release tag (or nightly for manual and PGO-only runs).
+          sha=$(gh api "repos/rapira-rs/rapira/commits/${release_tag}" --jq .sha)
+          sha7=${sha:0:7}
+          if [ "$release_tag" = nightly ]; then
+            asset=$(gh api repos/rapira-rs/rapira/releases/tags/nightly --jq '.assets[].name' | grep -E -- "-nightly\.${sha7}-php8\.6-linux-x86_64\.tar\.gz$" || true)
+            build_kind=nightly
+          else
+            tag_ver=${release_tag#v}
+            want_asset="rapira-v${tag_ver}-php8.6-linux-x86_64.tar.gz"
+            asset=$(gh api "repos/rapira-rs/rapira/releases/tags/${release_tag}" --jq '.assets[].name' | grep -Fx -- "$want_asset" || true)
+            build_kind=release
+          fi
+          if [ -z "$asset" ]; then
+            echo "::error::the $release_tag release has no php8.6 linux x86_64 asset for $sha7"
+            exit 1
+          fi
+          echo "release $release_tag ($sha7), asset $asset, dispatched for sha '$INPUT_SHA' version '$INPUT_VERSION', pgo_only '$PGO_ONLY'"
           if [ "$PGO_ONLY" != true ]; then
             # Only HTTP 404 means the gh-pages branch has no data/index.json yet. Other API errors stop the job.
             if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then
@@ -103,12 +120,12 @@ jobs:
           # Download both tarballs with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.
           version=${asset#rapira-v}
           version=${version%-php8.6-linux-x86_64.tar.gz}
-          gh release download nightly -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
-          python3 - "$sha" "$version" "$asset" > "$RUNNER_TEMP/binary/nightly.json" <<'PY'
+          gh release download "$release_tag" -R rapira-rs/rapira -D "$RUNNER_TEMP/binary" -p "$asset" -p "rapira-v${version}-SHA256SUMS.txt"
+          python3 - "$sha" "$version" "$asset" "$release_tag" "$build_kind" > "$RUNNER_TEMP/binary/nightly.json" <<'PY'
           import json, sys
 
-          sha, version, asset = sys.argv[1:]
-          json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt"}, sys.stdout)
+          sha, version, asset, ref, build = sys.argv[1:]
+          json.dump({"sha": sha, "version": version, "asset": asset, "sums": f"rapira-v{version}-SHA256SUMS.txt", "ref": ref, "build": build}, sys.stdout)
           PY
           base_version=${base_asset#rapira-v}
           base_version=${base_version%-php*-linux-x86_64.tar.gz}
@@ -384,14 +401,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve the nightly commit for ARM64 PGO
+      - name: Resolve the commit for ARM64 PGO
         id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
           PGO_ONLY: ${{ inputs.pgo_only }}
         run: |
           set -euo pipefail
-          sha=$(gh api repos/rapira-rs/rapira/commits/nightly --jq .sha)
+          release_tag=${INPUT_TAG:-nightly}
+          if [[ ! "$release_tag" =~ ^(nightly|v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::invalid rapira tag '$release_tag'"
+            exit 1
+          fi
+          sha=$(gh api "repos/rapira-rs/rapira/commits/${release_tag}" --jq .sha)
           sha7=${sha:0:7}
           if [ "$PGO_ONLY" != true ]; then
             if ! gh api -H "Accept: application/vnd.github.raw+json" "repos/$GITHUB_REPOSITORY/contents/data/index.json?ref=gh-pages" > index.json 2> index.err; then

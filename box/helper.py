@@ -137,9 +137,16 @@ def find_asset(
     return version, found[0].group(0), sums
 
 
-def read_capture(path: Path) -> tuple[str, str, str, str]:
+def read_capture(path: Path) -> tuple[str, str, str, str, str, str]:
     meta = json.loads(path.read_text())
-    return meta["sha"], meta["version"], meta["asset"], meta["sums"]
+    return (
+        meta["sha"],
+        meta["version"],
+        meta["asset"],
+        meta["sums"],
+        meta.get("ref", "nightly"),
+        meta.get("build", "nightly"),
+    )
 
 
 def json_get(source: str, keys: list[str]) -> str:

@@ -228,7 +228,9 @@ from pathlib import Path
 
 args = sys.argv[1:]
 if args[0] == "api":
-    if "repos/rapira-rs/rapira/commits/nightly" in args:
+    if any(arg.startswith("repos/rapira-rs/rapira/commits/v") for arg in args):
+        print(os.environ["SHA"])
+    elif "repos/rapira-rs/rapira/commits/nightly" in args:
         print(os.environ["SHA"])
     elif any("repos/rapira-rs/rapira/commits/" in arg for arg in args):
         print(os.environ["BASE_SHA"])
@@ -425,11 +427,11 @@ class WorkflowTest(unittest.TestCase):
                 publish = (bool(has_status) or case["status"] == "success") and expression(condition, context, case["status"])
                 self.assertEqual(publish, case["publish"])
 
-    def _run_resolve(self, root, index_mode="empty", pgo_only="false"):
-        release(root / "release", b"captured binary")
+    def _run_resolve(self, root, index_mode="empty", pgo_only="false", input_tag="", asset=ASSET, version=VERSION, sums=SUMS):
+        release(root / "release", b"captured binary", asset=asset, sums=sums)
         base_rel = root / "base-release"
         release(base_rel, b"base binary", asset=BASE_ASSET, sums=BASE_SUMS)
-        (root / "bin").mkdir()
+        (root / "bin").mkdir(exist_ok=True)
         executable(root / "bin/gh", GH)
         write_suites(root / "suites", 'base = "def5678"\n')
         env = dict(
@@ -438,19 +440,20 @@ class WorkflowTest(unittest.TestCase):
             PYTHONPATH=str(ROOT),
             SHA=SHA,
             BASE_SHA=BASE_SHA,
-            ASSET=ASSET,
+            ASSET=asset,
             BASE_ASSET=BASE_ASSET,
             RELEASE=str(root / "release"),
             BASE_RELEASE=str(base_rel),
             INDEX_MODE=index_mode,
             GITHUB_REPOSITORY="example/benchmarks",
+            INPUT_TAG=input_tag,
             INPUT_SHA="",
             INPUT_VERSION="",
             PGO_ONLY=pgo_only,
             GITHUB_OUTPUT=str(root / "outputs"),
             RUNNER_TEMP=str(root / "runner"),
         )
-        return subprocess.run(["bash", "-e", "-c", script("Resolve the nightly and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False), env
+        return subprocess.run(["bash", "-e", "-c", script("Resolve the release and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False), env
 
     def test_resolve_captures_nightly_and_base_and_cache_uploads_only_release_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -461,7 +464,7 @@ class WorkflowTest(unittest.TestCase):
             self.assertIn("base7=def5678", outputs)
             binary = root / "runner/binary"
             base = root / "runner/base"
-            self.assertEqual(json.loads((binary / "nightly.json").read_text()), {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS})
+            self.assertEqual(json.loads((binary / "nightly.json").read_text()), {"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS, "ref": "nightly", "build": "nightly"})
             self.assertEqual((binary / ASSET).read_bytes(), (root / "release" / ASSET).read_bytes())
             self.assertEqual(json.loads((base / "base.json").read_text()), {"sha": BASE_SHA, "version": BASE_VERSION, "asset": BASE_ASSET, "sums": BASE_SUMS})
             self.assertEqual((base / BASE_ASSET).read_bytes(), (root / "base-release" / BASE_ASSET).read_bytes())
@@ -469,6 +472,26 @@ class WorkflowTest(unittest.TestCase):
             proc = subprocess.run(["bash", "-e", "-c", script("Cache the new binary")], cwd=root, env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(sorted(json.loads((root / "uploaded.json").read_text())), sorted([f"binary/{ASSET}", f"binary/{SUMS}"]))
+
+    def test_resolve_release_tag_and_rejects_invalid_tags(self):
+        rel_ver = "0.13.0"
+        rel_asset = f"rapira-v{rel_ver}-php8.6-linux-x86_64.tar.gz"
+        rel_sums = f"rapira-v{rel_ver}-SHA256SUMS.txt"
+        cases = [
+            {"name": "release tag resolves exact asset", "input_tag": "v0.13.0", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 0, "ref": "v0.13.0", "build": "release"},
+            {"name": "empty tag falls back to nightly", "input_tag": "", "asset": ASSET, "version": VERSION, "sums": SUMS, "rc": 0, "ref": "nightly", "build": "nightly"},
+            {"name": "traversal tag fails", "input_tag": "../evil", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
+            {"name": "query string tag fails", "input_tag": "v0.13.0?x=1", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
+            {"name": "branch name tag fails", "input_tag": "main", "asset": rel_asset, "version": rel_ver, "sums": rel_sums, "rc": 1, "ref": None, "build": None},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                proc, _ = self._run_resolve(root, input_tag=case["input_tag"], asset=case["asset"], version=case["version"], sums=case["sums"])
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                if case["rc"] == 0:
+                    meta = json.loads((root / "runner/binary/nightly.json").read_text())
+                    self.assertEqual(meta, {"sha": SHA, "version": case["version"], "asset": case["asset"], "sums": case["sums"], "ref": case["ref"], "build": case["build"]})
 
     def test_resolve_index_error_handling(self):
         for case in INDEX_CASES:
@@ -517,7 +540,7 @@ class WorkflowTest(unittest.TestCase):
         pgo_step = step("Make the ARM64 PGO profile")
         self.assertEqual(field(pgo_step, "SHA", 10), "${{ steps.resolve.outputs.sha }}")
         self.assertNotIn("${{", field(pgo_step, "run", 8))
-        resolve_script = script("Resolve the nightly commit for ARM64 PGO")
+        resolve_script = script("Resolve the commit for ARM64 PGO")
         for case in INDEX_CASES:
             with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -529,6 +552,7 @@ class WorkflowTest(unittest.TestCase):
                     SHA=SHA,
                     INDEX_MODE=case["index_mode"],
                     GITHUB_REPOSITORY="example/benchmarks",
+                    INPUT_TAG="",
                     PGO_ONLY=case["pgo_only"],
                     GITHUB_OUTPUT=str(root / "outputs"),
                 )
@@ -539,6 +563,23 @@ class WorkflowTest(unittest.TestCase):
                     self.assertIn(f"skip={case['skip']}", outputs)
                     if case["skip"] == "false":
                         self.assertIn(f"sha={SHA}", outputs)
+        for input_tag, want_rc in [("v0.13.0", 0), ("../evil", 1), ("main", 1)]:
+            with self.subTest(name=f"arm64 tag={input_tag}"), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "bin").mkdir()
+                executable(root / "bin/gh", GH)
+                env = dict(
+                    os.environ,
+                    PATH=f"{root / 'bin'}:{os.environ['PATH']}",
+                    SHA=SHA,
+                    INDEX_MODE="empty",
+                    GITHUB_REPOSITORY="example/benchmarks",
+                    INPUT_TAG=input_tag,
+                    PGO_ONLY="false",
+                    GITHUB_OUTPUT=str(root / "outputs"),
+                )
+                proc = subprocess.run(["bash", "-e", "-c", resolve_script], cwd=root, env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
 
     def test_publish_pgo_release_step(self):
         publish_pgo_job = job("publish_pgo")
@@ -667,9 +708,30 @@ class WorkflowTest(unittest.TestCase):
             proc, env = self._run_resolve(root)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             env["BASE_ASSET"] = f"{BASE_ASSET}\nrapira-v{BASE_VERSION}-php8.6-linux-x86_64.tar.gz"
-            proc = subprocess.run(["bash", "-e", "-c", script("Resolve the nightly and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            proc = subprocess.run(["bash", "-e", "-c", script("Resolve the release and the base commits")], cwd=root, env=env, text=True, capture_output=True, check=False)
             self.assertEqual(proc.returncode, 1)
             self.assertIn("found 2", proc.stdout + proc.stderr)
+
+    @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+    def test_prune_handles_mixed_release_and_nightly_tarballs(self):
+        versions = [
+            ("0.8.1-nightly.def5678", "8.5", "2026-10-01T00:00:00Z"),
+            ("0.12.0", "8.6", "2026-10-02T00:00:00Z"),
+            *[(f"0.13.{i}", "8.6", f"2026-11-{i + 1:02d}T00:00:00Z") for i in range(10)],
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            executable(root / "bin/gh", GH_PRUNE)
+            write_suites(root / "suites", 'base = "def5678"\n')
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", PYTHONPATH=str(ROOT), RELEASE_JSON=make_release_assets(versions), GITHUB_REPOSITORY="example/benchmarks")
+            proc = subprocess.run(["bash", "-e", "-c", script("Prune the binaries release")], cwd=root, env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            deleted = json.loads((root / "deleted.json").read_text())
+            self.assertEqual(deleted, [
+                "rapira-v0.12.0-php8.6-linux-x86_64.tar.gz",
+                "rapira-v0.12.0-SHA256SUMS.txt",
+            ])
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_prune_keeps_newest_ten_and_baseline_using_real_jq(self):
