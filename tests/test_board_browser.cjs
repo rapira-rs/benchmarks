@@ -185,7 +185,10 @@ test("gutter click does not open undefined and invalid pr url falls back to comm
       };
     });
     await page.mouse.click(coords.gutterX, coords.gutterY);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    assert.deepEqual(await page.evaluate(() => window.opened), []);
     await page.mouse.click(coords.pointX, coords.pointY);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
     assert.deepEqual(await page.evaluate(() => window.opened), [
       "https://github.com/rapira-rs/rapira/commit/" + badPrRuns[1].rapira.sha,
     ]);

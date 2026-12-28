@@ -478,6 +478,30 @@ function drawChart(parent, series, name, measure, theme) {
   plot.append(canvas, tip);
   box.append(title, plot);
   parent.appendChild(box);
+  let pointerIndex = null;
+  function hideTip() {
+    tip.hidden = true;
+    canvas.style.cursor = "";
+  }
+  function showTip(tipChart, tooltip, index) {
+    const lines = tooltipLines(series, name, measure.key, index);
+    tip.replaceChildren(...lines.map((line) => {
+      const node = el("div", line.text);
+      node.className = line.tone;
+      return node;
+    }));
+    tip.hidden = false;
+    canvas.style.cursor = "pointer";
+    // An absolute box shrinks to the space right of its left edge, so measure it at the left edge of the plot.
+    tip.style.left = "0px";
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const right = tooltip.caretX + TIP_OFFSET;
+    const left = right + width > tipChart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
+    const top = Math.max(0, Math.min(tipChart.height - height, tooltip.caretY + TIP_OFFSET));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
   const chart = new Chart(canvas, {
     type: "line",
     data: {
@@ -506,6 +530,15 @@ function drawChart(parent, series, name, measure, theme) {
       // Touch screens have no pointer hover; omit mouseout so synthetic mouse events after a tap do not hide the tooltip.
       events: touchOnly ? ["click", "touchstart", "touchmove"] : ["mousemove", "mouseout", "click", "touchstart", "touchmove"],
       interaction: { mode: "index", intersect: false },
+      onHover: (event, elements, activeChart) => {
+        const i = activeChart.scales.x.getValueForPixel(event.x);
+        pointerIndex = Number.isInteger(i) ? i : null;
+        if (pointerIndex === null || !points[pointerIndex]) {
+          hideTip();
+        } else if (activeChart.tooltip?.opacity && activeChart.tooltip.dataPoints?.[0]?.dataIndex === pointerIndex) {
+          showTip(activeChart, activeChart.tooltip, pointerIndex);
+        }
+      },
       // A touch screen has no hover. There, a tap in the plot shows the tooltip, and only a tap on a point opens the run.
       onClick: (event, elements, activeChart) => {
         let i;
@@ -542,29 +575,17 @@ function drawChart(parent, series, name, measure, theme) {
           enabled: false,
           // Shows the text right of the point and below it, clamped inside the plot box.
           external: ({ chart: tipChart, tooltip }) => {
-            const index = tooltip.dataPoints?.[0]?.dataIndex;
-            if (!tooltip.opacity || index === undefined || !points[index]) {
-              tip.hidden = true;
-              canvas.style.cursor = "";
+            if (!tooltip.opacity) {
+              pointerIndex = null;
+              hideTip();
               return;
             }
-            const lines = tooltipLines(series, name, measure.key, index);
-            tip.replaceChildren(...lines.map((line) => {
-              const node = el("div", line.text);
-              node.className = line.tone;
-              return node;
-            }));
-            tip.hidden = false;
-            canvas.style.cursor = "pointer";
-            // An absolute box shrinks to the space right of its left edge, so measure it at the left edge of the plot.
-            tip.style.left = "0px";
-            const width = tip.offsetWidth;
-            const height = tip.offsetHeight;
-            const right = tooltip.caretX + TIP_OFFSET;
-            const left = right + width > tipChart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
-            const top = Math.max(0, Math.min(tipChart.height - height, tooltip.caretY + TIP_OFFSET));
-            tip.style.left = left + "px";
-            tip.style.top = top + "px";
+            const index = tooltip.dataPoints?.[0]?.dataIndex;
+            if (index === undefined || !points[index] || (pointerIndex !== null && !points[pointerIndex])) {
+              hideTip();
+              return;
+            }
+            showTip(tipChart, tooltip, index);
           },
         },
       },
