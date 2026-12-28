@@ -1,6 +1,7 @@
 """Tests of the rapira config templates, php.ini, target registry paths, and expected body files."""
 
 import configparser
+import contextlib
 import json
 import sqlite3
 import subprocess
@@ -232,7 +233,7 @@ class TemplateTests(unittest.TestCase):
         schema_sql = (REPO / "apps/db/schema.sql").read_text()
         create_start = schema_sql.index("CREATE TABLE fortune")
         section_end = schema_sql.index("\nREVOKE", create_start)
-        with sqlite3.connect(":memory:") as conn:
+        with contextlib.closing(sqlite3.connect(":memory:")) as conn:
             conn.executescript(schema_sql[create_start:section_end])
             schema_fortunes = dict(conn.execute("SELECT id, message FROM fortune"))
         self.assertEqual(schema_fortunes, db_fixtures.FORTUNES)

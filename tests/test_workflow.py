@@ -976,6 +976,15 @@ class WorkflowTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
     def test_wait_pages_artifact_action_and_workflow_wiring(self):
+        action_prefixes = {".", ".github", ".github/actions", ".github/actions/wait-pages-artifact"}
+
+        def covers_wait_action(step_with: dict) -> bool:
+            sparse = step_with.get("sparse-checkout")
+            if not sparse:
+                return True
+            entries = {line.strip().strip("/") or "." for line in str(sparse).splitlines() if line.strip()}
+            return bool(entries & action_prefixes)
+
         for workflow, job_name in ((WORKFLOW, "publish"), (PAGES_WORKFLOW, "deploy")):
             with self.subTest(workflow=workflow.name):
                 j = job(job_name, workflow)
@@ -988,7 +997,10 @@ class WorkflowTest(unittest.TestCase):
                 self.assertLess(wait_pos, deploy_pos)
                 root_checkouts = [
                     idx for idx, s in enumerate(j["steps"][:wait_pos])
-                    if s.get("uses", "").startswith("actions/checkout@") and not s.get("with", {}).get("path")
+                    if s.get("uses", "").startswith("actions/checkout@")
+                    and not s.get("with", {}).get("path")
+                    and not s.get("with", {}).get("ref")
+                    and covers_wait_action(s.get("with", {}))
                 ]
                 self.assertTrue(root_checkouts, f"{workflow.name}:{job_name} must check out repo root before wait-pages-artifact")
                 self.assertEqual(j["steps"][upload_pos]["with"]["name"], "github-pages-${{ github.run_attempt }}")
