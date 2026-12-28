@@ -41,7 +41,6 @@ jobs:
       contents: read
     outputs:
       skip: ${{ steps.resolve.outputs.skip }}
-      tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
       sha7: ${{ steps.resolve.outputs.sha7 }}
       base7: ${{ steps.resolve.outputs.base7 }}
@@ -112,7 +111,6 @@ jobs:
               exit 0
             fi
           fi
-          write_output tag "$tag"
           write_output sha "$sha"
           write_output sha7 "$sha7"
           # Download the release tarball with GH_TOKEN on the runner so the GCE server makes no unauthenticated GitHub API calls.

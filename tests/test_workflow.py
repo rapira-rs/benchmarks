@@ -710,7 +710,6 @@ class WorkflowTest(unittest.TestCase):
             proc, env = self._run_resolve(root, pr_json=pr_json)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             outputs = parse_github_output((root / "outputs").read_text())
-            self.assertEqual(outputs["tag"], "nightly")
             self.assertEqual(outputs["base7"], "def5678")
             self.assertEqual(outputs["sha"], SHA)
             self.assertEqual(outputs["sha7"], SHA[:7])
@@ -788,8 +787,6 @@ class WorkflowTest(unittest.TestCase):
                 rel_sums = f"rapira-v{ver}-SHA256SUMS.txt"
                 proc, _ = self._run_resolve(root, input_tag=tag, asset=rel_asset, sums=rel_sums)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                outputs = parse_github_output((root / "outputs").read_text())
-                self.assertEqual(outputs["tag"], tag)
                 binary = root / "runner/binary"
                 self.assertEqual(
                     json.loads((binary / "nightly.json").read_text()),
@@ -826,7 +823,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_shared_resolve_wires_bench_and_pgo_arm64(self):
         resolve_outputs = job("resolve")["outputs"]
-        for key in ("skip", "tag", "sha", "sha7", "base7", "pr_number", "pr_url", "pr_title"):
+        for key in ("skip", "sha", "sha7", "base7", "pr_number", "pr_url", "pr_title"):
             self.assertEqual(resolve_outputs[key], f"${{{{ steps.resolve.outputs.{key} }}}}")
         self.assertEqual(step("resolve", "Resolve the release and the base commits")["env"]["INPUT_TAG"], "${{ inputs.tag }}")
         self.assertEqual(job("bench")["needs"], "resolve")
@@ -1179,23 +1176,25 @@ else:
         fake_curl = """
 import os, sys
 from pathlib import Path
+Path("curl_called").write_text("1")
 out = Path(sys.argv[sys.argv.index("-o") + 1])
 out.write_text(os.environ.get("RELEASE_BODY", "{}"))
 print(os.environ.get("RELEASE_HTTP", "200"))
 """
         rel_script = job("dispatch-release", CORE_DISPATCH)["steps"][0]["run"]
+        published_release = '{"draft": false, "assets": [{"name": "rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"}]}'
         rel_cases = [
-            ("tag 404 skip", "gh: Not Found (HTTP 404)", "aaa1111", "200", "{}", 0, False, None),
-            ("tag 422 skip", "gh: No commit found for SHA: v0.13.0 (HTTP 422)", "aaa1111", "200", "{}", 0, False, None),
-            ("tag 503 fail", "gh: Service Unavailable (HTTP 503)", "aaa1111", "200", "{}", 1, False, "HTTP 503"),
-            ("tag sha mismatch skip", "", "bbb2222", "200", "{}", 0, False, None),
-            ("release 404 skip", "", "aaa1111", "404", "{}", 0, False, None),
-            ("release 504 fail", "", "aaa1111", "504", "{}", 1, False, "HTTP 504"),
-            ("draft true skip", "", "aaa1111", "200", '{"draft": true, "assets": []}', 0, False, None),
-            ("missing asset fail", "", "aaa1111", "200", '{"draft": false, "assets": [{"name": "other"}]}', 1, False, None),
-            ("published release dispatch", "", "aaa1111", "200", '{"draft": false, "assets": [{"name": "rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"}]}', 0, True, None),
+            ("tag 404 skip", "gh: Not Found (HTTP 404)", "aaa1111", "200", published_release, 0, False, False, "does not exist yet"),
+            ("tag 422 skip", "gh: No commit found for SHA: v0.13.0 (HTTP 422)", "aaa1111", "200", published_release, 0, False, False, "does not exist yet"),
+            ("tag 503 fail", "gh: Service Unavailable (HTTP 503)", "aaa1111", "200", published_release, 1, False, False, "HTTP 503"),
+            ("tag sha mismatch skip", "", "bbb2222", "200", published_release, 0, False, False, "points to 'bbb2222'"),
+            ("release 404 skip", "", "aaa1111", "404", published_release, 0, False, True, "no published release exists"),
+            ("release 504 fail", "", "aaa1111", "504", published_release, 1, False, True, "HTTP 504"),
+            ("draft true skip", "", "aaa1111", "200", '{"draft": true, "assets": [{"name": "rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"}]}', 0, False, True, "still a draft"),
+            ("missing asset fail", "", "aaa1111", "200", '{"draft": false, "assets": [{"name": "other"}]}', 1, False, True, "is missing rapira-v0.13.0-php8.6-linux-x86_64.tar.gz"),
+            ("published release dispatch", "", "aaa1111", "200", published_release, 0, True, True, None),
         ]
-        for name, tag_err, tag_sha, http_code, body, want_rc, want_dispatch, want_stderr in rel_cases:
+        for name, tag_err, tag_sha, http_code, body, want_rc, want_dispatch, want_curl, want_msg in rel_cases:
             with self.subTest(release_case=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "bin").mkdir()
@@ -1216,9 +1215,10 @@ print(os.environ.get("RELEASE_HTTP", "200"))
                 )
                 proc = subprocess.run(["bash", "-c", rel_script], cwd=root, env=env, text=True, capture_output=True, check=False)
                 self.assertEqual(proc.returncode, want_rc, proc.stdout + proc.stderr)
+                self.assertEqual((root / "curl_called").exists(), want_curl)
                 self.assertEqual((root / "dispatched.json").exists(), want_dispatch)
-                if want_stderr is not None:
-                    self.assertIn(want_stderr, proc.stdout + proc.stderr)
+                if want_msg is not None:
+                    self.assertIn(want_msg, proc.stdout + proc.stderr)
                 if want_dispatch:
                     self.assertEqual(
                         json.loads((root / "dispatched.json").read_text()),
