@@ -38,38 +38,43 @@ build_wrk2() {
 }
 
 system_knobs() {
-  sudo tee /etc/sysctl.d/90-rapira-bench.conf >/dev/null <<'CONF'
-net.ipv4.ip_local_port_range = 1024 65000
-CONF
-  sudo sysctl -q -p /etc/sysctl.d/90-rapira-bench.conf
-  sudo tee /etc/security/limits.d/90-rapira-bench.conf >/dev/null <<'CONF'
-fedora soft nofile 1048576
-fedora hard nofile 1048576
-CONF
+  apply_system_knobs \
+    'net.ipv4.ip_local_port_range = 1024 65000' \
+    $'fedora soft nofile 1048576\nfedora hard nofile 1048576'
 }
 
 # instance_id prints the GCE numeric instance id from the metadata server.
 instance_id() {
-  curl -fsS -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/id
+  curl -fsS --max-time 10 -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/id
 }
 
 write_record() {
   local id wrk2_line h2load_line
   id=$(instance_id)
   # wrk2 --version prints the version line and exits 1.
-  wrk2_line=$(wrk2 --version 2>/dev/null | sed -n 1p || true)
+  wrk2_line=$(wrk2 --version 2>&1 | sed -n 1p || true)
+  case "$wrk2_line" in
+  *wrk*) ;;
+  *) die "wrk2 --version failed: ${wrk2_line:-empty output}" ;;
+  esac
   h2load_line=$(h2load --version | sed -n 1p)
   python3 "$HELPER" write-loader "$BENCH/loader.json" "$id" "$WRK2_COMMIT" "$wrk2_line" "$h2load_line"
 }
 
-echo "==> packages"
-sudo dnf -y install gcc make git openssl-devel zlib-devel binutils ethtool curl tar diffutils python3 chrony nghttp2
-sudo install -d -o fedora -g fedora "$BENCH"
-echo "==> system knobs"
-system_knobs
-echo "==> clock"
-check_clock
-echo "==> wrk2 $WRK2_COMMIT"
-build_wrk2
-write_record
-echo "==> loader provisioned: $(tr -d '\n' <"$BENCH/loader.json")"
+main() {
+  echo "==> packages"
+  sudo dnf -y install gcc make git openssl-devel zlib-devel binutils ethtool curl tar diffutils python3 chrony nghttp2
+  sudo install -d -o fedora -g fedora "$BENCH"
+  echo "==> system knobs"
+  system_knobs
+  echo "==> clock"
+  check_clock
+  echo "==> wrk2 $WRK2_COMMIT"
+  build_wrk2
+  write_record
+  echo "==> loader provisioned: $(tr -d '\n' <"$BENCH/loader.json")"
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi

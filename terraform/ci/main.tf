@@ -28,10 +28,11 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   }
 
   attribute_mapping = {
-    "google.subject" = "assertion.sub"
+    "google.subject"             = "assertion.sub"
+    "attribute.job_workflow_ref" = "assertion.job_workflow_ref"
   }
 
-  attribute_condition = "assertion.sub == '${local.subject}'"
+  attribute_condition = "assertion.sub == '${local.subject}' && assertion.job_workflow_ref == '${var.github_workflow_ref}'"
 }
 
 resource "google_service_account" "ci" {
@@ -113,8 +114,19 @@ resource "google_storage_bucket" "state" {
     enabled = true
   }
 
+  lifecycle_rule {
+    condition {
+      age                = 30
+      num_newer_versions = 10
+      with_state         = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
   labels = {
-    project = "rapira-bench"
+    project = var.rig_name
   }
 }
 

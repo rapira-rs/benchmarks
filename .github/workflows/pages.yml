@@ -30,6 +30,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          sparse-checkout: .github/actions/wait-pages-artifact
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
           ref: gh-pages
           path: pages
           persist-credentials: false
@@ -43,26 +48,10 @@ jobs:
 
       # deploy-pages lists run artifacts once without retries, so wait until the upload is indexed.
       - name: Wait for the Pages artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
-        run: |
-          set -euo pipefail
-          err=""
-          for _ in $(seq 1 30); do
-            if names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>artifact.err); then
-              err=""
-              if grep -qxF -- "$ARTIFACT_NAME" <<<"$names"; then
-                exit 0
-              fi
-            else
-              err=$(cat artifact.err)
-            fi
-            sleep 1
-          done
-          [ -z "$err" ] || echo "$err" >&2
-          echo "::error::artifact $ARTIFACT_NAME did not appear in the run artifacts list"
-          exit 1
+        uses: ./.github/actions/wait-pages-artifact
+        with:
+          artifact-name: github-pages-${{ github.run_attempt }}
+          token: ${{ github.token }}
 
       - name: Deploy the Pages site
         id: deployment

@@ -1,7 +1,8 @@
 "use strict";
 
-// The board draws run files of these schemas. Their summary records have the same fields.
-const RUN_SCHEMAS = ["rapira-bench-run/3", "rapira-bench-run/4"];
+// The board draws run files of these schemas.
+const RUN_SCHEMAS = ["rapira-bench-run/4"];
+const BOARD_SCHEMA = "rapira-bench-board/1";
 const COMMITS = "https://github.com/rapira-rs/rapira/commit/";
 // Fallback colors used when CSS custom properties are unavailable (such as headless unit tests).
 const DEFAULT_THEME = {
@@ -39,6 +40,7 @@ const MEASURES = [
   { key: "p99", name: "p99", label: "p99 latency", axis: "p99 change vs baseline build (%)", barHeading: "p99 latency (ms)", unit: "ms", scale: 1 / 1000, digits: 2, higherIsBetter: false },
   { key: "rss", name: "RSS", label: "Memory RSS", axis: "RSS change vs baseline build (%)", barHeading: "Memory RSS (MiB)", unit: "MiB", scale: 1 / 1024, digits: 1, higherIsBetter: false },
 ];
+const MEASURE_BY_KEY = Object.fromEntries(MEASURES.map((measure) => [measure.key, measure]));
 const CATEGORY_ORDER = ["web", "db", "hello", "grpc", "other"];
 const CATEGORY_LABELS = {
   all: "All",
@@ -61,9 +63,19 @@ function runLabel(run) {
   return run.rapira.pr ? "#" + run.rapira.pr.number : run.rapira.sha.slice(0, 7);
 }
 
-// The page that a click in a chart opens: the pull request, or the commit on GitHub.
+// The page that a click in a chart opens: the validated pull request URL, or the commit on GitHub.
 function runLink(run) {
-  return run.rapira.pr ? run.rapira.pr.url : COMMITS + run.rapira.sha;
+  const fallback = COMMITS + run.rapira.sha;
+  const raw = run.rapira.pr?.url;
+  if (!raw) {
+    return fallback;
+  }
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? raw : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 // Workload category key of a benchmark target name.
@@ -155,7 +167,7 @@ function targetSeries(runs) {
   const origin = originBaseline(runs);
   const { epochs, pairedIndex } = findEpochs(runs, origin);
   const baseline = epochs.length ? epochs[epochs.length - 1].baseline : origin;
-  const names = Array.from(new Set(runs.flatMap((run) => Object.keys(run.summary)))).sort();
+  const names = Array.from(new Set(runs.flatMap((run) => Object.keys(run.summary)))).sort((a, b) => a.localeCompare(b));
   const targets = {};
   names.forEach((name) => {
     targets[name] = {};
@@ -201,7 +213,7 @@ function targetSeries(runs) {
 // measure. A point between two rigs is gray: NOTES.md shows differences of one build between two rigs above any of
 // these floors.
 function tone(point, target, measure, rounds) {
-  if (!point?.paired || point.pairs < rounds) {
+  if (!point?.paired || !(rounds > 0) || point.pairs < rounds) {
     return "";
   }
   const up = point.min_pct > 0;
@@ -209,7 +221,7 @@ function tone(point, target, measure, rounds) {
   if (!(up || point.max_pct < 0) || Math.abs(point.delta_pct) < floor) {
     return "";
   }
-  return up === MEASURES.find((m) => m.key === measure).higherIsBetter ? "better" : "worse";
+  return up === MEASURE_BY_KEY[measure].higherIsBetter ? "better" : "worse";
 }
 
 // A percent value with its sign, for example +4.0%. Values rounding to zero print as 0.0%.
@@ -231,7 +243,7 @@ function formatMeasure(key, rawValue) {
   if (key === "capacity") {
     return formatInt(rawValue);
   }
-  const spec = MEASURES.find((m) => m.key === key);
+  const spec = MEASURE_BY_KEY[key];
   return (rawValue * spec.scale).toFixed(spec.digits) + " " + spec.unit;
 }
 
@@ -244,7 +256,7 @@ function latestSnapshot(runs, series) {
   const latest = runs[lastIndex];
   const rounds = series.rounds[lastIndex];
   const rows = [];
-  Object.keys(latest.summary).sort().forEach((name) => {
+  Object.keys(latest.summary).sort((a, b) => a.localeCompare(b)).forEach((name) => {
     const meta = targetMeta(name);
     const row = { name, category: meta.category, subtitle: meta.subtitle };
     let hasAny = false;
@@ -280,7 +292,7 @@ function latestSnapshot(runs, series) {
 
 // Rank and scale rows for one workload category ("all" or a category id) and one measure ("capacity", "p99", "rss").
 function rankResults(rows, category, metric) {
-  const spec = MEASURES.find((m) => m.key === metric);
+  const spec = MEASURE_BY_KEY[metric];
   const filtered = category === "all" ? rows.slice() : rows.filter((row) => row.category === category);
   const hasValue = (row) => row[metric] && (spec.higherIsBetter ? row[metric].value >= 0 : row[metric].value > 0);
   const measured = filtered.filter(hasValue);
@@ -309,9 +321,9 @@ function rankResults(rows, category, metric) {
 
 // The hover lines of point i of one target and measure. The point is not null.
 function tooltipLines(series, name, measure, i) {
-  const spec = MEASURES.find((m) => m.key === measure);
+  const spec = MEASURE_BY_KEY[measure];
   const point = series.targets[name][measure][i];
-  const value = (number) => (number * spec.scale).toFixed(spec.digits);
+  const value = (number) => (measure === "capacity" ? formatInt(number) : (number * spec.scale).toFixed(spec.digits));
   const lines = [{ text: series.dates[i] + " - " + series.labels[i], tone: "" }];
   if (series.titles[i]) {
     lines.push({ text: series.titles[i], tone: "" });
@@ -379,7 +391,7 @@ async function fetchJson(path) {
 const plotMarks = {
   id: "plotMarks",
   beforeDatasetsDraw(chart, _args, pluginOptions) {
-    const theme = chart.$theme || DEFAULT_THEME;
+    const theme = pluginOptions?.theme || DEFAULT_THEME;
     const { ctx, chartArea: area } = chart;
     ctx.save();
     ctx.lineWidth = 1;
@@ -431,7 +443,7 @@ function applyChartTheme(theme) {
   Chart.defaults.font.family = theme.font;
   renderedCharts.forEach((entry) => {
     const { chart, tones } = entry;
-    chart.$theme = theme;
+    chart.options.plugins.plotMarks.theme = theme;
     const ds = chart.data.datasets[0];
     const pointColors = tones.map((t) => theme.tone[t]);
     ds.borderColor = theme.line;
@@ -466,6 +478,30 @@ function drawChart(parent, series, name, measure, theme) {
   plot.append(canvas, tip);
   box.append(title, plot);
   parent.appendChild(box);
+  let pointerIndex = null;
+  function hideTip() {
+    tip.hidden = true;
+    canvas.style.cursor = "";
+  }
+  function showTip(tipChart, tooltip, index) {
+    const lines = tooltipLines(series, name, measure.key, index);
+    tip.replaceChildren(...lines.map((line) => {
+      const node = el("div", line.text);
+      node.className = line.tone;
+      return node;
+    }));
+    tip.hidden = false;
+    canvas.style.cursor = "pointer";
+    // An absolute box shrinks to the space right of its left edge, so measure it at the left edge of the plot.
+    tip.style.left = "0px";
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const right = tooltip.caretX + TIP_OFFSET;
+    const left = right + width > tipChart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
+    const top = Math.max(0, Math.min(tipChart.height - height, tooltip.caretY + TIP_OFFSET));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
   const chart = new Chart(canvas, {
     type: "line",
     data: {
@@ -482,7 +518,7 @@ function drawChart(parent, series, name, measure, theme) {
             borderColor: (ctx) =>
               series.epochs.some((e) => ctx.p0DataIndex < e.index && ctx.p1DataIndex >= e.index)
                 ? "transparent"
-                : (ctx.chart.$theme || theme).line,
+                : (ctx.chart.options.plugins.plotMarks.theme || theme).line,
           },
         },
       ],
@@ -496,14 +532,26 @@ function drawChart(parent, series, name, measure, theme) {
       interaction: { mode: "index", intersect: false },
       onHover: (event, elements, activeChart) => {
         const i = activeChart.scales.x.getValueForPixel(event.x);
-        tip.style.visibility = points[i] ? "" : "hidden";
+        pointerIndex = Number.isInteger(i) ? i : null;
+        if (pointerIndex === null || !points[pointerIndex]) {
+          hideTip();
+        } else if (activeChart.tooltip?.opacity && activeChart.tooltip.dataPoints?.[0]?.dataIndex === pointerIndex) {
+          showTip(activeChart, activeChart.tooltip, pointerIndex);
+        }
       },
       // A touch screen has no hover. There, a tap in the plot shows the tooltip, and only a tap on a point opens the run.
       onClick: (event, elements, activeChart) => {
-        const i = touchOnly
-          ? activeChart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index
-          : activeChart.scales.x.getValueForPixel(event.x);
-        if (i !== undefined) {
+        let i;
+        if (touchOnly) {
+          i = activeChart.getElementsAtEventForMode(event, "nearest", { intersect: true }, false)[0]?.index;
+        } else {
+          const area = activeChart.chartArea;
+          if (!area || event.x < area.left || event.x > area.right) {
+            return;
+          }
+          i = activeChart.scales.x.getValueForPixel(event.x);
+        }
+        if (Number.isInteger(i) && i >= 0 && i < series.links.length && series.links[i]) {
           window.open(series.links[i], "_blank", "noopener");
         }
       },
@@ -522,38 +570,28 @@ function drawChart(parent, series, name, measure, theme) {
       },
       plugins: {
         legend: { display: false },
-        plotMarks: { epochs: series.epochs },
+        plotMarks: { epochs: series.epochs, theme },
         tooltip: {
           enabled: false,
-          // Shows the text right of the point and below it, or left of the point when the text does not fit on the right.
+          // Shows the text right of the point and below it, clamped inside the plot box.
           external: ({ chart: tipChart, tooltip }) => {
             if (!tooltip.opacity) {
-              tip.hidden = true;
-              canvas.style.cursor = "";
+              pointerIndex = null;
+              hideTip();
               return;
             }
-            const lines = tooltipLines(series, name, measure.key, tooltip.dataPoints[0].dataIndex);
-            tip.replaceChildren(...lines.map((line) => {
-              const node = el("div", line.text);
-              node.className = line.tone;
-              return node;
-            }));
-            tip.hidden = false;
-            canvas.style.cursor = "pointer";
-            // An absolute box shrinks to the space right of its left edge, so measure it at the left edge of the plot.
-            tip.style.left = "0px";
-            const width = tip.offsetWidth;
-            const right = tooltip.caretX + TIP_OFFSET;
-            const left = right + width > tipChart.width ? Math.max(0, tooltip.caretX - TIP_OFFSET - width) : right;
-            tip.style.left = left + "px";
-            tip.style.top = tooltip.caretY + TIP_OFFSET + "px";
+            const index = tooltip.dataPoints?.[0]?.dataIndex;
+            if (index === undefined || !points[index] || (pointerIndex !== null && !points[pointerIndex])) {
+              hideTip();
+              return;
+            }
+            showTip(tipChart, tooltip, index);
           },
         },
       },
     },
     plugins: [plotMarks],
   });
-  chart.$theme = theme;
   renderedCharts.push({ chart, tones });
 }
 
@@ -627,7 +665,7 @@ function renderResults(snapshot) {
   wireArrowKeys(metricSwitch, "[data-metric]");
 
   function drawRows() {
-    const spec = MEASURES.find((m) => m.key === activeMetric);
+    const spec = MEASURE_BY_KEY[activeMetric];
     barHeading.textContent = spec.barHeading;
     const ranked = rankResults(snapshot.rows, activeCategory, activeMetric);
     bodyEl.replaceChildren(...ranked.map((row) => {
@@ -706,15 +744,11 @@ function showError(error) {
 }
 
 async function loadRuns() {
-  const response = await fetch("data/board.json", { cache: "no-cache" });
-  if (response.ok) {
-    return visibleRuns((await response.json()).runs);
+  const doc = await fetchJson("data/board.json");
+  if (doc?.schema !== BOARD_SCHEMA || !Array.isArray(doc.runs)) {
+    throw new Error("data/board.json: unsupported schema " + JSON.stringify(doc?.schema));
   }
-  if (response.status !== 404) {
-    throw new Error("data/board.json: HTTP " + response.status);
-  }
-  const entries = visibleRuns((await fetchJson("data/index.json")).runs);
-  return Promise.all(entries.map((entry) => fetchJson("data/" + entry.id + ".json")));
+  return visibleRuns(doc.runs);
 }
 
 async function main() {
@@ -788,6 +822,8 @@ if (typeof module !== "undefined" && module.exports) {
     tone,
     tooltipLines,
     percent,
+    formatInt,
+    formatMeasure,
     targetCategory,
     targetMeta,
     latestSnapshot,

@@ -8,6 +8,7 @@ results/
 terraform/.terraform/
 terraform/*.tfstate*
 terraform/*.tfvars
+terraform/*.tfvars.json
 terraform/rig-key.pem
 
 # ssh session files that rig/ssh.py creates.

@@ -19,3 +19,15 @@ variable "github_sub_prefix" {
   type        = string
   default     = "repo:rapira-rs@293146261/benchmarks@1314214977"
 }
+
+variable "github_workflow_ref" {
+  description = "The GitHub workflow reference allowed to mint CI credentials."
+  type        = string
+  default     = "rapira-rs/benchmarks/.github/workflows/bench.yml@refs/heads/main"
+}
+
+variable "rig_name" {
+  description = "The project label applied to the Terraform state bucket."
+  type        = string
+  default     = "rapira-bench"
+}

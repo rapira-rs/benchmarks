@@ -296,6 +296,35 @@ class OtelSinkTests(unittest.TestCase):
                 os.kill(proc.pid, 9)
                 proc.wait(timeout=5)
 
+    def test_unknown_paths_return_404_and_invalid_transfer_encoding_is_ignored(self):
+        server, port = self.start_sink()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/other")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual(resp.status, 404)
+        conn.request("POST", "/other", body=b"ignored")
+        resp = conn.getresponse()
+        resp.read()
+        self.assertEqual(resp.status, 404)
+        conn.close()
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            sock.sendall(
+                b"POST /v1/traces HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Transfer-Encoding: notchunked\r\n"
+                b"Content-Length: 4\r\n"
+                b"Connection: close\r\n\r\n"
+                b"abcd"
+            )
+            raw = bytearray()
+            while chunk := sock.recv(65536):
+                raw.extend(chunk)
+        status, _, _, _ = parse_response_head(bytes(raw))
+        self.assertEqual(status, 200)
+        self.assertEqual((server.posts, server.bytes_received), (1, 4))
+
 
 if __name__ == "__main__":
     unittest.main()

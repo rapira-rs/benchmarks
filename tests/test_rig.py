@@ -6,7 +6,6 @@ import subprocess
 import tarfile
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,6 +15,7 @@ from rig import ssh
 from rig.__main__ import main
 from rig.rig import Rig
 from rig.ssh import Host, SshError
+from tests.helpers import FakeResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -141,7 +141,7 @@ PROVISION_CLI_CASES = [
         "name": "a captured nightly directory goes to provisioning with grpc enabled",
         "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", "def5678", "--nightly-dir", "captured"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1", "PGO_ONLY": "0"},
         "nightly_dir": Path("captured"),
         "stderr": "",
     },
@@ -157,7 +157,7 @@ PROVISION_CLI_CASES = [
         "name": "http-only suite disables grpc provisioning",
         "argv": ["provision", "--suite", "http-only", "--nightly", "abc1234", "--base", "abc1234"],
         "status": 0,
-        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0", "PGO": "1"},
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "abc1234", "WITH_GRPC": "0", "FRAME_POINTERS": "0", "PGO": "1", "PGO_ONLY": "0"},
         "stderr": "",
     },
     {
@@ -165,21 +165,21 @@ PROVISION_CLI_CASES = [
         "name": "a ref build gets a base from the binaries release",
         "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--frame-pointers", "1"],
         "status": 0,
-        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1", "PGO": "1"},
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "1", "PGO": "1", "PGO_ONLY": "0"},
         "stderr": "",
     },
     {
         "name": "a ref build can disable PGO explicitly",
         "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo", "0"],
         "status": 0,
-        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "0"},
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "0", "PGO_ONLY": "0"},
         "stderr": "",
     },
     {
         "name": "a ref build can pass a local PGO profile",
         "argv": ["provision", "--suite", "ci", "--ref", "pr/97", "--base", "def5678", "--pgo-profile", "<PROFILE>"],
         "status": 0,
-        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1"},
+        "server_env": {"NIGHTLY": "", "REF": "pr/97", "BASE": "def5678", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1", "PGO_ONLY": "0"},
         "pgo_profile": "<PROFILE>",
         "stderr": "",
     },
@@ -218,6 +218,13 @@ PROVISION_CLI_CASES = [
         "status": 1,
         "server_env": None,
         "stderr": "ERROR: set BASE=<sha7>",
+    },
+    {
+        "name": "pgo-only allows an empty base",
+        "argv": ["provision", "--suite", "ci", "--nightly", "abc1234", "--base", "", "--pgo-only"],
+        "status": 0,
+        "server_env": {"NIGHTLY": "abc1234", "REF": "", "BASE": "", "WITH_GRPC": "1", "FRAME_POINTERS": "0", "PGO": "1", "PGO_ONLY": "1"},
+        "stderr": "",
     },
 ]
 
@@ -294,7 +301,7 @@ class FromTerraformTest(unittest.TestCase):
                 if case["key"]:
                     (tf_dir / "rig-key.pem").write_text("key")
                 done = subprocess.CompletedProcess([], case["returncode"], stdout=case["stdout"], stderr="")
-                with mock.patch("rig.rig.subprocess.run", return_value=done), mock.patch("rig.rig.ssh.set_key") as set_key:
+                with mock.patch("rig.rig.subprocess.run", return_value=done):
                     if case["error"]:
                         with self.assertRaisesRegex(RuntimeError, case["error"]):
                             rigmod.from_terraform(tf_dir)
@@ -309,10 +316,13 @@ class FromTerraformTest(unittest.TestCase):
                     ("c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", "rapira-bench", "europe-west4-a"),
                 )
                 self.assertEqual(rig.key_file, tf_dir / "rig-key.pem")
-                set_key.assert_called_once_with(tf_dir / "rig-key.pem")
+                self.assertEqual(rig.ssh().key_file, tf_dir / "rig-key.pem")
 
 
 class SshTest(unittest.TestCase):
+    def setUp(self):
+        self.client = ssh.SshClient(Path("terraform/rig-key.pem"))
+
     def test_run(self):
         for case in RUN_CASES:
             with self.subTest(name=case["name"]):
@@ -324,10 +334,10 @@ class SshTest(unittest.TestCase):
                 with patch:
                     if case["error"]:
                         with self.assertRaises(SshError) as caught:
-                            ssh.run(LOADER_1, "nproc", timeout=5)
+                            self.client.run(LOADER_1, "nproc", timeout=5)
                         self.assertEqual(str(caught.exception), case["error"])
                     else:
-                        self.assertEqual(ssh.run(LOADER_1, "nproc", timeout=5), case["result"])
+                        self.assertEqual(self.client.run(LOADER_1, "nproc", timeout=5), case["result"])
 
     def test_run_many_keeps_job_order_and_errors(self):
         failure = SshError("loader-1: exit 1: nproc")
@@ -337,9 +347,10 @@ class SshTest(unittest.TestCase):
                 raise failure
             return host.name
 
-        with mock.patch("rig.ssh.run", side_effect=fake_run):
-            results = ssh.run_many([(SERVER, "nproc"), (LOADER_1, "nproc"), (LOADER_2, "nproc")])
+        with mock.patch.object(self.client, "run", side_effect=fake_run):
+            results = self.client.run_many([(SERVER, "nproc"), (LOADER_1, "nproc"), (LOADER_2, "nproc")])
         self.assertEqual(results, ["server", failure, "loader-2"])
+        self.assertEqual(self.client.run_many([]), [])
 
     def test_tree_files_skip_ignored_and_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -370,24 +381,15 @@ class SshTest(unittest.TestCase):
             self.assertEqual(names, ["apps/hello/worker.php", "box/lib.sh", "loader/wrk2-report.lua", "servers/php.ini"])
 
     def test_stage_tree_uploads_hosts_in_parallel(self):
-        active = 0
-        peak = 0
-        lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=2)
 
         def fake_unpack(host, data, dest):
-            nonlocal active, peak
-            with lock:
-                active += 1
-                peak = max(peak, active)
-            time.sleep(0.05)
-            with lock:
-                active -= 1
+            barrier.wait()
 
         with mock.patch("rig.ssh.tree_tar", return_value=b"tar") as tree_tar, \
-                mock.patch("rig.ssh._unpack", side_effect=fake_unpack):
-            ssh.stage_tree([SERVER, LOADER_1, LOADER_2])
+                mock.patch.object(self.client, "_unpack", side_effect=fake_unpack):
+            self.client.stage_tree([SERVER, LOADER_1])
         tree_tar.assert_called_once_with(Path("."), ssh.RIG_PATHS)
-        self.assertGreaterEqual(peak, 2)
 
 
 class CheckCommandTest(unittest.TestCase):
@@ -530,10 +532,11 @@ class ProvisionTest(unittest.TestCase):
                 return real_run(["cp", "-r", argv[-2], str(homes["server"] / remote)], **kwargs)
 
             commands = []
-            with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                    mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs: commands.extend(jobs) or [""] * len(jobs)), \
+            client = rig.ssh()
+            with mock.patch.object(client, "wait_ssh"), mock.patch.object(client, "stage_tree"), \
+                    mock.patch.object(client, "run_many", side_effect=lambda jobs: commands.extend(jobs) or [""] * len(jobs)), \
                     mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
-                rigmod.provision(rig, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured)
+                rigmod.provision(rig, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured, client=client)
             self.assertEqual((homes["server"] / "nightly/archive.tar.gz").read_bytes(), b"captured archive")
             self.assertFalse((homes["server"] / "nightly/stale").exists())
             self.assertEqual(list(homes["loader-1"].iterdir()), [])
@@ -571,10 +574,11 @@ class ProvisionTest(unittest.TestCase):
                     return _real_run(["cp", "-r", argv[-2], str(_homes["server"] / remote)], **kwargs)
 
                 commands = []
-                with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                        mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs, _commands=commands: _commands.extend(jobs) or [""] * len(jobs)), \
+                client = rig.ssh()
+                with mock.patch.object(client, "wait_ssh"), mock.patch.object(client, "stage_tree"), \
+                        mock.patch.object(client, "run_many", side_effect=lambda jobs, _commands=commands: _commands.extend(jobs) or [""] * len(jobs)), \
                         mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
-                    rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=profdata)
+                    rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=profdata, client=client)
                 self.assertEqual((homes["server"] / "pgo-profile/merged.profdata").read_bytes(), b"local-profdata")
                 self.assertFalse((homes["server"] / "pgo-profile/stale").exists())
                 self.assertEqual((homes["server"] / "pgo-profile/pgo.json").exists(), case["with_sibling"])
@@ -584,9 +588,10 @@ class ProvisionTest(unittest.TestCase):
 
     def test_missing_pgo_profile_fails_before_ssh(self):
         rig = Rig(SERVER, (LOADER_1,), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
-        with mock.patch("rig.rig.ssh.wait_ssh") as wait_ssh, self.assertRaisesRegex(ValueError, "does not exist"):
-            rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=Path("/nonexistent/merged.profdata"))
-        wait_ssh.assert_not_called()
+        client = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=Path("/nonexistent/merged.profdata"), client=client)
+        client.wait_ssh.assert_not_called()
 
     def test_provision(self):
         for case in PROVISION_CASES:
@@ -604,13 +609,13 @@ class ProvisionTest(unittest.TestCase):
                         return _results
                     return ["" for _ in batch]
 
-                with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                        mock.patch("rig.rig.ssh.run_many", side_effect=fake_run_many):
-                    if case["error"]:
-                        with self.assertRaisesRegex(SshError, case["error"]):
-                            rigmod.provision(rig, server_env=case["env"])
-                    else:
-                        rigmod.provision(rig, server_env=case["env"])
+                client = mock.Mock()
+                client.run_many.side_effect = fake_run_many
+                if case["error"]:
+                    with self.assertRaisesRegex(SshError, case["error"]):
+                        rigmod.provision(rig, server_env=case["env"], client=client)
+                else:
+                    rigmod.provision(rig, server_env=case["env"], client=client)
                 expected_jobs = [
                     ("server", case["server_cmd"]),
                     ("loader-1", "bash bench-rig/box/provision-loader.sh"),
@@ -657,3 +662,130 @@ class ProvisionCommandTest(unittest.TestCase):
                             base_dir=case.get("base_dir"),
                             pgo_profile=expected_profile,
                         )
+
+
+class PreflightUpTest(unittest.TestCase):
+    def _gcloud(self, *, cpus_available: int, family_metric: str = "C3D_CPUS"):
+        def fake_gcloud(_project, args):
+            if args[:3] == ["compute", "machine-types", "describe"]:
+                return {"guestCpus": 16 if args[3] == "c3d-highcpu-16" else 8}
+            return {"quotas": [{"metric": family_metric, "limit": cpus_available, "usage": 0}]}
+
+        return fake_gcloud
+
+    def test_check_quota_and_write_tfvars(self):
+        cases = [
+            {"name": "quota ok writes tfvars json and deletes stale hcl file", "available": 40, "enable_db": True, "ip": "198.51.100.7", "image": "fedora-cloud/img-1", "error": None},
+            {"name": "insufficient quota fails without writing tfvars", "available": 39, "enable_db": True, "ip": "198.51.100.7", "image": "", "error": "needs 40 vCPUs in C3D_CPUS, 39 available"},
+            {"name": "invalid operator IPv4 fails without writing tfvars", "available": 40, "enable_db": False, "ip": "not-an-ip", "image": "", "error": "Expected 4 octets"},
+        ]
+
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                tf_dir = Path(tmp)
+                stale = tf_dir / "rig.auto.tfvars"
+                stale.write_text('project_id = "old"\n')
+                with mock.patch("rig.rig._gcloud_json", side_effect=self._gcloud(cpus_available=case["available"])), \
+                        mock.patch("rig.rig.urllib.request.urlopen", return_value=FakeResponse(case["ip"].encode("ascii"))):
+                    kwargs = {
+                        "tf_dir": tf_dir,
+                        "project": "proj-1",
+                        "region": "europe-west4",
+                        "zone": "europe-west4-a",
+                        "rig_name": "dev-bench",
+                        "server_type": "c3d-highcpu-16",
+                        "loader_type": "c3d-highcpu-8",
+                        "loader_count": 2,
+                        "enable_db": case["enable_db"],
+                        "db_type": "c3d-highcpu-8",
+                        "ttl_minutes": 90,
+                        "image": case["image"],
+                    }
+                    if case["error"]:
+                        with self.assertRaisesRegex((RuntimeError, ValueError), case["error"]):
+                            rigmod.check_quota_and_write_tfvars(**kwargs)
+                        self.assertFalse((tf_dir / "rig.auto.tfvars.json").exists())
+                        self.assertTrue(stale.exists())
+                        continue
+                    out = rigmod.check_quota_and_write_tfvars(**kwargs)
+                self.assertEqual(out, tf_dir / "rig.auto.tfvars.json")
+                self.assertFalse(stale.exists())
+                self.assertEqual(json.loads(out.read_text()), {
+                    "project_id": "proj-1",
+                    "region": "europe-west4",
+                    "zone": "europe-west4-a",
+                    "rig_name": "dev-bench",
+                    "server_machine_type": "c3d-highcpu-16",
+                    "loader_machine_type": "c3d-highcpu-8",
+                    "loader_count": 2,
+                    "enable_db": True,
+                    "db_machine_type": "c3d-highcpu-8",
+                    "ttl_minutes": 90,
+                    "ssh_cidr": "198.51.100.7/32",
+                    "image": "fedora-cloud/img-1",
+                })
+
+
+class ReportCommandTest(unittest.TestCase):
+    def test_report_defaults_to_newest_run_and_errors_when_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_cwd = Path.cwd()
+            try:
+                os.chdir(tmp)
+                stderr = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+                    rc = main(["report"])
+                self.assertEqual(rc, 1)
+                self.assertIn("no run in runs/", stderr.getvalue())
+
+                for name, sha in (("20261201T000000Z-ci-1111111", "1111111"), ("20261202T000000Z-ci-2222222", "2222222")):
+                    run_file = Path("runs") / name / "run.json"
+                    run_file.parent.mkdir(parents=True)
+                    run_file.write_text(json.dumps({
+                        "schema": "rapira-bench-run/4",
+                        "id": name,
+                        "status": "complete",
+                        "reasons": [],
+                        "summary": {},
+                        "rapira": {"sha": sha},
+                    }))
+                seen = []
+                with mock.patch("rig.__main__.render", side_effect=lambda doc: (seen.append(doc["id"]), ("ok\n", 0))[1]), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    rc = main(["report"])
+                self.assertEqual(rc, 0)
+                self.assertEqual(seen, ["20261202T000000Z-ci-2222222"])
+            finally:
+                os.chdir(old_cwd)
+
+
+class ProvisionLoaderRecordTest(unittest.TestCase):
+    def test_write_record_validates_wrk2_version_output(self):
+        cases = [
+            {"name": "valid wrk2 output writes loader.json", "wrk2_out": "wrk 4.0.0 [epoll]", "rc": 0, "expect_file": True},
+            {"name": "empty wrk2 output fails", "wrk2_out": "", "rc": 1, "expect_file": False},
+            {"name": "non-wrk output fails", "wrk2_out": "segmentation fault", "rc": 1, "expect_file": False},
+        ]
+        for case in cases:
+            with self.subTest(name=case["name"]), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                bench = root / "bench"
+                bench.mkdir()
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                for name, body in (
+                    ("curl", "#!/usr/bin/env bash\necho 987654\n"),
+                    ("wrk2", f"#!/usr/bin/env bash\nprintf '%s\\n' {case['wrk2_out']!r} >&2\nexit 1\n"),
+                    ("h2load", "#!/usr/bin/env bash\necho 'h2load nghttp2/1.68.0'\n"),
+                ):
+                    cmd = bin_dir / name
+                    cmd.write_text(body)
+                    cmd.chmod(0o755)
+                script = f'. "{ROOT / "box/provision-loader.sh"}"\nwrite_record\n'
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", BENCH=str(bench))
+                proc = subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, case["rc"], proc.stdout + proc.stderr)
+                record_path = bench / "loader.json"
+                self.assertEqual(record_path.exists(), case["expect_file"])
+                if case["expect_file"]:
+                    self.assertEqual(json.loads(record_path.read_text())["wrk2_version"], "wrk 4.0.0 [epoll]")

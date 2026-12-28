@@ -4,6 +4,12 @@
 
 declare(strict_types=1);
 
+const DB_NAME = 'bench';
+const DB_USER = 'bench';
+const DB_PASS = 'rapirabench';
+const DB_SQL_WORLD = 'SELECT id, randomnumber FROM world WHERE id = ';
+const DB_SQL_FORTUNES = 'SELECT id, message FROM fortune';
+
 function db_open(): array
 {
     $host = getenv('BENCH_DB_HOST');
@@ -12,9 +18,9 @@ function db_open(): array
     }
     // Each worker thread keeps one PDO instance and its prepared statements open for the worker loop lifetime.
     $pdo = new PDO(
-        "pgsql:host={$host};port=5432;dbname=bench",
-        'bench',
-        'rapirabench',
+        'pgsql:host=' . $host . ';port=5432;dbname=' . DB_NAME,
+        DB_USER,
+        DB_PASS,
         [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
@@ -23,8 +29,8 @@ function db_open(): array
     );
     return [
         'pdo' => $pdo,
-        'world' => $pdo->prepare('SELECT id, randomnumber FROM world WHERE id = ?'),
-        'fortunes' => $pdo->prepare('SELECT id, message FROM fortune'),
+        'world' => $pdo->prepare(DB_SQL_WORLD . '?'),
+        'fortunes' => $pdo->prepare(DB_SQL_FORTUNES),
     ];
 }
 

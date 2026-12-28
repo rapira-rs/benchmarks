@@ -13,8 +13,10 @@ The gRPC probe tests need curl with HTTP/2 support.
 
 import gzip
 import importlib.util
+import inspect
 import os
 import shutil
+import signal
 import socket
 import socketserver
 import struct
@@ -23,6 +25,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -40,9 +43,21 @@ ASSET_DIRS = {"abc1234": ASSET_DIR, "base-abc1234": Path("/tmp/rapira-asset-base
 STARTED = BENCH / "run/stub-started"
 HELLO = {"path": "/?name=you", "expect": "apps/hello/expect.txt"}
 
+def h2_frame(kind, flags, stream, payload):
+    # https://www.rfc-editor.org/rfc/rfc9113.html#name-frame-format
+    return struct.pack(">I", len(payload))[1:] + struct.pack(">BBI", kind, flags, stream) + payload
+
+
+def _toml_value(doc, dotted):
+    value = doc
+    for part in dotted.split("."):
+        value = value[part]
+    return value
+
+
 # The stub of "rapira serve CONFIG". A copy of python3 named rapira runs this file from its
 # working directory, $BENCH/run, so /proc/<pid>/exe is the copy.
-STUB = r'''
+STUB_TEMPLATE = r'''
 import ctypes
 import os
 import signal
@@ -56,14 +71,15 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+# H2_FRAME
+
 PR_SET_NAME = 15
 config = tomllib.loads(Path(sys.argv[-1]).read_text())
 grpc = "grpc" in config
 section = config["grpc"] if grpc else config["http"]
 listen = section["listen"]
 pool = section["pool"]
-zts = "workers" in pool
-workers = pool["workers"] if zts else pool["processes"]
+workers = pool["workers"]
 if os.environ.get("BOX_STUB_SHORT") == "1":
     workers -= 1
 host, port = listen.rsplit(":", 1)
@@ -99,9 +115,8 @@ class Handler(BaseHTTPRequestHandler):
 
 class GrpcHandler(socketserver.BaseRequestHandler):
     # A minimal h2c peer: it answers each request stream with the bytes of the Echo reply.
-    # https://www.rfc-editor.org/rfc/rfc9113.html#name-frame-format
     def send(self, kind, flags, stream, payload):
-        self.request.sendall(struct.pack(">I", len(payload))[1:] + struct.pack(">BBI", kind, flags, stream) + payload)
+        self.request.sendall(h2_frame(kind, flags, stream, payload))
 
     def handle(self):
         reply = (Path.home() / "bench-rig/apps/grpc/expect.grpc").read_bytes()
@@ -125,69 +140,39 @@ server = HTTPServer((host or "0.0.0.0", int(port)), GrpcHandler if grpc else Han
 post_otel_span()
 Path("/opt/bench/run/stub-started").touch()
 
-if zts:
-    libc = ctypes.CDLL("libc.so.6")
-    stop_event = threading.Event()
-    prefix = "rapira-grpc" if grpc else "rapira-http"
-
-    def run_worker(index):
-        libc.prctl(PR_SET_NAME, f"{prefix}-{index}".encode(), 0, 0, 0)
-        stop_event.wait()
-
-    for index in range(workers):
-        threading.Thread(target=run_worker, args=(index,), daemon=True).start()
-
-    def stop_zts(_signum, _frame):
-        post_otel_span()
-        stop_event.set()
-        os._exit(0)
-
-    signal.signal(signal.SIGINT, stop_zts)
-    signal.signal(signal.SIGTERM, stop_zts)
-    server.serve_forever()
-
-children = []
+libc = ctypes.CDLL("libc.so.6")
+stop_event = threading.Event()
+prefix = "rapira-grpc" if grpc else "rapira-http"
 
 
-def stop_child(_signum, _frame):
-    raise SystemExit(0)
+def run_worker(index):
+    libc.prctl(PR_SET_NAME, f"{prefix}-{index}".encode(), 0, 0, 0)
+    stop_event.wait()
 
 
-def stop_master(_signum, _frame):
-    for child in children:
-        try:
-            os.kill(child, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    for child in children:
-        try:
-            os.waitpid(child, 0)
-        except ChildProcessError:
-            pass
-    raise SystemExit(0)
+for index in range(workers):
+    threading.Thread(target=run_worker, args=(index,), daemon=True).start()
 
 
-for _ in range(workers):
-    pid = os.fork()
-    if pid == 0:
-        signal.signal(signal.SIGINT, stop_child)
-        signal.signal(signal.SIGTERM, stop_child)
-        server.serve_forever()
-    children.append(pid)
+def stop_zts(_signum, _frame):
+    post_otel_span()
+    stop_event.set()
+    os._exit(0)
 
-signal.signal(signal.SIGINT, stop_master)
-signal.signal(signal.SIGTERM, stop_master)
-while True:
-    signal.pause()
+
+signal.signal(signal.SIGINT, stop_zts)
+signal.signal(signal.SIGTERM, stop_zts)
+server.serve_forever()
 '''
+
+STUB = STUB_TEMPLATE.replace("# H2_FRAME\n", inspect.getsource(h2_frame))
 
 LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS worker",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "workers = 2"]},
+        "toml": {"http.listen": ":8080", "http.pool.entrypoint": f"{RIG}/apps/hello/worker.php", "http.pool.mode": "worker", "http.pool.workers": 2},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
@@ -195,9 +180,8 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS classic",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["classic", "@RIG@/apps/hello/classic.php"],
-        "configs": {"toml": ['mode = "classic"', f'entrypoint = "{RIG}/apps/hello/classic.php"', "workers = 2"]},
+        "toml": {"http.pool.mode": "classic", "http.pool.entrypoint": f"{RIG}/apps/hello/classic.php", "http.pool.workers": 2},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
@@ -205,9 +189,8 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS dispatcher",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php"],
-        "configs": {"toml": ['mode = "dispatcher"', f'entrypoint = "{RIG}/apps/hello/dispatcher.php"', "workers = 2"]},
+        "toml": {"http.pool.mode": "dispatcher", "http.pool.entrypoint": f"{RIG}/apps/hello/dispatcher.php", "http.pool.workers": 2},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
@@ -215,9 +198,8 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS dispatcher with the static middleware misses the root and reaches PHP",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "servers/rapira/static.toml.tpl"],
-        "configs": {"toml": ['middleware = ["static"]', f'root = "{RIG}/apps/hello"', 'mode = "dispatcher"', "workers = 2"]},
+        "toml": {"http.middleware": ["static"], "http.static.root": f"{RIG}/apps/hello", "http.pool.mode": "dispatcher", "http.pool.workers": 2},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": False,
@@ -225,9 +207,8 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS web dispatcher renders compress and static middleware",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/web/dispatcher.php", "@RIG@/servers/rapira/web.toml.tpl"],
-        "configs": {"toml": ['middleware = ["compress", "static"]', f'root = "{RIG}/apps/web/public"', 'mode = "dispatcher"', "workers = 2"]},
+        "toml": {"http.middleware": ["compress", "static"], "http.static.root": f"{RIG}/apps/web/public", "http.pool.mode": "dispatcher", "http.pool.workers": 2},
         "probe": None,
         "workers": PROCS,
         "stub_only": True,
@@ -235,10 +216,9 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS db dispatcher renders pool env DB_HOST",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/db/dispatcher.php", "@RIG@/servers/rapira/db.toml.tpl"],
         "env": {"DB_HOST": "10.0.0.4"},
-        "configs": {"toml": ['mode = "dispatcher"', "workers = 2", 'BENCH_DB_HOST = "10.0.0.4"']},
+        "toml": {"http.pool.mode": "dispatcher", "http.pool.workers": 2, "http.pool.env.BENCH_DB_HOST": "10.0.0.4"},
         "probe": None,
         "workers": PROCS,
         "stub_only": True,
@@ -246,21 +226,23 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS grpc",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["grpc", "@RIG@/apps/grpc/php/dispatcher.php"],
-        "configs": {"toml": ["[grpc]", f'descriptor_set = "{RIG}/apps/grpc/bench.binpb"', f'entrypoint = "{RIG}/apps/grpc/php/dispatcher.php"', "workers = 2"]},
+        "toml": {
+            "grpc.descriptor_set": f"{RIG}/apps/grpc/bench.binpb",
+            "grpc.pool.entrypoint": f"{RIG}/apps/grpc/php/dispatcher.php",
+            "grpc.pool.workers": 2,
+        },
         "probe": None,
         "workers": PROCS,
         # The real gRPC dispatcher needs the protobuf runtime that provisioning installs.
         "stub_only": True,
     },
     {
-        # The NTS baseline build runs forked worker processes with processes = 2.
-        "name": "rapira NTS worker from the base build dir",
+        # Stubs run worker threads matching ZTS Rapira.
+        "name": "rapira worker from the base build dir",
         "bindir": "base-abc1234",
-        "zts": False,
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "processes = 2"]},
+        "toml": {"http.listen": ":8080", "http.pool.entrypoint": f"{RIG}/apps/hello/worker.php", "http.pool.mode": "worker", "http.pool.workers": 2},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": True,
@@ -268,18 +250,16 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS http otel starts and stops local sink",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl"],
         "env": {"OTEL_TRACES_SAMPLER": "always_on", "BOX_STUB_OTEL_POST": "1"},
-        "configs": {"toml": [
-            'mode = "dispatcher"',
-            "workers = 2",
-            "[otel]",
-            'endpoint = "http://127.0.0.1:4318"',
-            'protocol = "http/protobuf"',
-            'service_name = "rapira-bench"',
-            'opentelemetry_sdk = "error"',
-        ]},
+        "toml": {
+            "http.pool.mode": "dispatcher",
+            "http.pool.workers": 2,
+            "otel.endpoint": "http://127.0.0.1:4318",
+            "otel.protocol": "http/protobuf",
+            "otel.service_name": "rapira-bench",
+            "log.targets.opentelemetry_sdk": "error",
+        },
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": True,
@@ -288,18 +268,17 @@ LIFECYCLE_CASES = [
     {
         "name": "rapira ZTS grpc otel respects custom template and runs local sink",
         "bindir": "abc1234",
-        "zts": True,
         "args": ["grpc", "@RIG@/apps/grpc/php/dispatcher.php", "@RIG@/servers/rapira/grpc-otel.toml.tpl"],
         "env": {"OTEL_TRACES_SAMPLER": "always_on", "BOX_STUB_OTEL_POST": "1"},
-        "configs": {"toml": [
-            "[grpc]",
-            f'descriptor_set = "{RIG}/apps/grpc/bench.binpb"',
-            f'entrypoint = "{RIG}/apps/grpc/php/dispatcher.php"',
-            "workers = 2",
-            "[otel]",
-            'endpoint = "http://127.0.0.1:4318"',
-            'opentelemetry_sdk = "error"',
-        ]},
+        "toml": {
+            "grpc.descriptor_set": f"{RIG}/apps/grpc/bench.binpb",
+            "grpc.pool.entrypoint": f"{RIG}/apps/grpc/php/dispatcher.php",
+            "grpc.pool.workers": 2,
+            "otel.endpoint": "http://127.0.0.1:4318",
+            "otel.protocol": "http/protobuf",
+            "otel.service_name": "rapira-bench",
+            "log.targets.opentelemetry_sdk": "error",
+        },
         "probe": None,
         "workers": PROCS,
         "stub_only": True,
@@ -309,18 +288,8 @@ LIFECYCLE_CASES = [
 
 FAIL_CASES = [
     {
-        "name": "rapira ZTS worker thread count differs",
+        "name": "rapira worker thread count differs",
         "bindir": "abc1234",
-        "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "env": {"BOX_STUB_SHORT": "1"},
-        "hold_before": None,
-        "error": "rapira has 1 workers, expected 2",
-        "stub_started": True,
-        "stub_only": True,
-    },
-    {
-        "name": "rapira NTS worker process count differs",
-        "bindir": "base-abc1234",
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
         "env": {"BOX_STUB_SHORT": "1"},
         "hold_before": None,
@@ -404,6 +373,7 @@ class BoxLifecycleTests(unittest.TestCase):
             shutil.copytree(ASSET_DIR, ASSET_DIRS["base-abc1234"], symlinks=True)
 
     def setUp(self):
+        self.spawned_pids = set()
         self.addCleanup(self.force_cleanup)
 
     def reset(self):
@@ -428,21 +398,60 @@ class BoxLifecycleTests(unittest.TestCase):
                 (BENCH / "rapira" / name / "bin").mkdir(parents=True)
                 binary = BENCH / "rapira" / name / "bin/rapira"
                 shutil.copy2(os.path.realpath("/usr/bin/python3"), binary)
-                if not name.startswith("base-"):
-                    # Mark the non-base stub as ZTS so target.sh selects workers and worker thread checks.
-                    with binary.open("ab") as handle:
-                        handle.write(b"\x00php_tsrm_startup_ex\x00")
         (BENCH / "apps/grpc/vendor").mkdir(parents=True)
         (BENCH / "apps/grpc/vendor/autoload.php").write_text("<?php\n")
 
+    def _collect_pid_files(self):
+        run_dir = BENCH / "run"
+        if not run_dir.exists():
+            return
+        for pid_file in run_dir.glob("*.pid"):
+            try:
+                self.spawned_pids.add(int(pid_file.read_text().strip()))
+            except (OSError, ValueError):
+                pass
+
     def force_cleanup(self):
-        subprocess.run(["pkill", "-KILL", "-u", str(os.getuid()), "-f", "opt/bench|otel-sink[.]py"], check=False)
+        self._collect_pid_files()
+        for pid in self.leftovers():
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and self.leftovers():
             time.sleep(0.05)
+        self.spawned_pids.clear()
 
     def leftovers(self):
-        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", "opt/bench|otel-sink[.]py"], capture_output=True, text=True, check=False).stdout.split()
+        self._collect_pid_files()
+        uid = os.getuid()
+        self_pid = os.getpid()
+        run_prefix = str(BENCH / "run") + "/"
+        sink_script = str(RIG / "box/otel-sink.py")
+        asset_exes = {os.path.realpath(path / "bin/rapira") for path in ASSET_DIRS.values()} if ASSET_URL else set()
+        found = []
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid == self_pid:
+                continue
+            try:
+                if entry.stat().st_uid != uid:
+                    continue
+                if pid in self.spawned_pids:
+                    found.append(entry.name)
+                    continue
+                argv = [part.decode(errors="replace") for part in (entry / "cmdline").read_bytes().split(b"\0") if part]
+                if any(arg.startswith(run_prefix) or arg == sink_script for arg in argv):
+                    found.append(entry.name)
+                    continue
+                if asset_exes and os.readlink(entry / "exe") in asset_exes:
+                    found.append(entry.name)
+            except (OSError, ValueError):
+                continue
+        return sorted(found)
 
     def target(self, *arguments, env=None):
         return subprocess.run(
@@ -478,14 +487,14 @@ class BoxLifecycleTests(unittest.TestCase):
                 self.assert_success(started)
                 lines = started.stdout.splitlines()
                 pid = int(next(line for line in lines if line.startswith("pid="))[4:])
+                self.spawned_pids.add(pid)
                 # The master runs the binary of the build dir of the case, not the binary of the other build.
                 self.assertEqual(os.path.realpath(BENCH / "rapira" / case["bindir"] / "bin/rapira"), os.readlink(f"/proc/{pid}/exe"))
                 configs = sorted(line[7:] for line in lines if line.startswith("config="))
-                self.assertEqual(sorted(str(BENCH / f"run/{TAG}.{suffix}") for suffix in case["configs"]), configs)
-                for suffix, parts in case["configs"].items():
-                    text = (BENCH / f"run/{TAG}.{suffix}").read_text()
-                    for part in parts:
-                        self.assertIn(part, text)
+                self.assertEqual([str(BENCH / f"run/{TAG}.toml")], configs)
+                parsed = tomllib.loads((BENCH / f"run/{TAG}.toml").read_text())
+                for key_path, expected in case["toml"].items():
+                    self.assertEqual(_toml_value(parsed, key_path), expected, key_path)
                 ss = subprocess.run(["ss", "-Hltnp", "sport = :8080"], capture_output=True, text=True, check=False).stdout
                 self.assertIn(f"pid={pid},", ss)
                 if case["probe"]:
@@ -503,12 +512,9 @@ class BoxLifecycleTests(unittest.TestCase):
                 workers = [int(value) for value in inspected.stdout.splitlines()[0].split()]
                 self.assertEqual(case["workers"], len(workers))
                 children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False).stdout.split()
-                if case["zts"]:
-                    self.assertEqual([], children)
-                    for tid in workers:
-                        self.assertTrue(Path(f"/proc/{pid}/task/{tid}/comm").is_file())
-                else:
-                    self.assertEqual(sorted(int(value) for value in children), sorted(workers))
+                self.assertEqual([], children)
+                for tid in workers:
+                    self.assertTrue(Path(f"/proc/{pid}/task/{tid}/comm").is_file())
                 log_bytes = sum(path.stat().st_size for path in (BENCH / "log").glob(f"{TAG}.*.log"))
                 self.assertEqual(log_bytes, int(inspected.stdout.splitlines()[1]))
                 memory = self.target("mem", TAG)
@@ -575,6 +581,45 @@ class BoxLifecycleTests(unittest.TestCase):
                 if case["hold_before"] != 4318:
                     self.assertFalse(listening(4318))
 
+    def test_log_filters_php_errors_and_warn_error_only(self):
+        self.reset()
+        (BENCH / f"log/{TAG}.rapira.log").write_text(
+            "2026-12-28T10:00:00Z INFO started\n"
+            "2026-12-28T10:00:01Z DEBUG request\n"
+            "2026-12-28T10:00:02Z WARN worker restarted\n"
+            "2026-12-28T10:00:03Z ERROR failed export\n"
+            "PHP Warning: undefined key\n"
+            "PHP Fatal error: uncaught exception\n"
+        )
+        result = self.target("log", TAG)
+        self.assert_success(result)
+        self.assertEqual(
+            result.stdout.splitlines(),
+            [
+                "2026-12-28T10:00:02Z WARN worker restarted",
+                "2026-12-28T10:00:03Z ERROR failed export",
+                "PHP Warning: undefined key",
+                "PHP Fatal error: uncaught exception",
+            ],
+        )
+
+    def test_always_on_otel_zero_posts_fails_stop(self):
+        if ASSET_URL:
+            self.skipTest("the case needs the stub")
+        self.reset()
+        started = self.target(
+            "start", TAG, PROCS, BENCH / "rapira/abc1234",
+            "dispatcher", "@RIG@/apps/hello/dispatcher.php", "@RIG@/servers/rapira/http-otel.toml.tpl",
+            env={"OTEL_TRACES_SAMPLER": "always_on", "BOX_STUB_OTEL_POST": "0"},
+        )
+        self.assert_success(started)
+        self.spawned_pids.add(int(next(line for line in started.stdout.splitlines() if line.startswith("pid="))[4:]))
+        stopped = self.target("stop", TAG)
+        self.assertNotEqual(0, stopped.returncode, stopped.stdout)
+        self.assertIn("0 export POSTs", stopped.stderr)
+        self.assertFalse(listening(8080))
+        self.assertFalse(listening(4318))
+
 
 class ReplyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -596,7 +641,7 @@ class ReplyHandler(BaseHTTPRequestHandler):
 
 class GrpcReplyHandler(socketserver.BaseRequestHandler):
     def send(self, kind, flags, stream, payload):
-        self.request.sendall(struct.pack(">I", len(payload))[1:] + struct.pack(">BBI", kind, flags, stream) + payload)
+        self.request.sendall(h2_frame(kind, flags, stream, payload))
 
     def send_headers(self, flags, stream, headers):
         # These short fields use HPACK literals: https://www.rfc-editor.org/rfc/rfc7541.html#section-6.2.2
@@ -719,23 +764,24 @@ expect = "apps/hello/expect.txt"
 url = "/gzip"
 encoding = "gzip"
 expect = "apps/hello/expect.txt"
-
-[[probe]]
-url = "/zstd"
-encoding = "zstd"
-expect = "apps/hello/expect.txt"
 """
 
 MANIFEST_PROBE_CASES = [
     {
-        "name": "valid manifest checks GET, POST, gzip, and zstd",
+        "name": "valid manifest checks GET, POST, and gzip",
         "manifest": MANIFEST_VALID,
         "routes": {
             ("GET", "/plain"): (HELLO_BYTES, []),
             ("POST", "/post"): (HELLO_BYTES, []),
             ("GET", "/gzip"): (HELLO_GZIP, [("Content-Encoding", "gzip")]),
-            ("GET", "/zstd"): (HELLO_ZSTD, [("Content-Encoding", "zstd")]),
         },
+        "status": 0,
+        "stderr": "",
+    },
+    {
+        "name": "valid manifest checks zstd",
+        "manifest": '[[probe]]\nurl = "/zstd"\nencoding = "zstd"\nexpect = "apps/hello/expect.txt"\n',
+        "routes": {("GET", "/zstd"): (HELLO_ZSTD, [("Content-Encoding", "zstd")])},
         "status": 0,
         "stderr": "",
     },
@@ -947,13 +993,40 @@ class ProbeTests(unittest.TestCase):
                     server.server_close()
                 self.assertEqual(case["status"], result.returncode, result.stderr)
                 self.assertIn(case["stderr"], result.stderr)
-                if case["status"] == 0:
-                    self.assertEqual(len(server.seen), 4)
+                if case["status"] == 0 and case["name"].startswith("valid manifest checks GET"):
+                    self.assertEqual(len(server.seen), 3)
                     self.assertEqual(server.seen[1]["method"], "POST")
                     self.assertEqual(server.seen[1]["body"], HELLO_BYTES)
                     self.assertEqual(server.seen[1]["headers"]["content-type"], "application/json")
                     self.assertEqual(server.seen[2]["headers"]["accept-encoding"], "gzip")
-                    self.assertEqual(server.seen[3]["headers"]["accept-encoding"], "zstd")
+                elif case["status"] == 0 and case["name"] == "valid manifest checks zstd":
+                    self.assertEqual(len(server.seen), 1)
+                    self.assertEqual(server.seen[0]["headers"]["accept-encoding"], "zstd")
+
+
+class ReadPidFileTest(unittest.TestCase):
+    def test_read_pid_file_accepts_only_positive_pids(self):
+        cases = [
+            ("", 1, ""),
+            ("0", 1, ""),
+            ("00", 1, ""),
+            ("0123", 1, ""),
+            ("-1", 1, ""),
+            ("abc", 1, ""),
+            ("42", 0, "42\n"),
+        ]
+        for content, rc, expected in cases:
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                pid_file = Path(tmp) / "test.pid"
+                pid_file.write_text(content + "\n")
+                proc = subprocess.run(
+                    ["bash", "-c", f'. "{REPO / "box/lib.sh"}"\nread_pid_file "$1"\n', "_", str(pid_file)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, rc, proc.stderr)
+                self.assertEqual(proc.stdout, expected)
 
 
 if __name__ == "__main__":

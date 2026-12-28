@@ -9,17 +9,15 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from box import helper
+from tests.helpers import ASSET, SHA, SUMS, VERSION, release
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "box/provision-server.sh"
-SHA = "abc1234567890123456789012345678901234567890"
-MOVED_SHA = "def5678901234567890123456789012345678901234"
-VERSION = "0.1.0-nightly.abc1234"
-ASSET = f"rapira-v{VERSION}-php8.6-linux-x86_64.tar.gz"
+MOVED_SHA = "def5678901234567890123456789012345678901"
 ASSET_PHP85 = f"rapira-v{VERSION}-php8.5-linux-x86_64.tar.gz"
-SUMS = f"rapira-v{VERSION}-SHA256SUMS.txt"
 PHP_ZTS_VERSION = "8.6.1"
 
 INSTALL_CASES = [
@@ -344,22 +342,6 @@ ldd() {
 '''
 
 
-def release(directory, binary, *, asset=ASSET, sums=SUMS, php_version=b"8.6.1", pgo_meta=None):
-    directory.mkdir()
-    with tarfile.open(directory / asset, "w:gz") as archive:
-        files = {"rapira/bin/rapira": binary}
-        if php_version is not None:
-            files["rapira/share/php/PHP_VERSION.txt"] = php_version
-        if pgo_meta is not None:
-            files["rapira/share/rapira/pgo.json"] = json.dumps(pgo_meta).encode("utf-8")
-        for name, content in files.items():
-            info = tarfile.TarInfo(name)
-            info.size = len(content)
-            archive.addfile(info, io.BytesIO(content))
-    digest = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
-    (directory / sums).write_text(f"{digest}  {asset}\n")
-
-
 def run_provision_fn(body, env):
     script = f'. "{SCRIPT}"\n' + RELEASE_COMMANDS + body
     return subprocess.run(["bash", "-c", script], env=env, text=True, capture_output=True, check=False)
@@ -627,14 +609,15 @@ ensure_php_zts
                 def fetch(_url, *, _payload=payload):
                     return _payload
 
-                if case["error"]:
-                    with self.assertRaisesRegex(ValueError, case["error"]):
-                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch)
-                else:
-                    self.assertEqual(
-                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch),
-                        case["expected"],
-                    )
+                with mock.patch("box.helper._fetch_github_json", side_effect=fetch):
+                    if case["error"]:
+                        with self.assertRaisesRegex(ValueError, case["error"]):
+                            helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"])
+                    else:
+                        self.assertEqual(
+                            helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"]),
+                            case["expected"],
+                        )
 
     def test_write_meta_preserves_existing_role_and_server_rustflags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -704,7 +687,7 @@ echo "PHP 8.6.1 (cli) (ZTS)"
 EOF
   chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
 }
-build_one() { printf '%s\n' "$2" > "$HOME/built-sha"; }
+build_one() { ensure_php_zts; printf '%s\n' "$2" > "$HOME/built-sha"; }
 record_version() { printf '%s=%s\n' "$1" "$2" > "$HOME/recorded-version"; }
 write_meta() { return 0; }
 build_server
@@ -1001,3 +984,11 @@ build_server
                     self.assertEqual(after, {"phprc": str(bench / "php.ini"), "scan_dir": ""})
                 else:
                     self.assertFalse((bench / "versions.json").exists())
+
+    def test_read_capture_defaults_ref_and_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nightly.json"
+            path.write_text(json.dumps({"sha": SHA, "version": VERSION, "asset": ASSET, "sums": SUMS}))
+            self.assertEqual(helper.read_capture(path), (SHA, VERSION, ASSET, SUMS, "nightly", "nightly"))
+            path.write_text(json.dumps({"sha": SHA, "version": "0.13.0", "asset": "a.tar.gz", "sums": "s.txt", "ref": "v0.13.0", "build": "release"}))
+            self.assertEqual(helper.read_capture(path), (SHA, "0.13.0", "a.tar.gz", "s.txt", "v0.13.0", "release"))

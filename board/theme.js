@@ -15,6 +15,13 @@
     "flexoki-light": { scheme: "light", bg: "#fffcf0" },
   };
 
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { THEMES };
+  }
+  if (typeof document === "undefined") {
+    return;
+  }
+
   const root = document.documentElement;
   const metaTheme = document.getElementById("meta-theme-color");
   const toggleBtn = document.getElementById("theme-toggle");
@@ -23,6 +30,7 @@
   const mobileBtn = document.getElementById("mobile-nav-toggle");
   const mobileDrawer = document.getElementById("mobile-nav-drawer");
   const mediaDark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  const mediaDesktop = window.matchMedia ? window.matchMedia("(min-width: 721px)") : null;
   let raf1 = 0;
   let raf2 = 0;
   let isOpen = false;
@@ -51,14 +59,13 @@
     });
   }
 
-  if (!toggleBtn || !popover || !wrap) {
-    document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && mobileDrawer && !mobileDrawer.hidden) {
-        e.preventDefault();
-        closeMobileDrawer();
-        mobileBtn.focus();
-      }
+  if (mediaDesktop && mediaDesktop.addEventListener) {
+    mediaDesktop.addEventListener("change", function (e) {
+      if (e.matches) closeMobileDrawer();
     });
+  }
+
+  if (!toggleBtn || !popover || !wrap) {
     return;
   }
 
@@ -169,7 +176,8 @@
 
   popover.addEventListener("mouseleave", function () {
     if (!isOpen) return;
-    applyImmediate(resolveTheme(committedPref));
+    const focused = popover.contains(document.activeElement) ? document.activeElement.dataset?.themePick : null;
+    applyImmediate(resolveTheme(focused || committedPref));
   });
 
   wrap.addEventListener("focusout", function (e) {
@@ -187,6 +195,8 @@
     else if (e.key === "ArrowLeft") next = (idx - 1 + gridBtns.length) % gridBtns.length;
     else if (e.key === "ArrowDown") next = (idx + 2) % gridBtns.length;
     else if (e.key === "ArrowUp") next = (idx - 2 + gridBtns.length) % gridBtns.length;
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = gridBtns.length - 1;
     if (next !== -1) {
       e.preventDefault();
       gridBtns[next].focus();

@@ -23,6 +23,29 @@ locals {
     "ssh-keys"               = "fedora:${trimspace(tls_private_key.rig.public_key_openssh)}"
     "block-project-ssh-keys" = "true"
   }
+  vms = merge(
+    {
+      server = {
+        name         = "${var.rig_name}-server"
+        machine_type = var.server_machine_type
+        role         = "server"
+      }
+    },
+    {
+      for i in range(var.loader_count) : "loader-${i + 1}" => {
+        name         = "${var.rig_name}-loader-${i + 1}"
+        machine_type = var.loader_machine_type
+        role         = "loader"
+      }
+    },
+    var.enable_db ? {
+      db = {
+        name         = "${var.rig_name}-db"
+        machine_type = var.db_machine_type
+        role         = "db"
+      }
+    } : {},
+  )
 }
 
 resource "tls_private_key" "rig" {
@@ -96,15 +119,16 @@ resource "google_compute_firewall" "deny_ingress" {
   target_tags   = [var.rig_name]
 }
 
-resource "google_compute_instance" "server" {
-  name         = "${var.rig_name}-server"
-  machine_type = var.server_machine_type
+resource "google_compute_instance" "vm" {
+  for_each = local.vms
+
+  name         = each.value.name
+  machine_type = each.value.machine_type
   zone         = var.zone
   tags         = [var.rig_name]
 
   labels = {
-    project = var.rig_name
-    role    = "server"
+    role = each.value.role
   }
 
   boot_disk {
@@ -114,6 +138,10 @@ resource "google_compute_instance" "server" {
       image = local.image
       size  = 40
       type  = "pd-balanced"
+      labels = {
+        project = var.rig_name
+        role    = each.value.role
+      }
     }
   }
 
@@ -144,7 +172,7 @@ resource "google_compute_instance" "server" {
   metadata = local.common_metadata
 
   # Dependents are destroyed first, so these edges keep the key file and
-  # firewall rules (including deny-ingress) active until the server is deleted.
+  # firewall rules (including deny-ingress) active until the VMs are deleted.
   depends_on = [
     local_sensitive_file.key,
     google_compute_firewall.ssh,
@@ -155,120 +183,6 @@ resource "google_compute_instance" "server" {
   lifecycle {
     # Fedora publishes new images regularly; a re-apply must not replace a
     # provisioned rig when the family advances.
-    ignore_changes = [boot_disk[0].initialize_params[0].image]
-  }
-}
-
-resource "google_compute_instance" "loader" {
-  count = var.loader_count
-
-  name         = "${var.rig_name}-loader-${count.index + 1}"
-  machine_type = var.loader_machine_type
-  zone         = var.zone
-  tags         = [var.rig_name]
-
-  labels = {
-    project = var.rig_name
-    role    = "loader"
-  }
-
-  boot_disk {
-    auto_delete = true
-    initialize_params {
-      image = local.image
-      size  = 40
-      type  = "pd-balanced"
-    }
-  }
-
-  network_interface {
-    network  = var.network
-    nic_type = "GVNIC"
-    access_config {}
-  }
-
-  advanced_machine_features {
-    threads_per_core = 1
-  }
-
-  resource_policies = [google_compute_resource_policy.rig.self_link]
-
-  scheduling {
-    automatic_restart           = false
-    on_host_maintenance         = "TERMINATE"
-    instance_termination_action = "DELETE"
-    max_run_duration {
-      seconds = local.max_run_seconds
-    }
-  }
-
-  metadata = local.common_metadata
-
-  depends_on = [
-    local_sensitive_file.key,
-    google_compute_firewall.ssh,
-    google_compute_firewall.internal,
-    google_compute_firewall.deny_ingress,
-  ]
-
-  lifecycle {
-    ignore_changes = [boot_disk[0].initialize_params[0].image]
-  }
-}
-
-resource "google_compute_instance" "db" {
-  count = var.enable_db ? 1 : 0
-
-  name         = "${var.rig_name}-db"
-  machine_type = var.db_machine_type
-  zone         = var.zone
-  tags         = [var.rig_name]
-
-  labels = {
-    project = var.rig_name
-    role    = "db"
-  }
-
-  boot_disk {
-    auto_delete = true
-    initialize_params {
-      image = local.image
-      size  = 40
-      type  = "pd-balanced"
-    }
-  }
-
-  network_interface {
-    network  = var.network
-    nic_type = "GVNIC"
-    access_config {}
-  }
-
-  advanced_machine_features {
-    threads_per_core = 1
-  }
-
-  resource_policies = [google_compute_resource_policy.rig.self_link]
-
-  scheduling {
-    automatic_restart           = false
-    on_host_maintenance         = "TERMINATE"
-    instance_termination_action = "DELETE"
-    max_run_duration {
-      seconds = local.max_run_seconds
-    }
-  }
-
-  metadata = local.common_metadata
-
-  depends_on = [
-    local_sensitive_file.key,
-    google_compute_firewall.ssh,
-    google_compute_firewall.internal,
-    google_compute_firewall.deny_ingress,
-  ]
-
-  lifecycle {
     ignore_changes = [boot_disk[0].initialize_params[0].image]
   }
 }

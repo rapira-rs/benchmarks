@@ -9,7 +9,7 @@ from unittest import mock
 
 from rig.__main__ import main
 from rig.ssh import SshError
-from tests.test_bench import RIG
+from tests.helpers import RIG
 
 SYNC_CASES = [
     {
@@ -62,42 +62,44 @@ class SyncTest(unittest.TestCase):
     def test_sync_stages_and_builds_on_server(self):
         for case in SYNC_CASES:
             with self.subTest(name=case["name"]):
-                effect = case["ssh_result"] if isinstance(case["ssh_result"], Exception) else None
+                client = mock.Mock()
+                if isinstance(case["ssh_result"], Exception):
+                    client.run.side_effect = case["ssh_result"]
+                else:
+                    client.run.return_value = case["ssh_result"]
                 stdout = io.StringIO()
                 stderr = io.StringIO()
                 with mock.patch("rig.__main__.from_terraform", return_value=RIG), \
-                        mock.patch("rig.__main__.ssh.stage_tree") as stage_tree, \
-                        mock.patch("rig.__main__.ssh.stage_dir") as stage_dir, \
-                        mock.patch("rig.__main__.ssh.run", return_value=case["ssh_result"], side_effect=effect) as ssh_run, \
+                        mock.patch("rig.rig.Rig.ssh", return_value=client), \
                         contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                     status = main(case["argv"])
                 self.assertEqual(status, case["status"])
                 self.assertEqual(stdout.getvalue(), case["stdout"])
                 self.assertEqual(stderr.getvalue(), case["stderr"])
-                stage_tree.assert_called_once_with([RIG.server])
-                stage_dir.assert_called_once_with(case["expected_src"], RIG.server, "core-sync")
-                ssh_run.assert_called_once_with(RIG.server, case["expected_cmd"])
+                client.stage_tree.assert_called_once_with([RIG.server])
+                client.stage_dir.assert_called_once_with(case["expected_src"], RIG.server, "core-sync")
+                client.run.assert_called_once_with(RIG.server, case["expected_cmd"])
 
     def test_sync_stages_local_pgo_profile(self):
         with tempfile.TemporaryDirectory() as tmp:
             prof = Path(tmp) / "merged.profdata"
             prof.write_bytes(b"local-profdata")
+            client = mock.Mock()
+            client.run.return_value = "built\n"
             stdout = io.StringIO()
             stderr = io.StringIO()
             with mock.patch("rig.__main__.from_terraform", return_value=RIG), \
-                    mock.patch("rig.__main__.ssh.stage_tree") as stage_tree, \
-                    mock.patch("rig.__main__.ssh.stage_dir") as stage_dir, \
+                    mock.patch("rig.rig.Rig.ssh", return_value=client), \
                     mock.patch("rig.__main__.stage_pgo_profile", return_value="pgo-profile/merged.profdata") as stage_pgo, \
-                    mock.patch("rig.__main__.ssh.run", return_value="built\n") as ssh_run, \
                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 status = main(["sync", "--pgo-profile", str(prof)])
             self.assertEqual(status, 0)
             self.assertEqual(stdout.getvalue(), "built\n")
             self.assertEqual(stderr.getvalue(), "")
-            stage_tree.assert_called_once_with([RIG.server])
-            stage_dir.assert_called_once_with(Path("../core"), RIG.server, "core-sync")
-            stage_pgo.assert_called_once_with(RIG.server, prof)
-            ssh_run.assert_called_once_with(
+            client.stage_tree.assert_called_once_with([RIG.server])
+            client.stage_dir.assert_called_once_with(Path("../core"), RIG.server, "core-sync")
+            stage_pgo.assert_called_once_with(RIG.server, prof, client)
+            client.run.assert_called_once_with(
                 RIG.server,
                 "FRAME_POINTERS=0 PGO=1 PGO_PROFILE=pgo-profile/merged.profdata bash bench-rig/box/build-local.sh",
             )

@@ -3,7 +3,8 @@
 
 BENCH=${BENCH:-/opt/bench}
 RIG=${RIG:-$HOME/bench-rig}
-HELPER=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helper.py
+BOX_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+HELPER=$BOX_DIR/helper.py
 # The one place of the target port on the boxes.
 PORT=8080
 OTEL_SINK_PORT=${OTEL_SINK_PORT:-4318}
@@ -36,9 +37,17 @@ rig_path() {
 }
 
 # render TEMPLATE OUTPUT NAME=VALUE... writes TEMPLATE to OUTPUT with each @@NAME@@ replaced by
-# VALUE. It fails when a placeholder stays in the output.
+# VALUE. It fails when a placeholder has no value.
 render() {
   python3 "$HELPER" render "$@"
+}
+
+# apply_system_knobs SYSCTL_CONTENT LIMITS_CONTENT installs sysctl and nofile limits.
+apply_system_knobs() {
+  local sysctl_content=$1 limits_content=$2
+  printf '%s\n' "$sysctl_content" | sudo tee /etc/sysctl.d/90-rapira-bench.conf >/dev/null
+  sudo sysctl -q -p /etc/sysctl.d/90-rapira-bench.conf
+  printf '%s\n' "$limits_content" | sudo tee /etc/security/limits.d/90-rapira-bench.conf >/dev/null
 }
 
 # The loaders start each stage at a shared wall-clock time, so every box needs a synchronized clock.
@@ -53,6 +62,16 @@ check_clock() {
     echo "ERROR: the chrony leap status is not Normal" >&2
     chronyc tracking >&2
     exit 1
+  fi
+}
+
+# load_cargo_env adds Cargo to the current shell PATH when installed.
+load_cargo_env() {
+  if [ -f "$HOME/.cargo/env" ]; then
+    # shellcheck disable=SC1091
+    . "$HOME/.cargo/env"
+  elif [ -d "$HOME/.cargo/bin" ]; then
+    PATH="$HOME/.cargo/bin:$PATH"
   fi
 }
 
@@ -136,8 +155,7 @@ resolve_pgo() {
   *) die "PGO must be 0 or 1, got '$pgo'" ;;
   esac
   rustc_vv=$(cd "$src" && rustc -vV)
-  triple=$(printf '%s\n' "$rustc_vv" | awk '/^host:/ { print $2 }')
-  [ -n "$triple" ] || die "rustc -vV did not report host target"
+  triple=$(host_triple "$src")
   if [ -n "$profile" ]; then
     case "$profile" in
     /*) ;;
@@ -174,8 +192,9 @@ build_rapira() {
 }
 
 port_busy() {
-  local port=${1:-$PORT}
-  ss -HltnO "sport = :$port" | grep -q .
+  local port=${1:-$PORT} out
+  out=$(ss -HltnO "sport = :$port") || die "ss failed while checking :$port"
+  [ -n "$out" ]
 }
 
 ensure_port_free() {
@@ -196,12 +215,22 @@ wait_port_free() {
   return 1
 }
 
-# pids_of TAG prints each pid of the pid files of TAG and the children of that pid, sorted.
+# read_pid_file FILE prints a validated numeric PID or returns 1.
+read_pid_file() {
+  local file=$1 pid
+  [ -f "$file" ] || return 1
+  pid=$(cat "$file")
+  case "$pid" in
+  '' | 0* | *[!0-9]*) return 1 ;;
+  esac
+  printf '%s\n' "$pid"
+}
+
+# pids_of TAG prints each pid of the pid files of TAG and direct children, sorted.
 pids_of() {
   local file pid
   for file in "$BENCH/run/$1".*.pid; do
-    [ -f "$file" ] || continue
-    pid=$(cat "$file")
+    pid=$(read_pid_file "$file") || continue
     echo "$pid"
     pgrep -P "$pid" || true
   done | sort -n
@@ -215,8 +244,10 @@ log_bytes() {
 # rss_kb TAG prints the sum of the resident set size in KiB of the processes of TAG.
 # https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories
 rss_kb() {
-  local pid
-  for pid in $(pids_of "$1"); do
+  local pids pid
+  pids=$(pids_of "$1")
+  [ -n "$pids" ] || die "no processes for $1"
+  for pid in $pids; do
     cat "/proc/$pid/status" 2>/dev/null || true
   done | awk '/^VmRSS:/ { kb += $2 } END { print kb + 0 }'
 }
@@ -224,29 +255,88 @@ rss_kb() {
 # pss_kb TAG prints the sum of the proportional set size in KiB of the processes of TAG.
 # https://docs.kernel.org/filesystems/proc.html#process-specific-subdirectories
 pss_kb() {
-  local pid
-  for pid in $(pids_of "$1"); do
+  local pids pid
+  pids=$(pids_of "$1")
+  [ -n "$pids" ] || die "no processes for $1"
+  for pid in $pids; do
     cat "/proc/$pid/smaps_rollup" 2>/dev/null || true
   done | awk '/^Pss:/ { kb += $2 } END { print kb + 0 }'
 }
 
-# fail TAG MESSAGE prints the last log lines of TAG and then the error, kills the processes of TAG,
+# _stop_pid_file FILE TAG LABEL SIGNAL SECONDS stops one pid file and its direct children.
+_stop_pid_file() {
+  local file=$1 tag=$2 label=$3 signal=$4 seconds=$5 pid child alive
+  local -a tree=()
+  [ -f "$file" ] || return 0
+  if ! pid=$(read_pid_file "$file"); then
+    echo "ERROR: $tag: invalid pid file $file" >&2
+    return 1
+  fi
+  tree=("$pid")
+  while IFS= read -r child; do
+    [ -n "$child" ] && tree+=("$child")
+  done < <(pgrep -P "$pid" || true)
+
+  kill "-$signal" "$pid" 2>/dev/null || true
+  for _ in $(seq 1 $((seconds * 2))); do
+    alive=0
+    for child in "${tree[@]}"; do
+      if kill -0 "$child" 2>/dev/null; then
+        alive=1
+        break
+      fi
+    done
+    [ "$alive" -eq 0 ] && break
+    sleep 0.5
+  done
+
+  alive=0
+  for child in "${tree[@]}"; do
+    if kill -0 "$child" 2>/dev/null; then
+      alive=1
+      kill -KILL "$child" 2>/dev/null || true
+    fi
+  done
+  if [ "$alive" -eq 1 ]; then
+    for _ in $(seq 1 20); do
+      alive=0
+      for child in "${tree[@]}"; do
+        if kill -0 "$child" 2>/dev/null; then
+          alive=1
+          break
+        fi
+      done
+      [ "$alive" -eq 0 ] && break
+      sleep 0.5
+    done
+  fi
+  if [ "$alive" -eq 1 ]; then
+    echo "ERROR: $tag: a process of $label is alive after KILL" >&2
+    return 1
+  fi
+  rm -f "$file"
+}
+
+# fail TAG MESSAGE [WAIT_PORT] prints the last log lines of TAG and the error, kills its processes,
 # removes its pid files, and exits 1.
 fail() {
-  local tag=$1 file sink_log
-  shift
+  local tag=$1 msg=$2 wait_port=${3:-$PORT} file sink_log p
+  local -a pids=()
   for file in "$BENCH/log/$tag".*.log; do
     [ -f "$file" ] && tail -5 "$file" >&2
   done
   sink_log=$BENCH/log/otel-sink-$tag.log
   [ -f "$sink_log" ] && tail -5 "$sink_log" >&2
-  echo "ERROR: $tag: $*" >&2
-  # shellcheck disable=SC2046
-  kill -KILL $(pids_of "$tag") 2>/dev/null || true
+  echo "ERROR: $tag: $msg" >&2
+  while IFS= read -r p; do
+    [ -n "$p" ] && pids+=("$p")
+  done < <(pids_of "$tag")
+  if [ "${#pids[@]}" -gt 0 ]; then
+    kill -KILL "${pids[@]}" 2>/dev/null || true
+  fi
   stop_otel_sink "$tag" || true
-  # The kernel frees the port a moment after the kill.
-  wait_port_free 10 || true
-  rm -f "$BENCH/run/$tag".*.pid
+  wait_port_free 10 "$wait_port" || true
+  rm -f "$BENCH/run/$tag".*.pid "$BENCH/run/otel-expect-spans-$tag"
   exit 1
 }
 
@@ -259,7 +349,7 @@ start_otel_sink() {
   ensure_port_free "$OTEL_SINK_PORT"
   (
     cd "$BENCH/run" || exit 1
-    exec nohup python3 "$RIG/box/otel-sink.py" 127.0.0.1 "$OTEL_SINK_PORT"
+    exec nohup python3 "$BOX_DIR/otel-sink.py" 127.0.0.1 "$OTEL_SINK_PORT"
   ) </dev/null >"$log_file" 2>&1 &
   sink_pid=$!
   echo "$sink_pid" >"$pid_file"
@@ -267,38 +357,20 @@ start_otel_sink() {
     if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$OTEL_SINK_PORT/healthz"; then
       return 0
     fi
-    kill -0 "$sink_pid" 2>/dev/null || fail "$tag" "otel sink pid $sink_pid exited before it listened on :$OTEL_SINK_PORT"
+    kill -0 "$sink_pid" 2>/dev/null || fail "$tag" "otel sink pid $sink_pid exited before it listened on :$OTEL_SINK_PORT" "$OTEL_SINK_PORT"
     sleep 0.5
   done
-  fail "$tag" "otel sink pid $sink_pid did not listen on :$OTEL_SINK_PORT"
+  fail "$tag" "otel sink pid $sink_pid did not listen on :$OTEL_SINK_PORT" "$OTEL_SINK_PORT"
 }
 
 # stop_otel_sink TAG stops the OTLP sink for TAG if running and waits for :$OTEL_SINK_PORT.
 stop_otel_sink() {
-  local tag=$1 pid_file sink_pid
-  pid_file=$BENCH/run/otel-sink-$tag.pid
-  [ -f "$pid_file" ] || return 0
-  sink_pid=$(cat "$pid_file")
-  kill -TERM "$sink_pid" 2>/dev/null || true
-  for _ in $(seq 1 20); do
-    kill -0 "$sink_pid" 2>/dev/null || break
-    sleep 0.5
-  done
-  kill -KILL "$sink_pid" 2>/dev/null || true
-  for _ in $(seq 1 10); do
-    kill -0 "$sink_pid" 2>/dev/null || break
-    sleep 0.5
-  done
-  if kill -0 "$sink_pid" 2>/dev/null; then
-    echo "ERROR: $tag: otel sink pid $sink_pid is alive after KILL" >&2
-    return 1
-  fi
-  rm -f "$pid_file"
+  local tag=$1
+  _stop_pid_file "$BENCH/run/otel-sink-$tag.pid" "$tag" "otel-sink" TERM 10 || return 1
   if ! wait_port_free 10 "$OTEL_SINK_PORT"; then
     echo "ERROR: $tag: :$OTEL_SINK_PORT is busy after stopping otel-sink" >&2
     return 1
   fi
-  return 0
 }
 
 # launch NAME TAG BIN ARGS... starts BIN with ARGS in the background in $BENCH/run. It writes the
@@ -315,53 +387,48 @@ launch() {
   echo "$pid" >"$BENCH/run/$tag.$name.pid"
 }
 
-# wait_listener TAG BIN waits up to 30 s until the process of the last launch listens on :$PORT.
-# It checks that the process runs BIN.
+# wait_listener TAG PID BIN waits up to 30 s until PID listens on :$PORT and runs BIN.
 wait_listener() {
-  local tag=$1 bin=$2 exe
+  local tag=$1 target_pid=$2 bin=$3 exe want
   for _ in $(seq 1 60); do
-    ss -HltnpO "sport = :$PORT" 2>/dev/null | grep -q "pid=$pid," && break
-    kill -0 "$pid" 2>/dev/null || fail "$tag" "pid $pid exited before it listened on :$PORT"
+    ss -HltnpO "sport = :$PORT" 2>/dev/null | grep -q "pid=$target_pid," && break
+    kill -0 "$target_pid" 2>/dev/null || fail "$tag" "pid $target_pid exited before it listened on :$PORT"
     sleep 0.5
   done
-  ss -HltnpO "sport = :$PORT" 2>/dev/null | grep -q "pid=$pid," || fail "$tag" "pid $pid does not listen on :$PORT"
-  exe=$(readlink "/proc/$pid/exe")
-  [ "$exe" = "$(readlink -f "$bin")" ] || fail "$tag" "pid $pid runs $exe, expected $bin"
+  ss -HltnpO "sport = :$PORT" 2>/dev/null | grep -q "pid=$target_pid," || fail "$tag" "pid $target_pid does not listen on :$PORT"
+  exe=$(readlink "/proc/$target_pid/exe" 2>/dev/null || true)
+  want=$(readlink -f "$bin" 2>/dev/null || true)
+  [ -n "$exe" ] && [ "$exe" = "$want" ] || fail "$tag" "pid $target_pid runs ${exe:-<exited>}, expected $bin"
 }
 
-# wait_answer TAG waits up to 30 s until 127.0.0.1:$PORT returns a 2xx response.
+# wait_answer TAG PID waits up to 30 s until 127.0.0.1:$PORT returns a 2xx response.
 wait_answer() {
-  local tag=$1
-  local deadline=$((SECONDS + 30))
+  local tag=$1 target_pid=$2 deadline=$((SECONDS + 30))
   while [ "$SECONDS" -lt "$deadline" ]; do
     curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/" && return 0
+    kill -0 "$target_pid" 2>/dev/null || fail "$tag" "pid $target_pid exited before answering on :$PORT"
     sleep 0.5
   done
   fail "$tag" "no answer on :$PORT"
 }
 
-# wait_grpc_answer TAG waits up to 30 s for the expected Echo bytes and a final grpc-status: 0 trailer.
+# wait_grpc_answer TAG PID waits up to 30 s for the expected Echo bytes and a final grpc-status: 0 trailer.
 # https://raw.githubusercontent.com/grpc/grpc/master/doc/PROTOCOL-HTTP2.md
 wait_grpc_answer() {
-  local tag=$1
-  local deadline=$((SECONDS + 30))
+  local tag=$1 target_pid=$2 deadline=$((SECONDS + 30))
   while [ "$SECONDS" -lt "$deadline" ]; do
-    "$RIG/box/probe.sh" "http://127.0.0.1:$PORT/bench.v1.EchoService/Echo" apps/grpc/expect.grpc grpc apps/grpc/echo.grpc >/dev/null 2>&1 && return 0
+    "$BOX_DIR/probe.sh" "http://127.0.0.1:$PORT/bench.v1.EchoService/Echo" apps/grpc/expect.grpc grpc apps/grpc/echo.grpc >/dev/null 2>&1 && return 0
+    kill -0 "$target_pid" 2>/dev/null || fail "$tag" "pid $target_pid exited before answering gRPC on :$PORT"
     sleep 0.5
   done
   fail "$tag" "no gRPC answer on :$PORT"
 }
 
-# rapira_is_zts BIN returns 0 when BIN links TSRM (ZTS worker threads) and 1 for NTS worker processes.
-rapira_is_zts() {
-  grep -aFq 'php_tsrm_startup' "$1"
-}
-
 # worker_tids PID prints the sorted Linux thread IDs of Rapira PHP worker threads of PID.
 # Thread names are rapira-<plugin>-<index>, for example rapira-http-0 and rapira-grpc-0.
 worker_tids() {
-  local pid=$1 comm tid
-  for comm in "/proc/$pid"/task/*/comm; do
+  local target_pid=$1 comm tid
+  for comm in "/proc/$target_pid"/task/*/comm; do
     [ -r "$comm" ] || continue
     case "$(cat "$comm" 2>/dev/null || true)" in
     rapira-http-[0-9]* | rapira-grpc-[0-9]*)
@@ -372,48 +439,20 @@ worker_tids() {
   done | sort -n
 }
 
-# verify_workers TAG PARENT COUNT WHAT MODE waits up to 30 s until PARENT has COUNT workers
-# (worker threads when MODE is workers, child processes when MODE is processes).
+# verify_workers TAG PARENT COUNT WHAT waits up to 30 s until PARENT has COUNT PHP worker threads.
 verify_workers() {
-  local tag=$1 parent=$2 want=$3 what=$4 mode=${5:-processes} have=0
+  local tag=$1 parent=$2 want=$3 what=$4 have=0
   for _ in $(seq 1 60); do
     kill -0 "$parent" 2>/dev/null || break
-    if [ "$mode" = workers ]; then
-      have=$(worker_tids "$parent" | wc -l)
-    else
-      have=$(pgrep -c -P "$parent" || true)
-    fi
+    have=$(worker_tids "$parent" | wc -l)
     [ "$have" -ge "$want" ] && break
     sleep 0.5
   done
   [ "$have" -eq "$want" ] || fail "$tag" "$what has $have workers, expected $want"
 }
 
-# stop_pid NAME TAG SIGNAL SECONDS sends SIGNAL to the process of $BENCH/run/TAG.NAME.pid. After
-# SECONDS it kills the process and its children with KILL. It removes the pid file.
+# stop_pid NAME TAG SIGNAL SECONDS stops $BENCH/run/TAG.NAME.pid and its direct children.
 stop_pid() {
-  local name=$1 tag=$2 signal=$3 seconds=$4 file pid tree
-  file=$BENCH/run/$tag.$name.pid
-  [ -f "$file" ] || return 0
-  pid=$(cat "$file")
-  tree="$pid $(pgrep -P "$pid" | tr '\n' ' ' || true)"
-  kill "-$signal" "$pid" 2>/dev/null || true
-  for _ in $(seq 1 $((seconds * 2))); do
-    # shellcheck disable=SC2086
-    kill -0 $tree 2>/dev/null || break
-    sleep 0.5
-  done
-  # shellcheck disable=SC2086
-  kill -KILL $tree 2>/dev/null || true
-  for _ in $(seq 1 20); do
-    # shellcheck disable=SC2086
-    kill -0 $tree 2>/dev/null || break
-    sleep 0.5
-  done
-  # shellcheck disable=SC2086
-  if kill -0 $tree 2>/dev/null; then
-    echo "ERROR: $tag: a process of $name is alive after KILL" >&2
-    return 1
-  fi
-  rm -f "$file"
+  local name=$1 tag=$2 signal=$3 seconds=$4
+  _stop_pid_file "$BENCH/run/$tag.$name.pid" "$tag" "$name" "$signal" "$seconds"
 }

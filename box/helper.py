@@ -32,16 +32,22 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 PGO_ARCHIVE_MEMBERS = frozenset({"merged.profdata", "pgo.json"})
 FETCH_ERRORS = (http.client.HTTPException, OSError)
+PLACEHOLDER_RE = re.compile(r"@@([A-Z0-9_]+)@@")
 
 
 def render(template: Path, output: Path, pairs: list[str]) -> None:
-    text = template.read_text()
+    values: dict[str, str] = {}
     for pair in pairs:
         name, value = pair.split("=", 1)
-        text = text.replace(f"@@{name}@@", value)
-    if "@@" in text:
-        raise ValueError(f"{template} has a placeholder without a value")
-    output.write_text(text)
+        values[name] = value
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in values:
+            raise ValueError(f"{template} has a placeholder without a value: {key}")
+        return values[key]
+
+    output.write_text(PLACEHOLDER_RE.sub(replace, template.read_text()))
 
 
 def wait_epoch(epoch: float) -> int:
@@ -57,12 +63,19 @@ def rewrite_result(tool: str, late_ms: int, path: Path) -> None:
         for line in f:
             if line.startswith("RESULT "):
                 doc = json.loads(line[len("RESULT "):])
-                line = "RESULT " + json.dumps({"tool": tool, "late_ms": late_ms, **doc}) + "\n"
+                line = "RESULT " + json.dumps({**doc, "tool": tool, "late_ms": late_ms}) + "\n"
             sys.stdout.write(line)
 
 
 def _write_json(path: Path, doc: dict, *, sort_keys: bool = False) -> None:
-    path.write_text(json.dumps(doc, indent=1, sort_keys=sort_keys) + "\n")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_text(json.dumps(doc, indent=1, sort_keys=sort_keys, allow_nan=False) + "\n")
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def record_version(path: Path, name: str, text: str) -> None:
@@ -106,21 +119,33 @@ def write_meta(
     _write_json(path, meta)
 
 
+def _fetch_bytes(url: str, *, retries: int = 3, timeout: float = 30.0, headers: dict[str, str] | None = None) -> bytes:
+    last_exc: Exception | None = None
+    req_headers = {"User-Agent": "rapira-benchmarks", **(headers or {})}
+    for attempt in range(retries):
+        request = urllib.request.Request(url, headers=req_headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 429:
+                raise
+            last_exc = exc
+        except FETCH_ERRORS as exc:
+            last_exc = exc
+        if attempt + 1 < retries:
+            time.sleep(2**attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
 def _fetch_github_json(url: str) -> dict:
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.load(response)
+    raw = _fetch_bytes(url, headers={"Accept": "application/vnd.github+json"})
+    return json.loads(raw.decode("utf-8"))
 
 
-def find_asset(
-    slug: str,
-    tag: str,
-    sha7: str,
-    php_minor: str = "",
-    *,
-    fetch_json=_fetch_github_json,
-) -> tuple[str, str, str]:
-    doc = fetch_json(f"https://api.github.com/repos/{slug}/releases/tags/{tag}")
+def find_asset(slug: str, tag: str, sha7: str, php_minor: str = "") -> tuple[str, str, str]:
+    doc = _fetch_github_json(f"https://api.github.com/repos/{slug}/releases/tags/{tag}")
     names = [asset["name"] for asset in doc["assets"]]
     minor_pat = re.escape(php_minor) if php_minor else r"[0-9]+\.[0-9]+"
     tarball = re.compile(
@@ -218,25 +243,6 @@ def write_pgo(
     })
 
 
-def _fetch_bytes(url: str, *, retries: int = 3, timeout: float = 30.0) -> bytes:
-    last_exc: Exception | None = None
-    for attempt in range(retries):
-        request = urllib.request.Request(url, headers={"User-Agent": "rapira-benchmarks-pgo"})
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.read()
-        except urllib.error.HTTPError as exc:
-            if 400 <= exc.code < 500 and exc.code != 429:
-                raise
-            last_exc = exc
-        except FETCH_ERRORS as exc:
-            last_exc = exc
-        if attempt + 1 < retries:
-            time.sleep(2**attempt)
-    assert last_exc is not None
-    raise last_exc
-
-
 def _select_pgo_entry(index: dict, *, target: str, rustc_release: str, llvm_version: str) -> dict:
     if not isinstance(index, dict) or index.get("schema") != PGO_INDEX_SCHEMA:
         schema = index.get("schema") if isinstance(index, dict) else type(index).__name__
@@ -285,14 +291,12 @@ def fetch_pgo(
     rustc_vv: str,
     index_url: str = "",
     release_base_url: str = "",
-    *,
-    fetcher=_fetch_bytes,
 ) -> tuple[Path, Path]:
     rustc_banner, rustc_release, llvm_version = parse_rustc_vv(rustc_vv)
     resolved_index_url = index_url or PGO_INDEX_URL
     resolved_release_base = (release_base_url or PGO_RELEASE_BASE).rstrip("/")
     try:
-        index = json.loads(fetcher(resolved_index_url).decode("utf-8"))
+        index = json.loads(_fetch_bytes(resolved_index_url).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ValueError(f"invalid JSON in PGO index {resolved_index_url}: {exc}") from None
     entry = _select_pgo_entry(index, target=target, rustc_release=rustc_release, llvm_version=llvm_version)
@@ -318,7 +322,7 @@ def fetch_pgo(
         ):
             return cached_profdata.resolve(), cached_prov.resolve()
 
-    raw_archive = fetcher(f"{resolved_release_base}/{entry['asset']}")
+    raw_archive = _fetch_bytes(f"{resolved_release_base}/{entry['asset']}")
     actual_archive_sha = hashlib.sha256(raw_archive).hexdigest()
     if actual_archive_sha != entry["asset_sha256"]:
         raise ValueError(
@@ -327,6 +331,7 @@ def fetch_pgo(
 
     out_root.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix="pgo-extract-", dir=str(out_root)))
+    backup = out_root / f".{dest_dir.name}.old"
     try:
         try:
             with tarfile.open(fileobj=io.BytesIO(raw_archive), mode="r:gz") as tar:
@@ -382,9 +387,20 @@ def fetch_pgo(
         }
         _write_json(staging / "provenance.json", provenance)
 
+        if backup.exists():
+            shutil.rmtree(backup)
+        moved_old = False
         if dest_dir.exists():
-            shutil.rmtree(dest_dir)
-        staging.rename(dest_dir)
+            dest_dir.rename(backup)
+            moved_old = True
+        try:
+            staging.rename(dest_dir)
+        except BaseException:
+            if moved_old and backup.exists():
+                backup.rename(dest_dir)
+            raise
+        if moved_old:
+            shutil.rmtree(backup, ignore_errors=True)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -427,7 +443,6 @@ def pgo_provenance(profdata: Path, target: str, rustc_vv: str, out_path: Path) -
             provenance["profile_sha"] = meta["sha"]
         if isinstance(meta.get("created_at"), str) and meta["created_at"]:
             provenance["created_at"] = meta["created_at"]
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     _write_json(out_path, provenance)
     return resolved_profdata, out_path.resolve()
 
@@ -501,6 +516,13 @@ def decompress(encoding: str, src: Path, dst: Path) -> None:
     raise ValueError(f"unknown encoding {encoding}")
 
 
+def _require_args(cmd: str, args: list[str], exact: int | None = None, *, min_args: int = 0, max_args: int | None = None) -> None:
+    if exact is not None and len(args) != exact:
+        raise ValueError(f"{cmd} expects {exact} argument(s), got {len(args)}")
+    if len(args) < min_args or (max_args is not None and len(args) > max_args):
+        raise ValueError(f"{cmd} got unexpected argument count: {len(args)}")
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print("ERROR: missing helper command", file=sys.stderr)
@@ -508,44 +530,64 @@ def main(argv: list[str]) -> int:
     cmd, args = argv[1], argv[2:]
     try:
         if cmd == "render":
+            _require_args(cmd, args, min_args=2)
             render(Path(args[0]), Path(args[1]), args[2:])
         elif cmd == "wait-epoch":
+            _require_args(cmd, args, 1)
             print(wait_epoch(float(args[0])))
         elif cmd == "rewrite-result":
+            _require_args(cmd, args, 3)
             rewrite_result(args[0], int(args[1]), Path(args[2]))
         elif cmd == "record-version":
+            _require_args(cmd, args, 3)
             record_version(Path(args[0]), args[1], args[2])
         elif cmd == "write-meta":
-            write_meta(Path(args[0]), *args[1:9])
+            _require_args(cmd, args, 9)
+            write_meta(Path(args[0]), *args[1:])
         elif cmd == "find-asset":
-            print(*find_asset(args[0], args[1], args[2], args[3] if len(args) > 3 else ""))
+            _require_args(cmd, args, min_args=3, max_args=4)
+            print(*find_asset(args[0], args[1], args[2], args[3] if len(args) == 4 else ""))
         elif cmd == "read-capture":
+            _require_args(cmd, args, 1)
             print(*read_capture(Path(args[0])))
         elif cmd == "json-get":
+            _require_args(cmd, args, min_args=2)
             print(json_get(args[0], args[1:]))
         elif cmd == "protobuf-version":
+            _require_args(cmd, args, 1)
             print(protobuf_version(Path(args[0])))
         elif cmd == "write-loader":
-            write_loader(Path(args[0]), *args[1:5])
+            _require_args(cmd, args, 5)
+            write_loader(Path(args[0]), *args[1:])
         elif cmd == "write-pgo":
+            _require_args(cmd, args, min_args=12)
             write_pgo(Path(args[0]), Path(args[1]), *args[2:11], args[11:])
         elif cmd == "fetch-pgo":
+            _require_args(cmd, args, min_args=3, max_args=5)
             profdata, prov = fetch_pgo(
                 Path(args[0]),
                 args[1],
                 args[2],
-                args[3] if len(args) > 3 else "",
-                args[4] if len(args) > 4 else "",
+                args[3] if len(args) >= 4 else "",
+                args[4] if len(args) == 5 else "",
             )
             print(f"{profdata}\t{prov}")
         elif cmd == "pgo-provenance":
+            _require_args(cmd, args, 4)
             profdata, prov = pgo_provenance(Path(args[0]), args[1], args[2], Path(args[3]))
             print(f"{profdata}\t{prov}")
         elif cmd == "print-meta":
+            _require_args(cmd, args, 1)
             meta = json.loads(Path(args[0]).read_text())
             print(json.dumps(meta["new"]))
-            print(json.dumps(meta["base"]))
+            if "base" in meta:
+                print(json.dumps(meta["base"]))
+        elif cmd == "has-otel":
+            _require_args(cmd, args, 1)
+            doc = tomllib.loads(Path(args[0]).read_text())
+            return 0 if "otel" in doc else 1
         elif cmd == "probe-list":
+            _require_args(cmd, args, 1)
             for probe in load_probes(Path(args[0])):
                 sys.stdout.write(
                     "\0".join([
@@ -554,6 +596,7 @@ def main(argv: list[str]) -> int:
                     ]) + "\0"
                 )
         elif cmd == "decompress":
+            _require_args(cmd, args, 3)
             decompress(args[0], Path(args[1]), Path(args[2]))
         else:
             raise ValueError(f"unknown helper command {cmd}")

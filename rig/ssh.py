@@ -25,8 +25,6 @@ OPTIONS = (
 )
 TAIL_LINES = 20
 
-_key = Path("terraform/rig-key.pem")
-
 
 @dataclass(frozen=True)
 class Host:
@@ -39,67 +37,8 @@ class SshError(RuntimeError):
     """A remote command failed. The message names the host."""
 
 
-def set_key(path: Path) -> None:
-    """Use this private key for every later ssh and scp call."""
-    global _key
-    _key = path
-
-
-def _options() -> list[str]:
-    argv = ["-i", str(_key), "-o", f"User={USER}"]
-    for option in OPTIONS:
-        argv += ["-o", option]
-    return argv
-
-
-def ssh_argv(host: Host, cmd: str) -> list[str]:
-    """The ssh command line that runs cmd on host."""
-    return ["ssh", *_options(), host.public_ip, cmd]
-
-
 def _tail(text: str) -> str:
     return "\n".join(text.strip().splitlines()[-TAIL_LINES:])
-
-
-def run(host: Host, cmd: str, *, timeout: float | None = None, stdin: bytes | None = None) -> str:
-    """Run cmd on host and return its stdout. Raise SshError on a nonzero exit or a timeout."""
-    # Without input the remote command reads /dev/null, so parallel calls do not read the terminal.
-    feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
-    try:
-        proc = subprocess.run(ssh_argv(host, cmd), capture_output=True, timeout=timeout, check=False, **feed)
-    except subprocess.TimeoutExpired as exc:
-        raise SshError(f"{host.name}: timeout after {timeout} s: {cmd}") from exc
-    out = proc.stdout.decode(errors="replace")
-    if proc.returncode != 0:
-        err = proc.stderr.decode(errors="replace")
-        # The stderr tail comes last: its last line is the ERROR line of a failed box script.
-        tails = [_tail(text) for text in (out, err) if text.strip()]
-        raise SshError("\n".join([f"{host.name}: exit {proc.returncode}: {cmd}", *tails]))
-    return out
-
-
-def run_many(jobs: list[tuple[Host, str]], *, timeout: float | None = None) -> list[str | SshError]:
-    """Run the jobs in parallel. Each result is the stdout or the SshError, in job order."""
-
-    def one(job: tuple[Host, str]) -> str | SshError:
-        try:
-            return run(job[0], job[1], timeout=timeout)
-        except SshError as exc:
-            return exc
-
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        return list(pool.map(one, jobs))
-
-
-def wait_ssh(host: Host, *, tries: int = 60, delay_s: float = 5) -> None:
-    """Wait until host accepts ssh. Raise SshError after the last try."""
-    for _ in range(tries - 1):
-        try:
-            run(host, "true", timeout=30)
-            return
-        except SshError:
-            time.sleep(delay_s)
-    run(host, "true", timeout=30)
 
 
 def tree_files(root: Path, paths: tuple[str, ...] = ()) -> list[str]:
@@ -122,35 +61,87 @@ def tree_tar(root: Path, paths: tuple[str, ...] = ()) -> bytes:
     return buf.getvalue()
 
 
-def _unpack(host: Host, data: bytes, dest: str) -> None:
-    q = shlex.quote(dest)
-    run(host, f"rm -rf {q} && mkdir -p {q} && tar -xzf - -C {q}", stdin=data)
+class SshClient:
+    """SSH and SCP runner bound to one private key file."""
 
+    def __init__(self, key_file: Path) -> None:
+        self.key_file = key_file
 
-def stage_dir(root: Path, host: Host, dest: str) -> None:
-    """Replace ~/dest on host with the git tree at root."""
-    _unpack(host, tree_tar(root), dest)
+    def _options(self) -> list[str]:
+        argv = ["-i", str(self.key_file), "-o", f"User={USER}"]
+        for option in OPTIONS:
+            argv += ["-o", option]
+        return argv
 
+    def ssh_argv(self, host: Host, cmd: str) -> list[str]:
+        """The ssh command line that runs cmd on host."""
+        return ["ssh", *self._options(), host.public_ip, cmd]
 
-def stage_tree(hosts: list[Host]) -> None:
-    """Copy the runtime directories of this repository to ~/bench-rig on each host in parallel."""
-    if not hosts:
-        return
-    data = tree_tar(Path("."), RIG_PATHS)
-    with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
-        list(pool.map(lambda host: _unpack(host, data, RIG_DIR), hosts))
+    def run(self, host: Host, cmd: str, *, timeout: float | None = None, stdin: bytes | None = None) -> str:
+        """Run cmd on host and return its stdout. Raise SshError on a nonzero exit or a timeout."""
+        # Without input the remote command reads /dev/null, so parallel calls do not read the terminal.
+        feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
+        try:
+            proc = subprocess.run(self.ssh_argv(host, cmd), capture_output=True, timeout=timeout, check=False, **feed)
+        except subprocess.TimeoutExpired as exc:
+            raise SshError(f"{host.name}: timeout after {timeout} s: {cmd}") from exc
+        out = proc.stdout.decode(errors="replace")
+        if proc.returncode != 0:
+            err = proc.stderr.decode(errors="replace")
+            # The stderr tail comes last: its last line is the ERROR line of a failed box script.
+            tails = [_tail(text) for text in (out, err) if text.strip()]
+            raise SshError("\n".join([f"{host.name}: exit {proc.returncode}: {cmd}", *tails]))
+        return out
 
+    def run_many(self, jobs: list[tuple[Host, str]], *, timeout: float | None = None) -> list[str | SshError]:
+        """Run the jobs in parallel. Each result is the stdout or the SshError, in job order."""
+        if not jobs:
+            return []
 
-def copy_to(host: Host, local: Path, remote: str) -> None:
-    """Copy a local file or directory to remote with scp."""
-    proc = subprocess.run(["scp", "-qr", *_options(), str(local.resolve()), f"{host.public_ip}:{remote}"], capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise SshError(f"{host.name}: scp {local} failed\n{_tail(proc.stderr.decode(errors='replace'))}")
+        def one(job: tuple[Host, str]) -> str | SshError:
+            try:
+                return self.run(job[0], job[1], timeout=timeout)
+            except SshError as exc:
+                return exc
 
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            return list(pool.map(one, jobs))
 
-def copy_from(host: Host, remote: str, local: Path) -> None:
-    """Copy one remote file to local with scp."""
-    local.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["scp", "-q", *_options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True, check=False)
-    if proc.returncode != 0:
-        raise SshError(f"{host.name}: scp {remote} failed\n{_tail(proc.stderr.decode(errors='replace'))}")
+    def wait_ssh(self, host: Host, *, tries: int = 60, delay_s: float = 5) -> None:
+        """Wait until host accepts ssh. Raise SshError after the last try."""
+        for _ in range(tries - 1):
+            try:
+                self.run(host, "true", timeout=30)
+                return
+            except SshError:
+                time.sleep(delay_s)
+        self.run(host, "true", timeout=30)
+
+    def _unpack(self, host: Host, data: bytes, dest: str) -> None:
+        q = shlex.quote(dest)
+        self.run(host, f"rm -rf {q} && mkdir -p {q} && tar -xzf - -C {q}", stdin=data)
+
+    def stage_dir(self, root: Path, host: Host, dest: str) -> None:
+        """Replace ~/dest on host with the git tree at root."""
+        self._unpack(host, tree_tar(root), dest)
+
+    def stage_tree(self, hosts: list[Host]) -> None:
+        """Copy the runtime directories of this repository to ~/bench-rig on each host in parallel."""
+        if not hosts:
+            return
+        data = tree_tar(Path("."), RIG_PATHS)
+        with ThreadPoolExecutor(max_workers=len(hosts)) as pool:
+            list(pool.map(lambda host: self._unpack(host, data, RIG_DIR), hosts))
+
+    def copy_to(self, host: Host, local: Path, remote: str) -> None:
+        """Copy a local file or directory to remote with scp."""
+        proc = subprocess.run(["scp", "-qr", *self._options(), str(local.resolve()), f"{host.public_ip}:{remote}"], capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise SshError(f"{host.name}: scp {local} failed\n{_tail(proc.stderr.decode(errors='replace'))}")
+
+    def copy_from(self, host: Host, remote: str, local: Path) -> None:
+        """Copy one remote file to local with scp."""
+        local.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(["scp", "-q", *self._options(), f"{host.public_ip}:{remote}", str(local)], capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise SshError(f"{host.name}: scp {remote} failed\n{_tail(proc.stderr.decode(errors='replace'))}")

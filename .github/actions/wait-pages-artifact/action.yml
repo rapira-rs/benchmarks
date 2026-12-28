@@ -1,0 +1,35 @@
+name: Wait for Pages artifact
+description: Poll GitHub run artifacts until the Pages upload is indexed.
+inputs:
+  artifact-name:
+    description: Exact artifact name to wait for.
+    required: true
+  token:
+    description: GitHub token with actions:read permission.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Poll run artifacts
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ARTIFACT_NAME: ${{ inputs.artifact-name }}
+      run: |
+        set -euo pipefail
+        err_file="$RUNNER_TEMP/artifact.err"
+        err=""
+        for _ in $(seq 1 30); do
+          if names=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name' 2>"$err_file"); then
+            err=""
+            if grep -qxF -- "$ARTIFACT_NAME" <<<"$names"; then
+              exit 0
+            fi
+          else
+            err=$(cat "$err_file")
+          fi
+          sleep 1
+        done
+        [ -z "$err" ] || echo "$err" >&2
+        echo "::error::artifact $ARTIFACT_NAME did not appear in the run artifacts list"
+        exit 1

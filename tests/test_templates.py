@@ -1,5 +1,9 @@
 """Tests of the rapira config templates, php.ini, target registry paths, and expected body files."""
 
+import configparser
+import contextlib
+import json
+import sqlite3
 import subprocess
 import tempfile
 import tomllib
@@ -18,21 +22,9 @@ LIB = REPO / "box/lib.sh"
 
 TOML_CASES = [
     {
-        "name": "rapira http worker NTS",
+        "name": "rapira http worker",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "http": {
-                "listen": ":8080",
-                "pool": {"entrypoint": RIG + "/apps/hello/worker.php", "mode": "worker", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira http worker ZTS",
-        "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -42,35 +34,21 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira http dispatcher NTS",
+        "name": "rapira http dispatcher",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
-                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "processes": 32},
+                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "workers": 32},
             },
             "log": {"level": "warn"},
         },
     },
     {
-        "name": "rapira static middleware in front of the hello dispatcher NTS",
+        "name": "rapira static middleware in front of the hello dispatcher",
         "path": "servers/rapira/static.toml.tpl",
-        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "http": {
-                "listen": ":8080",
-                "middleware": ["static"],
-                "static": {"root": RIG + "/apps/hello"},
-                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira static middleware in front of the hello dispatcher ZTS",
-        "path": "servers/rapira/static.toml.tpl",
-        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -82,23 +60,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira grpc NTS",
+        "name": "rapira grpc",
         "path": "servers/rapira/grpc.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "grpc": {
-                "listen": ":8080",
-                "descriptor_set": RIG + "/apps/grpc/bench.binpb",
-                "services": ["bench.v1.EchoService"],
-                "pool": {"entrypoint": RIG + "/apps/grpc/php/dispatcher.php", "mode": "dispatcher", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira grpc ZTS",
-        "path": "servers/rapira/grpc.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "PROCS": "32"},
         "expected": {
             "grpc": {
                 "listen": ":8080",
@@ -110,9 +74,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira web dispatcher ZTS with compress and static middleware",
+        "name": "rapira web dispatcher with compress and static middleware",
         "path": "servers/rapira/web.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "PROCS": "8"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -125,9 +89,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira db dispatcher ZTS with pool env DB_HOST",
+        "name": "rapira db dispatcher with pool env DB_HOST",
         "path": "servers/rapira/db.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/db/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32", "DB_HOST": "10.0.0.4"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/db/dispatcher.php", "MODE": "dispatcher", "PROCS": "32", "DB_HOST": "10.0.0.4"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -142,9 +106,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira http dispatcher ZTS with otel",
+        "name": "rapira http dispatcher with otel",
         "path": "servers/rapira/http-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -155,9 +119,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira web dispatcher ZTS with compress, static, and otel",
+        "name": "rapira web dispatcher with compress, static, and otel",
         "path": "servers/rapira/web-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -171,9 +135,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira grpc ZTS with otel",
+        "name": "rapira grpc with otel",
         "path": "servers/rapira/grpc-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "grpc": {
                 "listen": ":8080",
@@ -266,6 +230,14 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_db_php_handlers_match_expected_bodies(self):
+        schema_sql = (REPO / "apps/db/schema.sql").read_text()
+        create_start = schema_sql.index("CREATE TABLE fortune")
+        section_end = schema_sql.index("\nREVOKE", create_start)
+        with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+            conn.executescript(schema_sql[create_start:section_end])
+            schema_fortunes = dict(conn.execute("SELECT id, message FROM fortune"))
+        self.assertEqual(schema_fortunes, db_fixtures.FORTUNES)
+        rows_json = json.dumps(schema_fortunes)
         php_code = (
             'require "apps/db/common.php";'
             'if (db_clamp_id(0) !== 1 || db_clamp_id(1) !== 1 || db_clamp_id(10001) !== 10000) exit(20);'
@@ -279,27 +251,23 @@ class TemplateTests(unittest.TestCase):
             '};'
             'if (db_handle_world(["world" => $stmt], 1) !== file_get_contents("apps/db/expect/db.json")) exit(23);'
             'if (db_handle_queries(["world" => $stmt], 5, 1) !== file_get_contents("apps/db/expect/queries.json")) exit(24);'
-            '$sql = file_get_contents("apps/db/schema.sql");'
-            'preg_match_all("/\\((\\d+), \'((?:[^\']|\'\')*)\'\\)/", $sql, $m, PREG_SET_ORDER);'
             '$rows = [];'
-            'foreach ($m as $hit) { $rows[(int) $hit[1]] = str_replace("\'\'", "\'", $hit[2]); }'
+            'foreach (json_decode($argv[1], true, 512, JSON_THROW_ON_ERROR) as $k => $v) { $rows[(int) $k] = $v; }'
             'if (count($rows) !== 12) exit(25);'
             'if (db_fortunes_html($rows) !== file_get_contents("apps/db/expect/fortunes.html")) exit(26);'
         )
-        proc = subprocess.run(["php", "-r", php_code], cwd=REPO, capture_output=True, text=True, check=False)
+        proc = subprocess.run(["php", "-r", php_code, "--", rows_json], cwd=REPO, capture_output=True, text=True, check=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_php_ini_settings(self):
-        lines = [
-            line.strip()
-            for line in (REPO / "servers/php.ini").read_text().splitlines()
-            if line.strip() and not line.strip().startswith(";")
-        ]
-        settings = dict(line.split("=", 1) for line in lines)
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read_string("[ini]\n" + (REPO / "servers/php.ini").read_text())
+        settings = parser["ini"]
         self.assertEqual(settings["opcache.enable"], "1")
         self.assertEqual(settings["opcache.enable_cli"], "1")
         self.assertEqual(settings["opcache.validate_timestamps"], "0")
         self.assertEqual(settings["opcache.memory_consumption"], "256")
+        self.assertEqual(settings["opcache.jit"], "disable")
         self.assertEqual(settings["display_errors"], "0")
         self.assertEqual(settings["log_errors"], "1")
 

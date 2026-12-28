@@ -1,8 +1,8 @@
 """Build and write the run file."""
 
-import json
 from pathlib import Path
 
+from rig import write_json_atomic
 from rig.summary import summarize
 
 SCHEMA = "rapira-bench-run/4"
@@ -78,6 +78,4 @@ class RunFile:
 
     def write(self, path: Path) -> None:
         """Replace the saved document after the JSON write completes."""
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.doc, indent=1, sort_keys=False) + "\n")
-        temporary.replace(path)
+        write_json_atomic(path, self.doc, indent=1, sort_keys=False)

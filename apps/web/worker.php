@@ -28,13 +28,20 @@ $handler = static function (): void {
                 return;
             }
             $bytes = 0;
-            $crc = '';
+            $hash = hash_init('crc32b');
             $files = 0;
             foreach ($_FILES as $file) {
+                if (($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+                    http_response_code(400);
+                    header('Content-Type: text/plain');
+                    echo "upload failed\n";
+                    return;
+                }
                 $files++;
                 $bytes += (int) filesize($file['tmp_name']);
-                $crc = (string) hash_file('crc32b', $file['tmp_name']);
+                hash_update_file($hash, $file['tmp_name']);
             }
+            $crc = hash_final($hash);
             header('Content-Type: application/json');
             echo web_upload_summary(count($_POST), $files, $bytes, $crc);
             return;
