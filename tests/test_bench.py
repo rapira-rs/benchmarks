@@ -127,7 +127,8 @@ def window_counter(busy_step, total_step, extra=""):
 
 def replies(overrides):
     table = {
-        ("*", FACTS): "kernel=6.17.1\ninstance_id=1234567890123456789\nzone=europe-west4-a\nwrk2=44a94c17d8e6a0bac8559b53da76848e430cb7a7\nh2load=h2load nghttp2/1.68.0\n",
+        ("*", FACTS): "kernel=6.17.1\ninstance_id=1234567890123456789\nzone=europe-west4-a\n",
+        ("*", "cat /opt/bench/loader.json"): json.dumps({"wrk2_commit": "44a94c17d8e6a0bac8559b53da76848e430cb7a7", "h2load_version": "h2load nghttp2/1.68.0"}),
         # target.sh start TAG ...: the rendered config has the cell key as its tag.
         ("server", START): lambda cmd: f"config=/opt/bench/run/{shlex.split(cmd)[3]}.toml\npid=100\n",
         ("server", PIDS): "101 102\n4096\n",
@@ -695,13 +696,13 @@ class RunSuiteTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             boxes = FakeBoxes(replies({}))
             path = bench(boxes, Path(tmp), [WORKER])
-            expected = ["facts"] * 3 + CELL * 4
+            expected = ["facts"] * 3 + ["cat /opt/bench/loader.json"] * 2 + CELL * 4
             self.assertEqual([label(cmd) for _, cmd in boxes.calls], expected)
-            self.assertEqual(boxes.calls[3], ("server", "bash bench-rig/box/target.sh start r1-base-rate-hello-rapira-worker 8 /opt/bench/rapira/base-0f0f0f0 worker @RIG@/apps/hello/worker.php"))
+            self.assertEqual(boxes.calls[5], ("server", "bash bench-rig/box/target.sh start r1-base-rate-hello-rapira-worker 8 /opt/bench/rapira/base-0f0f0f0 worker @RIG@/apps/hello/worker.php"))
             # probe.sh resolves a relative expect file under the staged rig.
-            self.assertEqual(shlex.split(boxes.calls[5][1]), ["bash", "bench-rig/box/probe.sh", URL, "apps/hello/expect.txt", "http1"])
+            self.assertEqual(shlex.split(boxes.calls[7][1]), ["bash", "bench-rig/box/probe.sh", URL, "apps/hello/expect.txt", "http1"])
             # 125000 req/s per loader, 4 threads, 1000 / 2 = 500 connections, 10 s warm-up, 60 s window.
-            self.assertEqual(shlex.split(boxes.calls[7][1])[4:], ["125000", "4", "500", "10", "60", URL])
+            self.assertEqual(shlex.split(boxes.calls[9][1])[4:], ["125000", "4", "500", "10", "60", URL])
             raw = path.parent / "raw" / "r1-base-rate-hello-rapira-worker"
             self.assertEqual(sorted(p.name for p in raw.iterdir()), ["config.toml", "load-loader-1.txt", "load-loader-2.txt", "server.log", "snapshots.txt"])
             self.assertEqual(boxes.copies, [
@@ -1092,9 +1093,10 @@ class BenchCommandTest(unittest.TestCase):
                     return path
 
                 stderr = io.StringIO()
+                fake_client = mock.Mock()
+                fake_client.run.side_effect = boxes.run
                 with mock.patch("rig.__main__.from_terraform", return_value=RIG), \
-                        mock.patch("rig.__main__.ssh.wait_ssh"), mock.patch("rig.__main__.ssh.stage_tree"), \
-                        mock.patch("rig.__main__.ssh.run", side_effect=boxes.run), \
+                        mock.patch("rig.rig.Rig.ssh", return_value=fake_client), \
                         mock.patch("rig.__main__.server_versions", return_value={}), \
                         mock.patch("rig.__main__.app_hashes", return_value={}), \
                         mock.patch("rig.__main__.run_suite", side_effect=fake_run_suite), \

@@ -13,8 +13,8 @@ use Rapira\Exception\RapiraThrowable;
 use Rapira\Http\Exchange;
 use Rapira\LogLevel;
 
-// 32 pooled Fibers and pre-opened PG connections per worker (8 workers = 256 PG connections, < 509 max_connections and < 1024 FD_SETSIZE).
-const DB_FIBER_CONCURRENCY = 32;
+// Default 32 pooled Fibers and pre-opened PG connections per worker (8 workers = 256 PG connections, < 509 max_connections and < 1024 FD_SETSIZE).
+const DB_FIBER_DEFAULT_CONCURRENCY = 32;
 const DB_FIBER_POLL_TIMEOUT_US = 1_000;
 
 /**
@@ -26,16 +26,16 @@ function db_pg_open(string $host): array
 {
     $escaped = str_replace(['\\', "'"], ['\\\\', "\\'"], $host);
     $conn = pg_connect(
-        "host='{$escaped}' port=5432 dbname=bench user=bench password=rapirabench",
+        "host='{$escaped}' port=5432 dbname=" . DB_NAME . ' user=' . DB_USER . ' password=' . DB_PASS,
         PGSQL_CONNECT_FORCE_NEW,
     );
     if ($conn === false) {
         throw new \RuntimeException("pg_connect failed for host {$host}");
     }
-    if (pg_prepare($conn, 'world', 'SELECT id, randomnumber FROM world WHERE id = $1') === false) {
+    if (pg_prepare($conn, 'world', DB_SQL_WORLD . '$1') === false) {
         throw new \RuntimeException('pg_prepare(world) failed: ' . pg_last_error($conn));
     }
-    if (pg_prepare($conn, 'fortunes', 'SELECT id, message FROM fortune') === false) {
+    if (pg_prepare($conn, 'fortunes', DB_SQL_FORTUNES) === false) {
         throw new \RuntimeException('pg_prepare(fortunes) failed: ' . pg_last_error($conn));
     }
     $sock = pg_socket($conn);
@@ -86,6 +86,9 @@ function db_pg_execute(\PgSql\Connection $conn, mixed $sock, string $stmt, array
         $res = $next;
     }
     if ($res === false || pg_result_status($res) !== PGSQL_TUPLES_OK) {
+        if ($res !== false) {
+            pg_free_result($res);
+        }
         throw new \RuntimeException('pg_get_result failed: ' . pg_last_error($conn));
     }
     return $res;
@@ -190,10 +193,15 @@ function db_fiber_handle(Exchange $ex, \PgSql\Connection $conn, mixed $sock): vo
 /** @var \Rapira\Http\HttpDispatcher $d */
 $d = \Rapira\get_dispatcher();
 $host = getenv('BENCH_DB_HOST') ?: '127.0.0.1';
+$rawConcurrency = getenv('BENCH_DB_FIBER_CONCURRENCY');
+$concurrency = $rawConcurrency !== false && $rawConcurrency !== '' ? (int) $rawConcurrency : DB_FIBER_DEFAULT_CONCURRENCY;
+if ($concurrency < 1) {
+    throw new \RuntimeException("BENCH_DB_FIBER_CONCURRENCY must be at least 1, got {$rawConcurrency}");
+}
 
 /** @var list<\Fiber> $idle */
 $idle = [];
-for ($i = 0; $i < DB_FIBER_CONCURRENCY; $i++) {
+for ($i = 0; $i < $concurrency; $i++) {
     ['conn' => $conn, 'sock' => $sock] = db_pg_open($host);
     $fiber = new \Fiber(static function () use ($host, $conn, $sock): void {
         while (true) {
@@ -287,7 +295,7 @@ while (true) {
     if ($ready === false) {
         $err = error_get_last();
         error_clear_last();
-        if ($err !== null && str_contains($err['message'], '[4]')) {
+        if ($err !== null && (str_contains($err['message'], '[4]:') || str_contains($err['message'], 'Interrupted system call'))) {
             // Interrupted system call (EINTR) on signal delivery; retry and check ClosedException.
             continue;
         }

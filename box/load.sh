@@ -14,7 +14,7 @@
 # A relative SCRIPT or BODY_FILE is a path in the staged rig directory.
 set -euo pipefail
 
-RIG=$(cd "$(dirname "$0")/.." && pwd)
+RIG=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 HELPER=$RIG/box/helper.py
 
 usage() {
@@ -54,6 +54,10 @@ run_wrk2() {
 run_h2load() {
   [ $# -eq 9 ] || usage
   local epoch=$1 rate=$2 threads=$3 conns=$4 streams=$5 warmup=$6 duration=$7 url=$8 body
+  if [ "$conns" -lt 1 ] || [ "$rate" -lt "$conns" ] || [ $((rate % conns)) -ne 0 ]; then
+    echo "ERROR: h2load rate $rate must be a positive multiple of conns $conns" >&2
+    exit 2
+  fi
   body=$(rig_path "$9")
   late_ms=$(python3 "$HELPER" wait-epoch "$epoch")
   # The RESULT line comes from the per-request log, so a failed h2load leaves no RESULT line.
@@ -72,7 +76,7 @@ log=$(mktemp)
 trap 'rm -f "$out" "$log"' EXIT
 late_ms=0
 # The soft limit of the ssh session is the box default until the next login; 1000 connections need more.
-ulimit -n 65536
+ulimit -n 65536 2>/dev/null || true
 
 case $tool in
 wrk) run_wrk "$@" ;;

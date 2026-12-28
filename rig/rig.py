@@ -6,8 +6,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from rig import ssh
-from rig.ssh import Host, SshError
+from rig.ssh import RIG_DIR, Host, SshClient, SshError
 
 
 @dataclass(frozen=True)
@@ -27,9 +26,12 @@ class Rig:
     def hosts(self) -> list[Host]:
         return [self.server, *self.loaders, *([self.db] if self.db is not None else [])]
 
+    def ssh(self) -> SshClient:
+        return SshClient(self.key_file)
+
 
 def from_terraform(tf_dir: Path) -> Rig:
-    """Read the rig from `terraform output -json` and select its key for ssh."""
+    """Read the rig from `terraform output -json`."""
     proc = subprocess.run(["terraform", f"-chdir={tf_dir}", "output", "-json"], capture_output=True, text=True, check=False)
     outputs = json.loads(proc.stdout or "{}") if proc.returncode == 0 else {}
     if "server_public_ip" not in outputs:
@@ -46,7 +48,6 @@ def from_terraform(tf_dir: Path) -> Rig:
     db_private = value.get("db_private_ip") or ""
     db = Host("db", db_public, db_private) if db_public and db_private else None
     db_type = (value.get("db_machine_type") or "") if db is not None else ""
-    ssh.set_key(key_file)
     return Rig(
         server=Host("server", value["server_public_ip"], value["server_private_ip"]),
         loaders=loaders,
@@ -61,16 +62,16 @@ def from_terraform(tf_dir: Path) -> Rig:
     )
 
 
-def stage_pgo_profile(server: Host, pgo_profile: Path) -> str:
+def stage_pgo_profile(server: Host, pgo_profile: Path, client: SshClient) -> str:
     """Copy a local PGO profdata file and optional sibling pgo.json to the server."""
     if not pgo_profile.is_file():
         raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     resolved = pgo_profile.resolve()
-    ssh.run(server, "rm -rf pgo-profile && mkdir -p pgo-profile")
-    ssh.copy_to(server, resolved, "pgo-profile/merged.profdata")
+    client.run(server, "rm -rf pgo-profile && mkdir -p pgo-profile")
+    client.copy_to(server, resolved, "pgo-profile/merged.profdata")
     sibling = resolved.with_name("pgo.json")
     if sibling.is_file():
-        ssh.copy_to(server, sibling, "pgo-profile/pgo.json")
+        client.copy_to(server, sibling, "pgo-profile/pgo.json")
     return "pgo-profile/merged.profdata"
 
 
@@ -81,33 +82,35 @@ def provision(
     nightly_dir: Path | None = None,
     base_dir: Path | None = None,
     pgo_profile: Path | None = None,
+    client: SshClient | None = None,
 ) -> None:
     """Prepare every box, stage the tree, and run the provisioning scripts in parallel."""
     if pgo_profile is not None and not pgo_profile.is_file():
         raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
+    ssh_client = client if client is not None else rig.ssh()
     for host in rig.hosts:
-        ssh.wait_ssh(host)
+        ssh_client.wait_ssh(host)
     wait_boot = "if command -v cloud-init >/dev/null; then sudo cloud-init status --wait >/dev/null; fi"
-    for result in ssh.run_many([(host, wait_boot) for host in rig.hosts]):
+    for result in ssh_client.run_many([(host, wait_boot) for host in rig.hosts]):
         if isinstance(result, SshError):
             raise result
-    ssh.stage_tree(rig.hosts)
+    ssh_client.stage_tree(rig.hosts)
     if nightly_dir is not None:
-        ssh.run(rig.server, "rm -rf nightly")
-        ssh.copy_to(rig.server, nightly_dir, "nightly")
+        ssh_client.run(rig.server, "rm -rf nightly")
+        ssh_client.copy_to(rig.server, nightly_dir, "nightly")
         server_env = {**server_env, "NIGHTLY_DIR": "nightly"}
     if base_dir is not None:
-        ssh.run(rig.server, "rm -rf base")
-        ssh.copy_to(rig.server, base_dir, "base")
+        ssh_client.run(rig.server, "rm -rf base")
+        ssh_client.copy_to(rig.server, base_dir, "base")
         server_env = {**server_env, "BASE_DIR": "base"}
     if pgo_profile is not None:
-        server_env = {**server_env, "PGO_PROFILE": stage_pgo_profile(rig.server, pgo_profile)}
+        server_env = {**server_env, "PGO_PROFILE": stage_pgo_profile(rig.server, pgo_profile, ssh_client)}
     print(f"==> provisioning {len(rig.hosts)} boxes")
     env = " ".join(f"{name}={shlex.quote(value)}" for name, value in server_env.items())
-    jobs = [(rig.server, f"{env} bash {ssh.RIG_DIR}/box/provision-server.sh")]
-    jobs += [(loader, f"bash {ssh.RIG_DIR}/box/provision-loader.sh") for loader in rig.loaders]
+    jobs = [(rig.server, f"{env} bash {RIG_DIR}/box/provision-server.sh")]
+    jobs += [(loader, f"bash {RIG_DIR}/box/provision-loader.sh") for loader in rig.loaders]
     if rig.db is not None:
-        jobs.append((rig.db, f"bash {ssh.RIG_DIR}/box/provision-db.sh"))
-    failed = [result for result in ssh.run_many(jobs) if isinstance(result, SshError)]
+        jobs.append((rig.db, f"bash {RIG_DIR}/box/provision-db.sh"))
+    failed = [result for result in ssh_client.run_many(jobs) if isinstance(result, SshError)]
     if failed:
         raise SshError("provisioning failed; the rig still bills, fix and rerun 'make provision' or run 'make down'\n" + "\n".join(str(exc) for exc in failed))

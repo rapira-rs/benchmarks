@@ -10,6 +10,8 @@ application/x-protobuf payload over persistent HTTP/1.1 connections, and prints
 total received POST and byte counts on shutdown.
 """
 
+import os
+import select
 import signal
 import sys
 import threading
@@ -60,6 +62,7 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
     """HTTP/1.1 handler that answers GET health probes and drains OTLP POST bodies."""
 
     protocol_version = "HTTP/1.1"
+    timeout = 30
 
     def log_message(self, _format: str, *_args: object) -> None:
         pass
@@ -103,7 +106,8 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
 
     def _drain_body(self) -> int:
         transfer_encoding = self.headers.get("Transfer-Encoding", "")
-        if "chunked" in transfer_encoding.lower():
+        encodings = [tok.strip().lower() for tok in transfer_encoding.split(",") if tok.strip()]
+        if "chunked" in encodings:
             return self._drain_chunked()
         raw_length = self.headers.get("Content-Length", "0")
         length = int(raw_length.strip())
@@ -111,8 +115,17 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
             raise ValueError("negative content length")
         return self._drain_exact(length)
 
+    def _send_empty(self, status: int) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self) -> None:
         try:
+            path = self.path.split("?", 1)[0]
+            if path != "/healthz":
+                self._send_empty(404)
+                return
             body = b"ok"
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -124,6 +137,14 @@ class OtelSinkHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         try:
+            path = self.path.split("?", 1)[0]
+            if path != "/v1/traces":
+                self.close_connection = True
+                self.send_response(404)
+                self.send_header("Connection", "close")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             try:
                 byte_count = self._drain_body()
             except ValueError:
@@ -156,10 +177,15 @@ def main(argv: list[str] | None = None) -> int:
     port = int(args[1]) if len(args) == 2 else DEFAULT_PORT
 
     server = create_server(host, port)
-    stop_event = threading.Event()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
 
     def request_stop(_signum: int, _frame: object) -> None:
-        stop_event.set()
+        try:
+            os.write(wake_w, b"\x00")
+        except BlockingIOError:
+            pass
 
     signal.signal(signal.SIGINT, request_stop)
     signal.signal(signal.SIGTERM, request_stop)
@@ -167,11 +193,19 @@ def main(argv: list[str] | None = None) -> int:
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     thread.start()
     try:
-        stop_event.wait()
+        while True:
+            try:
+                readable, _, _ = select.select([wake_r], [], [])
+            except InterruptedError:
+                continue
+            if readable:
+                break
     finally:
         server.shutdown()
         thread.join(timeout=5)
         server.server_close()
+        os.close(wake_r)
+        os.close(wake_w)
     print(f"posts={server.posts} bytes={server.bytes_received}", flush=True)
     return 0
 

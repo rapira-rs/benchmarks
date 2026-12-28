@@ -6,7 +6,6 @@ import subprocess
 import tarfile
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -301,7 +300,7 @@ class FromTerraformTest(unittest.TestCase):
                 if case["key"]:
                     (tf_dir / "rig-key.pem").write_text("key")
                 done = subprocess.CompletedProcess([], case["returncode"], stdout=case["stdout"], stderr="")
-                with mock.patch("rig.rig.subprocess.run", return_value=done), mock.patch("rig.rig.ssh.set_key") as set_key:
+                with mock.patch("rig.rig.subprocess.run", return_value=done):
                     if case["error"]:
                         with self.assertRaisesRegex(RuntimeError, case["error"]):
                             rigmod.from_terraform(tf_dir)
@@ -316,10 +315,13 @@ class FromTerraformTest(unittest.TestCase):
                     ("c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", "rapira-bench", "europe-west4-a"),
                 )
                 self.assertEqual(rig.key_file, tf_dir / "rig-key.pem")
-                set_key.assert_called_once_with(tf_dir / "rig-key.pem")
+                self.assertEqual(rig.ssh().key_file, tf_dir / "rig-key.pem")
 
 
 class SshTest(unittest.TestCase):
+    def setUp(self):
+        self.client = ssh.SshClient(Path("terraform/rig-key.pem"))
+
     def test_run(self):
         for case in RUN_CASES:
             with self.subTest(name=case["name"]):
@@ -331,10 +333,10 @@ class SshTest(unittest.TestCase):
                 with patch:
                     if case["error"]:
                         with self.assertRaises(SshError) as caught:
-                            ssh.run(LOADER_1, "nproc", timeout=5)
+                            self.client.run(LOADER_1, "nproc", timeout=5)
                         self.assertEqual(str(caught.exception), case["error"])
                     else:
-                        self.assertEqual(ssh.run(LOADER_1, "nproc", timeout=5), case["result"])
+                        self.assertEqual(self.client.run(LOADER_1, "nproc", timeout=5), case["result"])
 
     def test_run_many_keeps_job_order_and_errors(self):
         failure = SshError("loader-1: exit 1: nproc")
@@ -344,9 +346,10 @@ class SshTest(unittest.TestCase):
                 raise failure
             return host.name
 
-        with mock.patch("rig.ssh.run", side_effect=fake_run):
-            results = ssh.run_many([(SERVER, "nproc"), (LOADER_1, "nproc"), (LOADER_2, "nproc")])
+        with mock.patch.object(self.client, "run", side_effect=fake_run):
+            results = self.client.run_many([(SERVER, "nproc"), (LOADER_1, "nproc"), (LOADER_2, "nproc")])
         self.assertEqual(results, ["server", failure, "loader-2"])
+        self.assertEqual(self.client.run_many([]), [])
 
     def test_tree_files_skip_ignored_and_deleted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -377,24 +380,15 @@ class SshTest(unittest.TestCase):
             self.assertEqual(names, ["apps/hello/worker.php", "box/lib.sh", "loader/wrk2-report.lua", "servers/php.ini"])
 
     def test_stage_tree_uploads_hosts_in_parallel(self):
-        active = 0
-        peak = 0
-        lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=2)
 
         def fake_unpack(host, data, dest):
-            nonlocal active, peak
-            with lock:
-                active += 1
-                peak = max(peak, active)
-            time.sleep(0.05)
-            with lock:
-                active -= 1
+            barrier.wait()
 
         with mock.patch("rig.ssh.tree_tar", return_value=b"tar") as tree_tar, \
-                mock.patch("rig.ssh._unpack", side_effect=fake_unpack):
-            ssh.stage_tree([SERVER, LOADER_1, LOADER_2])
+                mock.patch.object(self.client, "_unpack", side_effect=fake_unpack):
+            self.client.stage_tree([SERVER, LOADER_1])
         tree_tar.assert_called_once_with(Path("."), ssh.RIG_PATHS)
-        self.assertGreaterEqual(peak, 2)
 
 
 class CheckCommandTest(unittest.TestCase):
@@ -537,10 +531,11 @@ class ProvisionTest(unittest.TestCase):
                 return real_run(["cp", "-r", argv[-2], str(homes["server"] / remote)], **kwargs)
 
             commands = []
-            with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                    mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs: commands.extend(jobs) or [""] * len(jobs)), \
+            client = rig.ssh()
+            with mock.patch.object(client, "wait_ssh"), mock.patch.object(client, "stage_tree"), \
+                    mock.patch.object(client, "run_many", side_effect=lambda jobs: commands.extend(jobs) or [""] * len(jobs)), \
                     mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
-                rigmod.provision(rig, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured)
+                rigmod.provision(rig, server_env={"NIGHTLY": "abc1234"}, nightly_dir=captured, client=client)
             self.assertEqual((homes["server"] / "nightly/archive.tar.gz").read_bytes(), b"captured archive")
             self.assertFalse((homes["server"] / "nightly/stale").exists())
             self.assertEqual(list(homes["loader-1"].iterdir()), [])
@@ -578,10 +573,11 @@ class ProvisionTest(unittest.TestCase):
                     return _real_run(["cp", "-r", argv[-2], str(_homes["server"] / remote)], **kwargs)
 
                 commands = []
-                with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                        mock.patch("rig.rig.ssh.run_many", side_effect=lambda jobs, _commands=commands: _commands.extend(jobs) or [""] * len(jobs)), \
+                client = rig.ssh()
+                with mock.patch.object(client, "wait_ssh"), mock.patch.object(client, "stage_tree"), \
+                        mock.patch.object(client, "run_many", side_effect=lambda jobs, _commands=commands: _commands.extend(jobs) or [""] * len(jobs)), \
                         mock.patch("rig.ssh.subprocess.run", side_effect=local_transfer):
-                    rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=profdata)
+                    rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=profdata, client=client)
                 self.assertEqual((homes["server"] / "pgo-profile/merged.profdata").read_bytes(), b"local-profdata")
                 self.assertFalse((homes["server"] / "pgo-profile/stale").exists())
                 self.assertEqual((homes["server"] / "pgo-profile/pgo.json").exists(), case["with_sibling"])
@@ -591,9 +587,10 @@ class ProvisionTest(unittest.TestCase):
 
     def test_missing_pgo_profile_fails_before_ssh(self):
         rig = Rig(SERVER, (LOADER_1,), "c3d-highcpu-16", "c3d-highcpu-8", "fedora-cloud/fedora-cloud-44-20261115-0-x86-64", Path("k"), "rapira-bench", "europe-west4-a")
-        with mock.patch("rig.rig.ssh.wait_ssh") as wait_ssh, self.assertRaisesRegex(ValueError, "does not exist"):
-            rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=Path("/nonexistent/merged.profdata"))
-        wait_ssh.assert_not_called()
+        client = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            rigmod.provision(rig, server_env={"REF": "main", "PGO": "1"}, pgo_profile=Path("/nonexistent/merged.profdata"), client=client)
+        client.wait_ssh.assert_not_called()
 
     def test_provision(self):
         for case in PROVISION_CASES:
@@ -611,13 +608,13 @@ class ProvisionTest(unittest.TestCase):
                         return _results
                     return ["" for _ in batch]
 
-                with mock.patch("rig.rig.ssh.wait_ssh"), mock.patch("rig.rig.ssh.stage_tree"), \
-                        mock.patch("rig.rig.ssh.run_many", side_effect=fake_run_many):
-                    if case["error"]:
-                        with self.assertRaisesRegex(SshError, case["error"]):
-                            rigmod.provision(rig, server_env=case["env"])
-                    else:
-                        rigmod.provision(rig, server_env=case["env"])
+                client = mock.Mock()
+                client.run_many.side_effect = fake_run_many
+                if case["error"]:
+                    with self.assertRaisesRegex(SshError, case["error"]):
+                        rigmod.provision(rig, server_env=case["env"], client=client)
+                else:
+                    rigmod.provision(rig, server_env=case["env"], client=client)
                 expected_jobs = [
                     ("server", case["server_cmd"]),
                     ("loader-1", "bash bench-rig/box/provision-loader.sh"),

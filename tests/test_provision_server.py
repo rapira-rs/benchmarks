@@ -9,6 +9,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from box import helper
 
@@ -554,14 +555,15 @@ ensure_php_zts
                 def fetch(_url, *, _payload=payload):
                     return _payload
 
-                if case["error"]:
-                    with self.assertRaisesRegex(ValueError, case["error"]):
-                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch)
-                else:
-                    self.assertEqual(
-                        helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"], fetch_json=fetch),
-                        case["expected"],
-                    )
+                with mock.patch("box.helper._fetch_github_json", side_effect=fetch):
+                    if case["error"]:
+                        with self.assertRaisesRegex(ValueError, case["error"]):
+                            helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"])
+                    else:
+                        self.assertEqual(
+                            helper.find_asset("rapira-rs/rapira", "nightly", "abc1234", case["php_minor"]),
+                            case["expected"],
+                        )
 
     def test_write_meta_preserves_existing_role_and_server_rustflags(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -631,7 +633,7 @@ echo "PHP 8.6.1 (cli) (ZTS)"
 EOF
   chmod 0755 "$PHP_ZTS_PREFIX/bin/php"
 }
-build_one() { printf '%s\n' "$2" > "$HOME/built-sha"; }
+build_one() { ensure_php_zts; printf '%s\n' "$2" > "$HOME/built-sha"; }
 record_version() { printf '%s=%s\n' "$1" "$2" > "$HOME/recorded-version"; }
 write_meta() { return 0; }
 build_server

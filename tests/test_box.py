@@ -255,12 +255,11 @@ LIFECYCLE_CASES = [
         "stub_only": True,
     },
     {
-        # The NTS baseline build runs forked worker processes with processes = 2.
-        "name": "rapira NTS worker from the base build dir",
+        # Stubs run worker threads matching ZTS Rapira.
+        "name": "rapira worker from the base build dir",
         "bindir": "base-abc1234",
-        "zts": False,
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "processes = 2"]},
+        "configs": {"toml": ['listen = ":8080"', f'entrypoint = "{RIG}/apps/hello/worker.php"', 'mode = "worker"', "workers = 2"]},
         "probe": HELLO,
         "workers": PROCS,
         "stub_only": True,
@@ -309,18 +308,8 @@ LIFECYCLE_CASES = [
 
 FAIL_CASES = [
     {
-        "name": "rapira ZTS worker thread count differs",
+        "name": "rapira worker thread count differs",
         "bindir": "abc1234",
-        "args": ["worker", "@RIG@/apps/hello/worker.php"],
-        "env": {"BOX_STUB_SHORT": "1"},
-        "hold_before": None,
-        "error": "rapira has 1 workers, expected 2",
-        "stub_started": True,
-        "stub_only": True,
-    },
-    {
-        "name": "rapira NTS worker process count differs",
-        "bindir": "base-abc1234",
         "args": ["worker", "@RIG@/apps/hello/worker.php"],
         "env": {"BOX_STUB_SHORT": "1"},
         "hold_before": None,
@@ -428,10 +417,6 @@ class BoxLifecycleTests(unittest.TestCase):
                 (BENCH / "rapira" / name / "bin").mkdir(parents=True)
                 binary = BENCH / "rapira" / name / "bin/rapira"
                 shutil.copy2(os.path.realpath("/usr/bin/python3"), binary)
-                if not name.startswith("base-"):
-                    # Mark the non-base stub as ZTS so target.sh selects workers and worker thread checks.
-                    with binary.open("ab") as handle:
-                        handle.write(b"\x00php_tsrm_startup_ex\x00")
         (BENCH / "apps/grpc/vendor").mkdir(parents=True)
         (BENCH / "apps/grpc/vendor/autoload.php").write_text("<?php\n")
 
@@ -503,12 +488,9 @@ class BoxLifecycleTests(unittest.TestCase):
                 workers = [int(value) for value in inspected.stdout.splitlines()[0].split()]
                 self.assertEqual(case["workers"], len(workers))
                 children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True, check=False).stdout.split()
-                if case["zts"]:
-                    self.assertEqual([], children)
-                    for tid in workers:
-                        self.assertTrue(Path(f"/proc/{pid}/task/{tid}/comm").is_file())
-                else:
-                    self.assertEqual(sorted(int(value) for value in children), sorted(workers))
+                self.assertEqual([], children)
+                for tid in workers:
+                    self.assertTrue(Path(f"/proc/{pid}/task/{tid}/comm").is_file())
                 log_bytes = sum(path.stat().st_size for path in (BENCH / "log").glob(f"{TAG}.*.log"))
                 self.assertEqual(log_bytes, int(inspected.stdout.splitlines()[1]))
                 memory = self.target("mem", TAG)

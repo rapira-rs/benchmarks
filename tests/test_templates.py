@@ -18,21 +18,9 @@ LIB = REPO / "box/lib.sh"
 
 TOML_CASES = [
     {
-        "name": "rapira http worker NTS",
+        "name": "rapira http worker",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "http": {
-                "listen": ":8080",
-                "pool": {"entrypoint": RIG + "/apps/hello/worker.php", "mode": "worker", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira http worker ZTS",
-        "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/worker.php", "MODE": "worker", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -42,35 +30,21 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira http dispatcher NTS",
+        "name": "rapira http dispatcher",
         "path": "servers/rapira/http.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
-                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "processes": 32},
+                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "workers": 32},
             },
             "log": {"level": "warn"},
         },
     },
     {
-        "name": "rapira static middleware in front of the hello dispatcher NTS",
+        "name": "rapira static middleware in front of the hello dispatcher",
         "path": "servers/rapira/static.toml.tpl",
-        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "http": {
-                "listen": ":8080",
-                "middleware": ["static"],
-                "static": {"root": RIG + "/apps/hello"},
-                "pool": {"entrypoint": RIG + "/apps/hello/dispatcher.php", "mode": "dispatcher", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira static middleware in front of the hello dispatcher ZTS",
-        "path": "servers/rapira/static.toml.tpl",
-        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "ROOT": RIG + "/apps/hello", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "32"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -82,23 +56,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira grpc NTS",
+        "name": "rapira grpc",
         "path": "servers/rapira/grpc.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "processes", "PROCS": "32"},
-        "expected": {
-            "grpc": {
-                "listen": ":8080",
-                "descriptor_set": RIG + "/apps/grpc/bench.binpb",
-                "services": ["bench.v1.EchoService"],
-                "pool": {"entrypoint": RIG + "/apps/grpc/php/dispatcher.php", "mode": "dispatcher", "processes": 32},
-            },
-            "log": {"level": "warn"},
-        },
-    },
-    {
-        "name": "rapira grpc ZTS",
-        "path": "servers/rapira/grpc.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "32"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "PROCS": "32"},
         "expected": {
             "grpc": {
                 "listen": ":8080",
@@ -110,9 +70,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira web dispatcher ZTS with compress and static middleware",
+        "name": "rapira web dispatcher with compress and static middleware",
         "path": "servers/rapira/web.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "PROCS": "8"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -125,9 +85,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira db dispatcher ZTS with pool env DB_HOST",
+        "name": "rapira db dispatcher with pool env DB_HOST",
         "path": "servers/rapira/db.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/db/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "32", "DB_HOST": "10.0.0.4"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/db/dispatcher.php", "MODE": "dispatcher", "PROCS": "32", "DB_HOST": "10.0.0.4"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -142,9 +102,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira http dispatcher ZTS with otel",
+        "name": "rapira http dispatcher with otel",
         "path": "servers/rapira/http-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "ENTRY": RIG + "/apps/hello/dispatcher.php", "MODE": "dispatcher", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -155,9 +115,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira web dispatcher ZTS with compress, static, and otel",
+        "name": "rapira web dispatcher with compress, static, and otel",
         "path": "servers/rapira/web-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/web/dispatcher.php", "MODE": "dispatcher", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "http": {
                 "listen": ":8080",
@@ -171,9 +131,9 @@ TOML_CASES = [
         },
     },
     {
-        "name": "rapira grpc ZTS with otel",
+        "name": "rapira grpc with otel",
         "path": "servers/rapira/grpc-otel.toml.tpl",
-        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "POOL_KEY": "workers", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
+        "values": {"LISTEN": ":8080", "RIG": RIG, "ENTRY": RIG + "/apps/grpc/php/dispatcher.php", "PROCS": "8", "OTEL_ENDPOINT": "http://127.0.0.1:4318"},
         "expected": {
             "grpc": {
                 "listen": ":8080",

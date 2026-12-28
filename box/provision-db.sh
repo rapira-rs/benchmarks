@@ -14,16 +14,9 @@ DB_NAME=bench
 DB_PASS=rapirabench
 
 system_knobs() {
-  sudo tee /etc/sysctl.d/90-rapira-bench.conf >/dev/null <<'CONF'
-net.core.somaxconn = 65535
-CONF
-  sudo sysctl -q -p /etc/sysctl.d/90-rapira-bench.conf
-  sudo tee /etc/security/limits.d/90-rapira-bench.conf >/dev/null <<'CONF'
-fedora soft nofile 1048576
-fedora hard nofile 1048576
-postgres soft nofile 1048576
-postgres hard nofile 1048576
-CONF
+  apply_system_knobs \
+    'net.core.somaxconn = 65535' \
+    $'fedora soft nofile 1048576\nfedora hard nofile 1048576\npostgres soft nofile 1048576\npostgres hard nofile 1048576'
 }
 
 configure_postgres() {
@@ -82,7 +75,9 @@ BEGIN
 END
 \$\$;
 SQL
-  if ! (cd / && sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'") | grep -q '^1$'; then
+  local db_exists
+  db_exists=$(cd / && sudo -u postgres psql -tAc "SELECT 1 FROM pg_database WHERE datname = '$DB_NAME'")
+  if [ "$db_exists" != 1 ]; then
     (cd / && sudo -u postgres createdb "$DB_NAME")
   fi
   (cd / && sudo -u postgres psql -v ON_ERROR_STOP=1 -d "$DB_NAME") <"$schema"

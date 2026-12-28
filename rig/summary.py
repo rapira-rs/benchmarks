@@ -1,14 +1,20 @@
 """The paired-delta summary of one run: per target and measure, the paired deltas of the new build against the base build."""
 
 import statistics
+from fractions import Fraction
 
 MEASURES = ("capacity", "p99", "rss", "pss")
 
 # The stage kind of the cells that give each measure.
 MEASURE_STAGE = {"capacity": "cap", "p99": "rate", "rss": "rate", "pss": "rate"}
 TRANSPORT_ERROR_KEYS = ("connect", "read", "write", "timeout")
-# Capacity cells allow up to 0.1% status errors (for example one cancelled h2load stream at window end).
-CAP_STATUS_ERROR_RATIO = 0.001
+# Capacity cells allow up to 0.1% (1/1000) status errors, for example one cancelled h2load stream at window end.
+CAP_STATUS_ERROR_DENOM = 1000
+
+
+def cap_status_error_exceeded(status_err: int, total_requests: int) -> bool:
+    """Return True when status errors exceed 1/1000 of total requests using exact integer math."""
+    return status_err > 0 and (total_requests <= 0 or status_err * CAP_STATUS_ERROR_DENOM > total_requests)
 
 
 def measure_value(measure: str, cell: dict) -> float | None:
@@ -24,8 +30,6 @@ def measure_value(measure: str, cell: dict) -> float | None:
 
 
 def _has_disqualifying_errors(cell: dict) -> bool:
-    if "died" in cell["flags"]:
-        return True
     errors = cell.get("errors") or {}
     if any(errors.get(key, 0) > 0 for key in TRANSPORT_ERROR_KEYS):
         return True
@@ -34,9 +38,12 @@ def _has_disqualifying_errors(cell: dict) -> bool:
         return False
     if cell["stage"] == "rate":
         return True
+    loaders = cell.get("loaders") or []
+    if loaders and all(isinstance(loader.get("requests"), int) for loader in loaders):
+        return cap_status_error_exceeded(status_err, sum(loader["requests"] for loader in loaders))
     achieved = cell.get("achieved_rps") or 0
     successful = cell.get("successful_rps") or 0
-    return achieved <= 0 or (achieved - successful) / achieved > CAP_STATUS_ERROR_RATIO
+    return achieved <= 0 or Fraction(str(achieved - successful)) / Fraction(str(achieved)) > Fraction(1, CAP_STATUS_ERROR_DENOM)
 
 
 def counts(measure: str, base: dict, new: dict) -> bool:

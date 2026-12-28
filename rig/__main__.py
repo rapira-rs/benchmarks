@@ -8,7 +8,6 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from rig import ssh
 from rig.bench import BENCH_DIR, app_hashes, run_suite, server_versions
 from rig.pgo import (
     DEFAULT_KEEP,
@@ -21,6 +20,7 @@ from rig.publish import publish, rebuild_board
 from rig.registry import Suite, load_suite, load_targets, suite_has_db, suite_has_grpc
 from rig.report import render
 from rig.rig import Rig, from_terraform, provision, stage_pgo_profile
+from rig.ssh import RIG_DIR, SshClient
 
 TF_DIR = Path("terraform")
 SUITES_DIR = Path("suites")
@@ -35,25 +35,26 @@ def suite_file(name: str) -> Path:
     return SUITES_DIR / f"{name}.toml"
 
 
-def staged_rig(suite_name: str) -> tuple[Rig, Suite, int, int]:
-    """The rig with the current tree on every box, the suite, the server vCPUs, and the threads of one loader."""
+def staged_rig(suite_name: str) -> tuple[Rig, SshClient, Suite, int, int]:
+    """The rig, its ssh client, the suite, the server vCPUs, and the threads of one loader."""
     rig = from_terraform(TF_DIR)
+    client = rig.ssh()
     suite = load_suite(suite_file(suite_name), load_targets(TARGETS_FILE), len(rig.loaders))
     for host in rig.hosts:
-        ssh.wait_ssh(host)
-    ssh.stage_tree(rig.hosts)
-    return rig, suite, int(ssh.run(rig.server, "nproc")), int(ssh.run(rig.loaders[0], "nproc"))
+        client.wait_ssh(host)
+    client.stage_tree(rig.hosts)
+    return rig, client, suite, int(client.run(rig.server, "nproc")), int(client.run(rig.loaders[0], "nproc"))
 
 
 def cmd_bench(args: argparse.Namespace) -> int:
     if args.rounds is not None and args.rounds < 1:
         raise ValueError("rounds must be at least 1")
-    rig, suite, server_vcpus, loader_threads = staged_rig(args.suite)
+    rig, client, suite, server_vcpus, loader_threads = staged_rig(args.suite)
     if args.rounds is not None:
         suite = replace(suite, rounds=args.rounds)
     if args.smoke:
         suite = replace(suite, smoke=True)
-    meta = json.loads(ssh.run(rig.server, f"cat {BENCH_DIR}/meta.json"))
+    meta = json.loads(client.run(rig.server, f"cat {BENCH_DIR}/meta.json"))
     if "base" not in meta:
         raise ValueError("the server has no base build; provision it with BASE=<sha7>")
     # The merged pull request of the commit labels the run on the board. A manual run has none.
@@ -65,8 +66,8 @@ def cmd_bench(args: argparse.Namespace) -> int:
     path = Path(args.out) / run_id / "run.json"
     try:
         run_suite(
-            rig, suite, ssh, Path(args.out), suite_path=suite_file(args.suite), run_id=run_id, builds=builds,
-            servers=server_versions(ssh, rig.server, db=rig.db), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
+            rig, suite, client, Path(args.out), suite_path=suite_file(args.suite), run_id=run_id, builds=builds,
+            servers=server_versions(client, rig.server, db=rig.db), apps=app_hashes(Path(".")), server_vcpus=server_vcpus,
             loader_threads=loader_threads,
         )
     except KeyboardInterrupt:
@@ -161,19 +162,20 @@ def cmd_sync(args: argparse.Namespace) -> int:
     if pgo_profile is not None and not pgo_profile.is_file():
         raise ValueError(f"PGO_PROFILE {pgo_profile} does not exist")
     rig = from_terraform(TF_DIR)
-    ssh.stage_tree([rig.server])
-    ssh.stage_dir(Path(args.src), rig.server, "core-sync")
+    client = rig.ssh()
+    client.stage_tree([rig.server])
+    client.stage_dir(Path(args.src), rig.server, "core-sync")
     env = {"FRAME_POINTERS": args.frame_pointers, "PGO": args.pgo}
     if pgo_profile is not None:
-        env["PGO_PROFILE"] = stage_pgo_profile(rig.server, pgo_profile)
+        env["PGO_PROFILE"] = stage_pgo_profile(rig.server, pgo_profile, client)
     prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
-    print(ssh.run(rig.server, f"{prefix} bash {ssh.RIG_DIR}/box/build-local.sh"), end="")
+    print(client.run(rig.server, f"{prefix} bash {RIG_DIR}/box/build-local.sh"), end="")
     return 0
 
 
 def cmd_pgo(args: argparse.Namespace) -> int:
-    rig, suite, server_vcpus, loader_threads = staged_rig(args.suite)
-    run_pgo(rig, suite, ssh, Path(args.out), server_vcpus=server_vcpus, loader_threads=loader_threads)
+    rig, client, suite, server_vcpus, loader_threads = staged_rig(args.suite)
+    run_pgo(rig, suite, client, Path(args.out), server_vcpus=server_vcpus, loader_threads=loader_threads)
     print(f"==> {args.out}")
     return 0
 

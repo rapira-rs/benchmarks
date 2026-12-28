@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -849,8 +850,6 @@ LOCAL_PGO_CASES = [
 
 LOCAL_PGO_VALIDATION_CASES = [
     {"name": "invalid sha fails before running commands", "kwargs": {"sha": "not-a-sha"}, "error": "invalid PGO commit sha"},
-    {"name": "zero duration fails before running commands", "kwargs": {"duration_s": 0}, "error": "duration_s"},
-    {"name": "non-multiple grpc_rate fails before running commands", "kwargs": {"grpc_conns": 16, "grpc_rate": 1000}, "error": "positive multiple"},
 ]
 
 
@@ -900,12 +899,12 @@ class RunLocalPgoTest(unittest.TestCase):
                         (_bench / "pgo/pgo.json").write_text('{"target": "aarch64-unknown-linux-gnu"}\n')
                     return subprocess.CompletedProcess(argv, 0, stdout="ok\n", stderr="")
 
-                with mock.patch("rig.pgo.subprocess.run", side_effect=fake_runner):
+                with mock.patch.dict(os.environ, {"BENCH": str(bench)}), mock.patch("rig.pgo.subprocess.run", side_effect=fake_runner):
                     if case["error"]:
                         with self.assertRaisesRegex(RuntimeError, case["error"]):
-                            run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root, bench_dir=bench)
+                            run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root)
                     else:
-                        run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root, bench_dir=bench)
+                        run_local_pgo(local_suite, out, sha="a" * 40, rig_dir=root)
                 self.assertEqual((out / "merged.profdata").exists(), case["expect_copied"])
                 self.assertEqual((out / "pgo.json").exists(), case["expect_copied"])
                 # Target stop always ran in finally even when probe or load failed.
@@ -1236,36 +1235,35 @@ class FetchPgoTest(unittest.TestCase):
                     return _urls[url]
 
                 out_root = Path(tmp) / "pgo-cache"
-                if case["error"]:
-                    with self.assertRaisesRegex(ValueError, case["error"]):
-                        helper.fetch_pgo(
+                with mock.patch("box.helper._fetch_bytes", side_effect=fetcher):
+                    if case["error"]:
+                        with self.assertRaisesRegex(ValueError, case["error"]):
+                            helper.fetch_pgo(
+                                out_root,
+                                case["target"],
+                                case["rustc_vv"],
+                                "https://example.test/pgo/pgo-index.json",
+                                "https://example.test/pgo",
+                            )
+                        self.assertFalse((out_root / entry["profdata_sha256"][:16]).exists())
+                    else:
+                        profdata_path, prov_path = helper.fetch_pgo(
                             out_root,
                             case["target"],
                             case["rustc_vv"],
                             "https://example.test/pgo/pgo-index.json",
                             "https://example.test/pgo",
-                            fetcher=fetcher,
                         )
-                    self.assertFalse((out_root / entry["profdata_sha256"][:16]).exists())
-                else:
-                    profdata_path, prov_path = helper.fetch_pgo(
-                        out_root,
-                        case["target"],
-                        case["rustc_vv"],
-                        "https://example.test/pgo/pgo-index.json",
-                        "https://example.test/pgo",
-                        fetcher=fetcher,
-                    )
-                    self.assertEqual(len(calls), 2)
-                    self.assertEqual(profdata_path.read_bytes(), profdata_bytes)
-                    prov = json.loads(prov_path.read_text())
-                    self.assertEqual(prov["profile_sha"], entry["sha"])
-                    self.assertEqual(prov["profile_asset"], entry["asset"])
-                    self.assertEqual(prov["profile_asset_sha256"], entry["asset_sha256"])
-                    self.assertEqual(prov["profdata_sha256"], entry["profdata_sha256"])
-                    self.assertEqual(prov["target"], "x86_64-unknown-linux-gnu")
-                    self.assertEqual(prov["rustc_release"], "1.100.1")
-                    self.assertEqual(prov["llvm_version"], "23.1.5")
+                        self.assertEqual(len(calls), 2)
+                        self.assertEqual(profdata_path.read_bytes(), profdata_bytes)
+                        prov = json.loads(prov_path.read_text())
+                        self.assertEqual(prov["profile_sha"], entry["sha"])
+                        self.assertEqual(prov["profile_asset"], entry["asset"])
+                        self.assertEqual(prov["profile_asset_sha256"], entry["asset_sha256"])
+                        self.assertEqual(prov["profdata_sha256"], entry["profdata_sha256"])
+                        self.assertEqual(prov["target"], "x86_64-unknown-linux-gnu")
+                        self.assertEqual(prov["rustc_release"], "1.100.1")
+                        self.assertEqual(prov["llvm_version"], "23.1.5")
 
     def test_fetch_pgo_cache_hit_and_corruption_recovery(self):
         urls, _entry, profdata_bytes = self._build_fixture()
@@ -1275,16 +1273,16 @@ class FetchPgoTest(unittest.TestCase):
             calls.append(url)
             return urls[url]
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("box.helper._fetch_bytes", side_effect=fetcher):
             out_root = Path(tmp) / "pgo-cache"
             args = (out_root, "x86_64-unknown-linux-gnu", RUSTC_VV_SAMPLE, "https://example.test/pgo/pgo-index.json", "https://example.test/pgo")
-            first = helper.fetch_pgo(*args, fetcher=fetcher)
+            first = helper.fetch_pgo(*args)
             self.assertEqual(len(calls), 2)
-            second = helper.fetch_pgo(*args, fetcher=fetcher)
+            second = helper.fetch_pgo(*args)
             self.assertEqual(second, first)
             self.assertEqual(len(calls), 3)
             first[0].write_bytes(b"corrupted-cache")
-            third = helper.fetch_pgo(*args, fetcher=fetcher)
+            third = helper.fetch_pgo(*args)
             self.assertEqual(third, first)
             self.assertEqual(len(calls), 5)
             self.assertEqual(third[0].read_bytes(), profdata_bytes)
